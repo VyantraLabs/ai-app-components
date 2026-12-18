@@ -9,17 +9,25 @@ import logging
 import sys
 from collections.abc import Callable
 from datetime import timedelta
+from typing import TYPE_CHECKING, Any
 
 from temporalio.client import Client
 from temporalio.worker import Worker
 
 from ..genflow.policies import ALL_QUEUES, BULK_QUEUE, INGEST_QUEUE, INTERACTIVE_QUEUE
+from ..genflow.source_sync import SourceSyncWorkflow, source_sync_activities
 from ..genflow.worker import build_workers
 from . import compose
 from .compose import Resources
 from .health import serve_health
 from .serve import configure_logging, run_main, stop_on_signal
 from .settings import Settings, SettingsError, load_settings
+
+if TYPE_CHECKING:
+    from ..connectors.harness import DefaultConnectorHarness
+    from ..core.ports import DocumentSource
+    from ..retrieval.service import RetrievalService
+    from ..retrieval.sources import IdentityMap, SourceStore
 
 log = logging.getLogger("aiplane.services.worker")
 
@@ -40,6 +48,19 @@ def graceful_shutdown_timeout(settings: Settings, pool: str) -> timedelta:
         "ingest": settings.worker_graceful_shutdown_ingest_s,
     }
     return timedelta(seconds=max(seconds.values()) if pool == "all" else seconds[pool])
+
+
+def source_sync(
+    harness: DefaultConnectorHarness | None, store: SourceStore, retrieval: RetrievalService,
+    documents: DocumentSource, identity_map: IdentityMap,
+) -> tuple[list[type], list[Callable[..., Any]]]:
+    """Workflows and activities the ingest queue adds for scheduled source sync; none without connectors."""
+    if harness is None:
+        return [], []
+    from ..wiring import SourceServiceSyncer, build_source_service
+
+    service = build_source_service(harness.scheduled_view(), store, retrieval, documents, identity_map)
+    return [SourceSyncWorkflow], source_sync_activities(SourceServiceSyncer(service, store))
 
 
 async def build(settings: Settings, pool: str, *, temporal: Client | None = None) -> tuple[list[Worker], Resources]:

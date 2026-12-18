@@ -3,8 +3,11 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+from e2e.test_e2e_scheduled_sync import SECRETARY, World
 from genflow.fake_temporal import FakeTemporalClient
+from temporalio.testing import ActivityEnvironment
 
+from aiplane.core.adapters.memory import InMemoryDocumentSource
 from aiplane.core.ports import (
     DocumentSource,
     EventBus,
@@ -20,7 +23,9 @@ from aiplane.genflow.policies import (
     INTERACTIVE_QUEUE,
 )
 from aiplane.genflow.ports import ActivityCache, Ingestor, TranscriptSource, TreeStore
+from aiplane.genflow.source_sync import SourceSyncWorkflow
 from aiplane.limiter import TokenLimiter
+from aiplane.retrieval.sources import SourceRef, StaticIdentityMap
 from aiplane.services import compose, worker
 from aiplane.services.compose import Resources
 from aiplane.services.settings import SettingsError
@@ -62,7 +67,7 @@ async def test_transcripts_read_only_the_corrected_pass(dev_settings):
 async def test_build_passes_the_pool_queues_and_concurrency_to_the_genflow_workers(dev_settings, monkeypatch):
     calls = []
     monkeypatch.setattr(
-        worker, "build_workers", lambda client, deps, queues, cap, grace: calls.append((client, queues, cap, grace)) or ["w"],
+        worker, "build_workers", lambda client, deps, queues, cap, grace, *_: calls.append((client, queues, cap, grace)) or ["w"],
     )
     client = FakeTemporalClient()
     workers, res = await worker.build(dev_settings(worker_max_concurrent_activities=7), "bulk", temporal=client)
@@ -97,3 +102,75 @@ async def test_workers_connect_to_temporal_eagerly_because_a_lazy_client_cannot_
     _, res = await worker.build(dev_settings(), "all")
     assert seen == {"lazy": False}
     await res.aclose()
+
+
+async def registered_source(world: World) -> str:
+    ref = SourceRef(kind="link", uri=world.cloud.link, connection_id="c1")
+    source = await world.sources(world.harness).register(ref, SECRETARY, user_token="host-jwt")
+    world.cloud.bearers.clear()
+    world.audit.records.clear()
+    return source.source_id
+
+
+def sync_activity(world: World):
+    workflows, activities = worker.source_sync(
+        world.harness, world.store, world.retrieval, InMemoryDocumentSource(),
+        StaticIdentityMap(groups={"grp-board": "g:board"}),
+    )
+    assert workflows == [SourceSyncWorkflow]
+    [activity] = activities
+    return activity
+
+
+async def test_the_sync_activity_syncs_a_registered_source_with_the_app_token():
+    world = World("m365")
+    source_id = await registered_source(world)
+    outcome = await ActivityEnvironment().run(sync_activity(world), "t1", source_id)
+    assert outcome.counts == {"ingested": 1} and outcome.cursor_stored
+    assert await world.found("deposit outflows")
+    world.assert_only_the_app_identity_was_used()
+
+
+async def test_a_failed_sync_leaves_the_stored_cursor_unchanged(monkeypatch):
+    world = World("m365")
+    source_id = await registered_source(world)
+    activity = sync_activity(world)
+    await ActivityEnvironment().run(activity, "t1", source_id)
+    source = await world.store.get_source("t1", source_id)
+    old = source.cursor.replace("token=T1", "token=OLD")
+    assert old != source.cursor
+    await world.store.put_source(source.model_copy(update={"cursor": old}))
+    world.cloud.body, world.cloud.version, world.cloud.changed = b"# Paper\n\nRebuilt.\n", 2, True
+
+    async def index_down(blob):
+        raise ConnectionError("index down")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(world.retrieval, "ingest", index_down)
+        outcome = await ActivityEnvironment().run(activity, "t1", source_id)
+    assert outcome.counts == {"failed": 1} and not outcome.cursor_stored
+    assert (await world.store.get_source("t1", source_id)).cursor == old
+
+    assert (await ActivityEnvironment().run(activity, "t1", source_id)).cursor_stored
+    assert (await world.store.get_source("t1", source_id)).cursor != old
+
+
+def test_there_is_nothing_to_register_when_connectors_are_off():
+    assert worker.source_sync(None, None, None, None, None) == ([], [])
+
+
+@pytest.mark.skip(reason=(
+    "blocked: genflow/worker.build_workers accepts no extra workflows/activities, and services/compose "
+    "does not expose retrieval, the PG pool or connectors to the worker"
+))
+async def test_build_registers_source_sync_on_the_ingest_queue_only(dev_settings, m365_manifests, monkeypatch):
+    registered = {}
+
+    def record(client, *, task_queue, workflows, activities, **_):
+        registered[task_queue] = (SourceSyncWorkflow in workflows, "sync_source" in [a.__name__ for a in activities])
+
+    monkeypatch.setattr("aiplane.genflow.worker.Worker", record)
+    settings = dev_settings(connector_manifest_dir=m365_manifests)
+    _, res = await worker.build(settings, "all", temporal=FakeTemporalClient())
+    await res.aclose()
+    assert registered == {q: (q == INGEST_QUEUE, q == INGEST_QUEUE) for q in ALL_QUEUES}

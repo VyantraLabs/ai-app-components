@@ -8,14 +8,27 @@ from __future__ import annotations
 
 from typing import Any
 
-from .connectors.contracts import AuthorizationRequired, ConnectorDenied
+from .connectors.contracts import (
+    AuthorizationRequired,
+    ConnectorDenied,
+    ConnectorHarness,
+)
 from .connectors.harness import SYNC_USER
 from .core.models import DocumentBlob, DocumentTree, Identity, Segment
+from .core.ports import DocumentSource
 from .genflow.ports import AgendaCandidate, AgendaCandidateItem
 from .genflow.source_sync import SyncOutcome, SyncRefused
 from .retrieval.outline import detect_agenda
 from .retrieval.service import RetrievalService
-from .retrieval.sources import SourceService, SourceStore
+from .retrieval.sources import (
+    ConnectorItemAdapter,
+    ConnectorLinkAdapter,
+    IdentityMap,
+    IntakePolicy,
+    SourceService,
+    SourceStore,
+    UploadSourceAdapter,
+)
 
 
 class RetrievalIngestor:
@@ -40,6 +53,20 @@ class RetrievalIngestor:
         return AgendaCandidate(
             items=[AgendaCandidateItem(**item.model_dump()) for item in found.items]
         )
+
+
+def build_source_service(
+    harness: ConnectorHarness, store: SourceStore, retrieval: RetrievalService, documents: DocumentSource,
+    identity_map: IdentityMap,
+) -> SourceService:
+    """One SourceService for the job API (interactive harness) and the sync worker (scheduled view).
+    Storage sources have no adapter: nothing configures an object store yet."""
+    adapters = {
+        "link": ConnectorLinkAdapter(harness),
+        "connector": ConnectorItemAdapter(harness),
+        "upload": UploadSourceAdapter(documents),
+    }
+    return SourceService(retrieval, adapters, store, identity_map, IntakePolicy())
 
 
 class SourceServiceSyncer:
