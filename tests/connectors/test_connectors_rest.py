@@ -296,8 +296,7 @@ def test_binding_registry():
     from aiplane.connectors.bindings.plugin import PluginExecutor
     assert isinstance(executor_for("rest"), RestExecutor)
     assert isinstance(executor_for("plugin"), PluginExecutor)
-    for b in ("mcp", "a2a"):
-        with pytest.raises(NotImplementedError, match=f"binding '{b}' is designed but not built"):
-            executor_for(b)
+    with pytest.raises(NotImplementedError, match="binding 'a2a' is designed but not built"):
+        executor_for("a2a")
     with pytest.raises(ValueError):
         executor_for("soap")

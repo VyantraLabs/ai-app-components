@@ -11,7 +11,12 @@ def executor_for(binding: str, *, plugin_prefixes: tuple[str, ...] = DEFAULT_PRE
         return RestExecutor()
     if binding == "plugin":
         return PluginExecutor(RestExecutor(), plugin_prefixes)
-    if binding in ("mcp", "a2a"):
+    if binding == "mcp":
+        # lazy so `python -m ...bindings.mcp` imports it once
+        from .mcp import McpExecutor
+
+        return McpExecutor()
+    if binding == "a2a":
         raise NotImplementedError(f"binding '{binding}' is designed but not built")
     raise ValueError(f"unknown binding {binding!r}")
 
