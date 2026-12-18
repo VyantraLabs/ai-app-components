@@ -6,9 +6,19 @@ from typing import Any, Protocol
 import httpx
 from jsonschema import Draft202012Validator
 
-from ..contracts import Connection, ConnectorManifest, OperationResult, OperationSpec
+from ..contracts import (
+    Connection,
+    ConnectorError,
+    ConnectorManifest,
+    OperationResult,
+    OperationSpec,
+)
 from ..egress import EgressGuard
 from ..errors import InvalidArguments
+
+
+class BindingConfigError(ConnectorError):
+    """The manifest's configuration for its binding is unusable."""
 
 
 class BindingExecutor(Protocol):
