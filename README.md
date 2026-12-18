@@ -48,7 +48,7 @@ Not yet verified, do these first:
 1. **Temporal workflows on a real server.** The test-server download was blocked in the build environment. Workflows were exercised through an in-process shim and sandbox import checks only. Run `pytest tests/genflow/test_workflows_temporal.py` with network access.
 2. **Centrifugo configuration.** Written from the v6 documentation, never loaded. Run `centrifugo checkconfig`, and confirm that a subscribe without a token is refused.
 3. **Docker compose file.** Syntax-checked only. Image tags for Temporal and MinIO are not pinned.
-4. **Docling parser mapping.** Written against the documented API; Docling was not installed. The Markdown, PPTX and DOCX parsers are tested.
+4. **Docling parser.** XLSX (and DOCX/PPTX through `prefer_docling`) tested on generated samples. PDF tested on one hand-written two-page text PDF. Scanned pages, multi-column layouts and real-world documents are untested. Workbooks are capped (200,000 cells and similar items, 1,000,000 XML elements); PDF, PPTX and DOCX have no element cap.
 5. **Speech engine adapters.** Interfaces and logic are built and tested with fakes. Bindings to WhisperLiveKit, a LiveKit STT plugin and WhisperX are described in `docs/SPEECH.md`, not written.
 6. **Exact token counts.** tiktoken is in the `ctxbuild` extra and is used when its encoding loads. Where the encoding cannot be downloaded (offline), counts fall back to the conservative estimate, so exact counts are not verified here.
 7. **Real gateway, real Redis, NATS bus.** Tested with mock transports and fakes only.

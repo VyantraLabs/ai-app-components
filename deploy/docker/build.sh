@@ -9,6 +9,6 @@ build() {
 build retrieval-api retrieval
 build job-api genflow,limiter,connectors
 build chat-api agents,retrieval,ctxbuild,limiter,realtime,connectors
-build worker genflow,retrieval,ctxbuild,limiter,bus,connectors
+build worker genflow,retrieval,ctxbuild,limiter,bus,connectors,parsing
 build bridge realtime,bus,limiter
 build migrate retrieval,genflow,speech,connectors,agents

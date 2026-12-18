@@ -47,8 +47,7 @@ document, higher is better. A failing reranker falls back to fused order (logged
 
 ## Not verified / not done
 
-- `DoclingParser` has never run: docling is not installed. Its mapping (`_map_docling`) is tested
-  only against a stub of Docling's documented shape. Verify on real PDFs before use.
+- `DoclingParser` handles PDF and XLSX. PDF sections are flat (Docling gives every heading level 1). OCR needs `onnxruntime`. Models download on first use (Hugging Face, and modelscope.cn for OCR), so prefetch them for offline or read-only deployments. Workbooks over 200,000 cells, 1,000,000 XML elements or 50 MB unzipped are rejected. Scanned and real-world PDFs are unverified.
 - Embedding model change: content hashes do not include the model, so call `ingest(..., force=True)`
   (or re-ingest after deleting) to re-embed.
 - Postgres integration test (`test_postgres_store_end_to_end`) needs pgvector and starts a throwaway

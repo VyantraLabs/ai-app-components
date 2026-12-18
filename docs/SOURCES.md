@@ -63,7 +63,7 @@ The file name and the source's media type are hints. `sniff_media_type` decides 
 OOXML split into pptx/docx/xlsx by the zip's content, legacy OLE, text). Rejection reasons: `empty`,
 `too_large` (50 MB default), `password_protected` (PDF with `/Encrypt`, OLE with an `EncryptedPackage`
 stream), `zip_bomb` (uncompressed size, compression ratio or entry count), `unsupported_type`
-(only what the parsers read: pdf, pptx, docx, markdown, text), `malware_scan_failed` (a `scan` hook
+(only what the parsers read: pdf, pptx, docx, xlsx, markdown, text), `malware_scan_failed` (a `scan` hook
 returning false or raising). An item that was indexed and later fails intake is removed from the index.
 
 ## Sync and freeze
@@ -101,4 +101,4 @@ returning false or raising). An item that was indexed and later fails intake is 
 - Only an in-memory `SourceStore` exists; there is no persistent store, scheduler for periodic sync, or
   transactional guarantee between the index and the source state (a crash between indexing and saving state
   re-ingests the item next time, which is idempotent).
-- Not in the parsers' reach yet, so rejected as `unsupported_type`: xlsx, legacy doc/ppt/xls, images.
+- Not in the parsers' reach yet, so rejected as `unsupported_type`: legacy doc/ppt/xls, images.

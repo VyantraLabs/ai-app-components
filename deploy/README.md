@@ -18,7 +18,7 @@ docker run --rm aiplane-worker:0.1.0 aiplane.services.worker interactive
 | aiplane-retrieval-api | retrieval | retrieval API |
 | aiplane-job-api | genflow, limiter, connectors | job API |
 | aiplane-chat-api | agents, retrieval, ctxbuild, limiter, realtime, connectors | chat API |
-| aiplane-worker | genflow, retrieval, ctxbuild, limiter, bus, connectors | the three worker pools |
+| aiplane-worker | genflow, retrieval, ctxbuild, limiter, bus, connectors, parsing | the three worker pools |
 | aiplane-bridge | realtime, bus, limiter | bridge |
 | aiplane-migrate | retrieval, genflow, speech, connectors, agents | migration Job (it imports every component's schema module) |
 

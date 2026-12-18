@@ -292,8 +292,9 @@ _MAX_WORKBOOK_CELLS = 200_000  # about 1 GB and under 10 s in docling
 # shortcut: all zip entries count, so a workbook with very large embedded images is rejected too;
 # size the XML parts by content type if that happens.
 _MAX_WORKBOOK_BYTES = 50_000_000
-# openpyxl builds an object per element, cell or not; 200,000 plain cells need about 1 million.
-_MAX_XML_ELEMENTS = 2_000_000
+# openpyxl builds objects for elements that are not cells too: 1 million <xf/> styles cost it about
+# 10 s and 600 MB, while 200,000-cell workbooks from openpyxl need 500,000 to 600,000 elements.
+_MAX_XML_ELEMENTS = 1_000_000
 _SHEET_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _TABLE_BLOCK_ROWS = 100
 

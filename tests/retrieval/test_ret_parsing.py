@@ -453,7 +453,7 @@ def test_workbook_with_too_many_xml_elements_is_rejected_before_loading(part, en
         with zipfile.ZipFile(io.BytesIO(data)) as source:
             assert part in source.namelist()
         head, _, tail = old.decode().rpartition("</")
-        return (head + "<r/>" * 2_000_001 + "</" + tail).encode(encoding)
+        return (head + "<r/>" * 1_000_001 + "</" + tail).encode(encoding)
 
     pytest.importorskip("openpyxl")
     data = workbook_bytes(fill)
@@ -463,6 +463,20 @@ def test_workbook_with_too_many_xml_elements_is_rejected_before_loading(part, en
     with pytest.raises(ValueError, match="200000 cells") as error:
         _check_workbook_size(data)
     assert "SECRET" not in str(error.value)
+
+
+def test_cellxfs_flood_is_rejected_before_loading(monkeypatch):
+    from openpyxl.reader.excel import ExcelReader
+
+    data = rewrite_part(
+        workbook_bytes(lambda sheet: sheet.append([1])),
+        "xl/styles.xml",
+        lambda old: old.replace(b"</cellXfs>", b"<xf/>" * 1_000_000 + b"</cellXfs>"),
+    )
+    monkeypatch.setattr(ExcelReader, "read_manifest", lambda self: pytest.fail("loaded"))
+
+    with pytest.raises(ValueError, match="200000 cells"):
+        _check_workbook_size(data)
 
 
 def test_workbook_near_the_cell_cap_passes():
@@ -475,7 +489,7 @@ def test_workbook_near_the_cell_cap_passes():
 
 def test_element_cap_leaves_other_office_files_alone():
     pytest.importorskip("openpyxl")
-    xml = b"<a>" + b"<r/>" * 2_000_001 + b"</a>"
+    xml = b"<a>" + b"<r/>" * 1_000_001 + b"</a>"
     _check_workbook_size(rewrite_part(make_docx(), "word/big.xml", lambda _: xml))
 
 
