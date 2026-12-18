@@ -1,0 +1,197 @@
+"""Connector search tools in insight generation: opt-in, access, audit and failure isolation."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import sys
+from pathlib import Path
+
+import pytest
+from conftest import SESSION, TENANT, override
+from temporalio.testing import ActivityEnvironment
+
+from aiplane.connectors.tools import ConnectorToolProvider
+from aiplane.core.models import Citation, Passage, Persona
+from aiplane.core.ports import Tool
+from aiplane.genflow import activities
+from aiplane.genflow.types import SectionSummaryRef
+
+sys.path.append(str(Path(__file__).parents[1] / "connectors"))
+from connectors_helpers import Graph, StubBroker, build, conn, m365_manifest
+
+SEARCH = "m365.search_files"
+ITEM = {"id": "a1", "title": "Budget capex", "description": "risk"}
+SECRET = "hunter2-token"
+
+
+def add_persona(stack, *, allowed=(SEARCH,), opt_in=True):
+    stack.deps.config.personas.append(Persona(
+        persona_id="tooled", name="Tooled", status="published", system_prompt="Advise.",
+        retrieval_profile={"connector_tools": opt_in}, allowed_tools=list(allowed),
+    ))
+
+
+def cite_everything(stack):
+    def reply(messages):
+        ids = re.findall(r"\[(E\d+)\]", messages[-1].content)
+        return {"insights": [{"title": "Capex", "body": "b", "severity": "low", "citation_ids": ids}]}
+
+    override(stack, "insights", reply)
+
+
+def connect(stack, *, connections=None):
+    manifest, graph, broker = m365_manifest(), Graph(), StubBroker()
+    harness, audit, registry, store = build(manifest, graph, connections=connections, broker=broker)
+    stack.deps.tools = ConnectorToolProvider(harness, registry, store)
+    return graph, audit, broker
+
+
+async def generate(acts, stack, *, user="u1", roles=("member",), summaries=None):
+    await ActivityEnvironment().run(acts.fetch_and_parse, TENANT, "docA")
+    return await ActivityEnvironment().run(
+        acts.generate_insight, TENANT, SESSION, "tooled", ITEM, ["docA"], summaries, user,
+        None if roles is None else list(roles),
+    )
+
+
+def external(artifact):
+    return [c for c in artifact.citations if c.external_source]
+
+
+async def test_tool_passage_is_cited_and_audited_for_the_requester(acts, stack):
+    add_persona(stack)
+    cite_everything(stack)
+    _, audit, broker = connect(stack)
+    art = await generate(acts, stack)
+    assert {c.external_source for c in external(art)} == {"m365"}
+    assert art.content["tool_errors"] == []
+    assert [(r.outcome, r.user_id, r.tenant_id) for r in audit.records] == [("ok", "u1", TENANT)]
+    assert broker.calls == [("m365", "u1", None)]
+
+
+@pytest.mark.parametrize(
+    ("persona", "connection", "call"),
+    [
+        ({}, {"tenant": "t2"}, {}),
+        ({"opt_in": False}, {}, {}),
+        ({"allowed": ()}, {}, {}),
+        ({"allowed": ("web.search",)}, {}, {}),
+        ({}, {"roles": ("admin",)}, {}),
+        ({}, {}, {"roles": None}),
+        ({}, {}, {"user": ""}),
+    ],
+    ids=["other-tenant", "no-opt-in", "allows-nothing", "tool-not-allowed", "role-denied",
+         "no-roles", "no-user"],
+)
+async def test_no_connector_call(acts, stack, persona, connection, call):
+    add_persona(stack, **persona)
+    graph, audit, _ = connect(stack, connections=[conn(m365_manifest(), **connection)])
+    art = await generate(acts, stack, **call)
+    assert graph.requests == [] and audit.records == []
+    assert external(art) == [] and art.content["tool_errors"] == []
+
+
+@pytest.mark.parametrize(("user", "role", "connection"), [("u1", "member", "c1"), ("u2", "admin", "c2")])
+async def test_each_user_searches_only_their_connections(acts, stack, user, role, connection):
+    add_persona(stack)
+    manifest = m365_manifest()
+    _, audit, _ = connect(stack, connections=[
+        conn(manifest), conn(manifest, cid="c2", roles=("admin",)),
+    ])
+    await generate(acts, stack, user=user, roles=(role,))
+    assert [(r.user_id, r.connection_id) for r in audit.records] == [(user, connection)]
+
+
+async def test_cached_model_reply_does_not_cache_tool_results(acts, stack):
+    add_persona(stack)
+    _, audit, _ = connect(stack)
+    await generate(acts, stack)
+    await generate(acts, stack)
+    assert len(stack.llm.calls) == 1
+    assert len(audit.records) == 2
+
+
+class Provider:
+    def __init__(self, *tools):
+        self._tools = list(tools)
+
+    async def tools(self, identity):
+        return self._tools
+
+
+class BrokenProvider:
+    async def tools(self, identity):
+        raise ConnectionError(SECRET)
+
+
+class HangingProvider:
+    async def tools(self, identity):
+        await asyncio.sleep(2)
+        return []
+
+
+async def _fail(args):
+    raise ValueError(SECRET)
+
+
+async def _hang(args):
+    await asyncio.sleep(30)
+
+
+async def _found(args):
+    return [Passage(chunk_id="w1", text="web", score=1.0, citation=Citation(doc_id="w1"))]
+
+
+@pytest.mark.parametrize(
+    ("provider", "errors", "sources"),
+    [
+        (
+            Provider(Tool("bad", "", _fail), Tool("slow", "", _hang, timeout_s=0.01),
+                     Tool("good", "", _found)),
+            ["bad: ValueError", "slow: TimeoutError"],
+            {"good"},
+        ),
+        (BrokenProvider(), ["tools: ConnectionError"], set()),
+        (HangingProvider(), ["tools: TimeoutError"], set()),
+    ],
+    ids=["tools-fail", "provider-fails", "provider-hangs"],
+)
+async def test_failures_are_isolated_and_carry_the_type_only(
+    acts, stack, caplog, monkeypatch, provider, errors, sources
+):
+    monkeypatch.setattr(activities, "TOOL_LISTING_TIMEOUT_S", 0.01)
+    add_persona(stack, allowed=("bad", "slow", "good"))
+    cite_everything(stack)
+    stack.deps.tools = provider
+    with caplog.at_level(logging.DEBUG):
+        art = await generate(acts, stack)
+    assert art.content["tool_errors"] == errors
+    assert {c.external_source for c in external(art)} == sources
+    if sources:  # documents come first, so an over-budget prompt drops tool evidence first
+        prompt = stack.llm.calls[0]["messages"][-1].content
+        ids = re.findall(r"\[(E\d+)\]", prompt)
+        assert re.search(r"\[(E\d+)\]\nweb", prompt)[1] == ids[-1] != "E1"
+    logged = "".join(logging.Formatter().format(r) for r in caplog.records)
+    assert SECRET not in logged + json.dumps(art.model_dump(mode="json"))
+    assert all(e.split(":")[0] in logged for e in errors)
+
+
+async def test_merge_keeps_tool_errors_and_translation_leaves_them_alone(acts, stack):
+    add_persona(stack)
+    stack.deps.tools = BrokenProvider()
+    art = await generate(acts, stack)
+    merged = await ActivityEnvironment().run(
+        acts.merge_insights, TENANT, SESSION, [art.model_dump(mode="json")]
+    )
+    assert merged.content["tool_errors"] == ["tools: ConnectionError"]
+    french = await ActivityEnvironment().run(acts.translate_artifact, TENANT, merged, "fr")
+    assert french.content["tool_errors"] == ["tools: ConnectionError"]
+
+
+async def test_summaries_arriving_as_dicts_are_accepted(acts, stack):
+    # Plain dicts passed straight to the activity; Temporal is not involved here.
+    add_persona(stack)
+    ref = SectionSummaryRef(doc_id="docA", section_id="s1", key="k", long_tokens=1, short_tokens=1)
+    assert await generate(acts, stack, roles=None, summaries=[ref.model_dump()]) is not None

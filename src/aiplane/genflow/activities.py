@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
 import re
 from typing import Any
 
@@ -21,6 +22,7 @@ from ..core.models import (
     Artifact,
     Citation,
     DocumentTree,
+    Identity,
     JobEvent,
     Passage,
     SearchRequest,
@@ -28,6 +30,7 @@ from ..core.models import (
     Section,
     content_hash,
 )
+from ..core.ports import Tool
 from ..ctxbuild import Slot, TokenCounter, evidence_slot
 from .deps import GenflowDeps
 from .modelcall import CallResult, resolve_item, structured_call, union_citations
@@ -35,13 +38,16 @@ from .policies import HEARTBEAT_INTERVAL_S, event_job_id
 from .ports import AgendaCandidate
 from .types import ParsedRef, SectionSummaryRef
 
+log = logging.getLogger(__name__)
+
 SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2}
 # Keys whose values are identifiers or enums, never prose: translation must leave them alone.
 NON_TRANSLATABLE_KEYS = frozenset(
     {"citation_ids", "citations", "severity", "page", "due", "owner", "agenda_item_id",
-     "item_id", "persona_id", "source", "id"}
+     "item_id", "persona_id", "source", "id", "tool_errors"}
 )
 TRANSLATE_BATCH_CHARS = 12_000
+TOOL_LISTING_TIMEOUT_S = 5.0
 
 
 def _artifact_id(*parts: Any) -> str:
@@ -159,6 +165,41 @@ class GenflowActivities:
             if hit and "parsed" in hit:
                 out[f"{ref.doc_id}/{ref.section_id}"] = hit["parsed"].get("short", "")
         return out
+
+    async def _tool_passages(
+        self, identity: Identity, allowed: list[str], query: str
+    ) -> tuple[list[Passage], list[str]]:
+        """Search the allowed tools as this user. Failures are reported by type only, never raised."""
+        errors: list[str] = []
+
+        def failed(name: str, exc: Exception) -> None:
+            log.warning("insight tool failed tool=%s type=%s", name, type(exc).__name__)
+            errors.append(f"{name}: {type(exc).__name__}")
+
+        async def run(tool: Tool) -> list[Passage]:
+            try:
+                found = await asyncio.wait_for(tool.run({"query": query}), tool.timeout_s)
+            except Exception as exc:  # noqa: BLE001  a failing tool must not fail the insight
+                failed(tool.name, exc)
+                return []
+            return [
+                p.model_copy(update={"citation": p.citation.model_copy(
+                    update={"external_source": p.citation.external_source or tool.name}
+                )})
+                for p in found
+            ]
+
+        try:
+            tools = await asyncio.wait_for(
+                self.deps.tools.tools(identity), TOOL_LISTING_TIMEOUT_S
+            )
+        except Exception as exc:  # noqa: BLE001
+            failed("tools", exc)
+            return [], errors
+        outcomes = await asyncio.gather(*(run(t) for t in tools if t.name in allowed))
+        passages = [p for found in outcomes for p in found]
+        passages.sort(key=lambda p: p.score, reverse=True)
+        return passages, errors
 
     # ------------------------------------------------------------ ingestion
 
@@ -373,6 +414,7 @@ class GenflowActivities:
         doc_ids: list[str],
         summaries: list[SectionSummaryRef] | None = None,
         user_id: str = "",
+        roles: list[str] | None = None,
     ) -> Artifact | None:
         cfg = self.deps.config
         atype = self._config_lookup(cfg.artifact_type, "insights")
@@ -380,21 +422,39 @@ class GenflowActivities:
         title = str(agenda_item.get("title", ""))
         profile = {**atype.retrieval_profile, **persona.retrieval_profile}
         query = f"{profile.get('query_prefix', '')} {title} {agenda_item.get('description', '')}"
+        query = " ".join(query.split())
         passages = await self.deps.retriever.search(
             SearchRequest(
                 tenant_id=tenant_id,
                 user_id=user_id,
-                query=" ".join(query.split()),
+                query=query,
                 scope=SearchScope(doc_ids=doc_ids, session_id=session_id),
                 k=int(profile.get("k", 8)),
             )
         )
         if not passages:
             return None
+        tool_errors: list[str] = []
+        if (
+            profile.get("connector_tools")
+            and self.deps.tools is not None
+            and roles
+            and user_id
+            and persona.allowed_tools
+        ):
+            identity = Identity(
+                tenant_id=tenant_id, user_id=user_id, session_id=session_id, roles=roles
+            )
+            found, tool_errors = await self._tool_passages(identity, persona.allowed_tools, query)
+            # after the documents: an over-budget prompt drops from the end
+            passages = [*passages, *found]
         ev_slot, id_map = evidence_slot(
             passages, priority=1, use_parent=bool(profile.get("use_parent", False))
         )
-        shorts = await self._short_summaries(summaries or [])
+        # Temporal drops all type hints when a caller omits the trailing args, leaving dicts here.
+        shorts = await self._short_summaries(
+            [SectionSummaryRef.model_validate(s) for s in summaries or []]
+        )
         sum_slot = Slot(
             "summaries", 3, [f"{k}: {v}" for k, v in sorted(shorts.items())],
             trim="drop_last", header="Document summaries:",
@@ -425,6 +485,7 @@ class GenflowActivities:
                 "agenda_item": title,
                 "agenda_item_id": agenda_item.get("id"),
                 "insights": insights,
+                "tool_errors": tool_errors,
                 "uncited_dropped": uncited,
                 "invalid_citation_ids_dropped": invalid,
             },
@@ -473,6 +534,7 @@ class GenflowActivities:
             type="insights",
             content={
                 "insights": merged,
+                "tool_errors": sorted({e for a in arts for e in a.content.get("tool_errors", [])}),
                 "uncited_dropped": uncited,
                 "invalid_citation_ids_dropped": invalid,
                 "source_artifacts": sorted(a.artifact_id for a in arts),
