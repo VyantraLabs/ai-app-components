@@ -38,7 +38,7 @@ _ENCRYPTED_PACKAGE = "EncryptedPackage".encode("utf-16-le")
 _PDF_ENCRYPT = re.compile(rb"/Encrypt\b")
 
 # What the retrieval parsers can read today.
-DEFAULT_ALLOWED = frozenset({PDF, PPTX, DOCX, MARKDOWN, PLAIN})
+DEFAULT_ALLOWED = frozenset({PDF, PPTX, DOCX, XLSX, MARKDOWN, PLAIN})
 
 
 def _ext(filename: str) -> str:

@@ -26,7 +26,8 @@ async def test_check_accepts_supported_and_rejects_unsupported():
     p = IntakePolicy()
     assert (await p.check(blob(b"# hi\n"))).ok
     assert (await p.check(blob(ooxml("docx"), "a.bin"))).ok
-    assert (await p.check(blob(ooxml("xlsx"), "a.xlsx"))).reason == "unsupported_type"
+    assert (await p.check(blob(ooxml("xlsx"), "a.xlsx"))).ok
+    assert (await p.check(blob(b"PK\x03\x04junk", "a.xlsx"))).reason == "unsupported_type"
     assert (await p.check(blob(b"\x00\x01\xff\xfe", "a.md"))).reason == "unsupported_type"
     assert (await p.check(blob(b""))).reason == "empty"
 
