@@ -123,9 +123,11 @@ Limits: `timeout_s` covers the whole operation. `max_response_bytes` is enforced
 
 A plugin subclasses `ConnectorPlugin` and implements `async execute(op, args, ctx)`. The context offers `token`, `settings`, `connector`, `base_url`, `request(method, url, max_bytes=None, **kw)` (guarded, capped, bearer only for the `base_url` host) and `run_rest(op, args, **derived)`. There is no raw HTTP client and no SecretStore on it. Only modules under allow-listed prefixes load (default `aiplane.connectors.plugins.`; `DefaultConnectorHarness(plugin_prefixes=...)`). This is a review boundary, not a sandbox: plugins run in-process and must be first-party reviewed code (a determined plugin can reach private attributes).
 
-### Bindings not built
+### MCP and A2A bindings
 
-`binding: mcp` and `binding: a2a` raise `NotImplementedError("binding 'mcp' is designed but not built")` from `executor_for`. The manifest pinning in `ManifestRegistry` is the mechanism MCP tool lists will use: a server whose tool definitions change must be re-approved before any of its tools is callable.
+`binding: mcp` speaks revision 2026-07-28 over Streamable HTTP. Each operation pins one tool definition in the manifest, and only pinned definitions are ever used. `python -m aiplane.connectors.bindings.mcp pin <url>` produces them; `... check <manifest.yaml>` reports server-side changes, and the operator then revokes approval or re-pins. `binding: a2a` sends one blocking `SendMessage`; the agent card is not fetched or pinned.
+
+Pending user approval: the rule above that a changed definition must be re-approved before any tool is called is not enforced per call.
 
 ## Security controls
 

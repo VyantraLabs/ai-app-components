@@ -39,7 +39,8 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T16 Docling parser** (implementer). Install the `parsing` extra, run `DoclingParser` on real PDF, PPTX, DOCX and XLSX samples, fix the mapping, enable PDF and XLSX at intake. Done: parser tests on sample files; README item 4 updated.
 - [ ] **T17 Connector tools in insight generation** (architect first, then implementer). Let a persona use approved connector search operations during insight generation, with the same policy and audit as chat. Done: decision recorded; activity test.
 - [ ] **T18 MCP client binding** (architect first, then implementer). Against the current stable MCP revision, with pinned tool lists. Done: conformance kit passes against a local test server.
-- [ ] **T19 A2A client binding** (architect first, then implementer).
+  Status: built, reviewed, conformance passes against an in-process fake; awaiting user approval of drift handling
+- [x] **T19 A2A client binding** (architect first, then implementer).
 - [ ] **T20 Speech engine bindings** (architect first for the audio path, then implementer). WhisperLiveKit or a cloud speech plugin for the live pass, WhisperX for the corrected pass. Blocked on the open decision: how audio reaches the system.
 - [x] **T21 Unattended delegated access for scheduled sync** (architect, needs user). Decide how a scheduled sync obtains a token for the registering user: stored refresh tokens in a writable vault, an app-only service principal with site-scoped permissions, or no unattended sync for delegated connectors.
 
