@@ -335,6 +335,7 @@ def _check_workbook_size(data: bytes) -> None:
     total = 0
     for part in parts:
         total += _sheet_cells(reader.archive, part, _MAX_WORKBOOK_CELLS - total)
+        total += _comment_items(reader, part, _MAX_WORKBOOK_CELLS - total)
         if total > _MAX_WORKBOOK_CELLS:
             raise ValueError(f"workbook has more than {_MAX_WORKBOOK_CELLS} cells")
 
@@ -364,9 +365,46 @@ def _check_uncompressed_size(data: bytes) -> None:
     raise ValueError(f"workbook is larger than {_MAX_WORKBOOK_BYTES} bytes uncompressed")
 
 
+def _elements(source: Any):
+    """Stream an XML part as (element, its ancestors), discarding each element after use."""
+    parents: list[ElementTree.Element] = []
+    for event, element in ElementTree.iterparse(source, ("start", "end")):
+        if event == "start":
+            parents.append(element)
+            continue
+        parents.pop()
+        yield element, parents
+        element.clear()
+        if parents:  # or the emptied children pile up under the row or sheet
+            del parents[-1][:]
+
+
+def _comment_items(reader: Any, sheet_part: str, limit: int) -> int:
+    """Comments and authors of a sheet: openpyxl loads each one whole and makes a cell for each
+    commented reference, whatever the tag. Stops reading once over `limit`."""
+    from openpyxl.packaging.relationship import get_dependents, get_rels_path
+    from openpyxl.xml.constants import COMMENTS_NS
+
+    rels_path = get_rels_path(sheet_part)
+    if rels_path not in reader.valid_files:
+        return 0
+    total = 0
+    try:
+        for rel in get_dependents(reader.archive, rels_path).find(COMMENTS_NS):
+            with reader.archive.open(rel.target) as source:
+                for _, parents in _elements(source):
+                    total += len(parents) == 2
+                    if total > limit:
+                        return total
+    except Exception:  # noqa: BLE001 - the parser's messages may quote comment text
+        raise ValueError("cannot read the workbook") from None
+    return total
+
+
 def _sheet_cells(archive: zipfile.ZipFile, part: str, limit: int) -> int:
-    """Cells a sheet costs: its row children (openpyxl makes a cell of each, whatever the tag)
-    plus the cells its merged ranges cover. Stops reading once over `limit`."""
+    """Cells a sheet costs: its row children (openpyxl makes a cell of each, whatever the tag),
+    the cells its merged ranges cover, and its other listed items such as hyperlinks and data
+    validations, which openpyxl also loads one object each. Stops reading once over `limit`."""
     from openpyxl.utils.cell import range_boundaries
     from openpyxl.worksheet._reader import WorkSheetParser
 
@@ -375,24 +413,18 @@ def _sheet_cells(archive: zipfile.ZipFile, part: str, limit: int) -> int:
             return ""
 
     total = 0
-    parents: list[ElementTree.Element] = []
     try:
         with archive.open(part) as source:
-            for event, element in ElementTree.iterparse(source, ("start", "end")):
-                if event == "start":
-                    parents.append(element)
-                    continue
-                parents.pop()
+            for element, parents in _elements(source):
                 if parents and parents[-1].tag == f"{_SHEET_NS}row":
                     total += 1
                 elif element.tag == f"{_SHEET_NS}mergeCell":
                     min_col, min_row, max_col, max_row = range_boundaries(element.get("ref"))
                     total += (max_col - min_col + 1) * (max_row - min_row + 1)
+                elif len(parents) == 2 and element.tag != f"{_SHEET_NS}row":
+                    total += 1
                 if total > limit:
                     break
-                element.clear()
-                if parents:  # or the emptied children pile up under the row or sheet
-                    del parents[-1][:]
         if total <= limit:  # safe to build rows now; docling's errors would quote a bad cell
             with archive.open(part) as source:
                 for _ in WorkSheetParser(source, NoStrings(), data_only=True).parse():

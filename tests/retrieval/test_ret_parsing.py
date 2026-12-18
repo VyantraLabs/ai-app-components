@@ -1,4 +1,3 @@
-import importlib.util
 import io
 import re
 import sys
@@ -330,6 +329,48 @@ def test_docling_oversized_workbook_is_rejected_before_conversion(fill, filename
     assert "SECRET" not in str(error.value)
 
 
+def flood(part: str, before: bytes, xml: bytes) -> bytes:
+    """A commented one-cell workbook with 200,001 copies of `xml` put into `part`."""
+    from openpyxl.comments import Comment
+
+    def fill(sheet):
+        sheet["A1"] = "SECRET"
+        sheet["A1"].comment = Comment("SECRET", "a")
+
+    data = workbook_bytes(fill)
+    with zipfile.ZipFile(io.BytesIO(data)) as source:
+        name = next(n for n in source.namelist() if re.fullmatch(part, n))
+    return rewrite_part(data, name, lambda old: old.replace(before, xml * 200_001 + before))
+
+
+@pytest.mark.parametrize(
+    ("part", "before", "xml"),
+    [
+        (r"xl/comments/.*", b"</commentList>", b'<comment ref="A1" authorId="0"><text/></comment>'),
+        (r"xl/comments/.*", b"</commentList>", b"<x/>"),  # openpyxl reads any child as a comment
+        (r"xl/comments/.*", b"</authors>", b"<author/>"),
+        (
+            r"xl/worksheets/sheet1.xml",
+            b"</worksheet>",
+            b'<hyperlinks><hyperlink ref="A1" location="x"/></hyperlinks>',
+        ),
+        (
+            r"xl/worksheets/sheet1.xml",
+            b"</worksheet>",
+            b'<dataValidations><dataValidation sqref="A1"/></dataValidations>',
+        ),
+    ],
+)
+def test_docling_flood_of_non_cell_items_is_rejected_before_loading(part, before, xml, monkeypatch):
+    pytest.importorskip("docling")
+    data = flood(part, before, xml)
+    monkeypatch.setattr("aiplane.retrieval.parsing._converter", lambda factory: pytest.fail("converted"))
+
+    with pytest.raises(ValueError, match="200000 cells") as error:
+        docling_parse(data, "a.xlsx")
+    assert "SECRET" not in str(error.value)
+
+
 def test_docling_stray_far_cell_is_accepted_in_bounded_time():
     def fill(sheet):
         sheet["A1"], sheet["XFD1048576"] = "near", "far"
@@ -516,10 +557,6 @@ def test_docling_mapping_of_pdf_only_items():
 
 
 @pytest.mark.integration
-@pytest.mark.xfail(
-    importlib.util.find_spec("onnxruntime") is None, raises=RuntimeError, strict=True,
-    reason="without onnxruntime docling's OCR cannot load its torch model; add it to the parsing extra",
-)
 def test_docling_pdf_sections_table_and_page_anchors():
     pytest.importorskip("docling")
     from huggingface_hub.errors import LocalEntryNotFoundError
