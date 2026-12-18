@@ -17,7 +17,9 @@ def executor_for(binding: str, *, plugin_prefixes: tuple[str, ...] = DEFAULT_PRE
 
         return McpExecutor()
     if binding == "a2a":
-        raise NotImplementedError(f"binding '{binding}' is designed but not built")
+        from .a2a import A2aExecutor
+
+        return A2aExecutor()
     raise ValueError(f"unknown binding {binding!r}")
 
 

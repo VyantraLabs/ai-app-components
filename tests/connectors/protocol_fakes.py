@@ -70,3 +70,25 @@ class McpServer:
                  *(f"data: {part}" for part in text.split("\n")), "", "data: not json", ""]
         data = "".join(line + self.newline for line in lines).encode()
         return httpx.Response(status, headers={"content-type": "text/event-stream"}, stream=Chunked(data))
+
+
+A2A_TASK = {
+    "id": "task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_COMPLETED"},
+    "artifacts": [
+        {"artifactId": "a1", "name": "answer", "parts": [{"text": "first hit"}, {"data": {"total": 1}}]},
+        {"artifactId": "a2", "parts": [{"text": "second hit"}]},
+    ],
+}
+
+
+class A2aServer:
+    """A2A 1.0 JSON-RPC binding: blocking SendMessage."""
+
+    def __init__(self, result: dict[str, Any] | None = None):
+        self.result = result if result is not None else {"task": A2A_TASK}
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        body = json.loads(request.content)
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": self.result})

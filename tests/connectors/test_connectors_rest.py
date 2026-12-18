@@ -293,10 +293,10 @@ async def test_path_variants():
 
 
 def test_binding_registry():
+    from aiplane.connectors.bindings.a2a import A2aExecutor
     from aiplane.connectors.bindings.plugin import PluginExecutor
     assert isinstance(executor_for("rest"), RestExecutor)
     assert isinstance(executor_for("plugin"), PluginExecutor)
-    with pytest.raises(NotImplementedError, match="binding 'a2a' is designed but not built"):
-        executor_for("a2a")
+    assert isinstance(executor_for("a2a"), A2aExecutor)
     with pytest.raises(ValueError):
         executor_for("soap")
