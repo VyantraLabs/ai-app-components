@@ -433,6 +433,52 @@ def test_workbook_size_limit_leaves_other_office_files_alone(make):
     _check_workbook_size(rewrite_part(make(), "media/big.bin", lambda _: b" " * 50_000_000))
 
 
+@pytest.mark.parametrize(
+    ("part", "encoding"),
+    [
+        ("xl/comments/comment1.xml", "utf-8"),
+        ("[Content_Types].xml", "utf-8"),
+        ("xl/styles.xml", "utf-32"),  # lxml, and so openpyxl, reads it; expat does not
+    ],
+)
+def test_workbook_with_too_many_xml_elements_is_rejected_before_loading(part, encoding, monkeypatch):
+    from openpyxl.comments import Comment
+    from openpyxl.reader.excel import ExcelReader
+
+    def fill(sheet):
+        sheet["A1"] = "SECRET"
+        sheet["A1"].comment = Comment("SECRET", "a")
+
+    def bomb(old: bytes) -> bytes:
+        with zipfile.ZipFile(io.BytesIO(data)) as source:
+            assert part in source.namelist()
+        head, _, tail = old.decode().rpartition("</")
+        return (head + "<r/>" * 2_000_001 + "</" + tail).encode(encoding)
+
+    pytest.importorskip("openpyxl")
+    data = workbook_bytes(fill)
+    data = rewrite_part(data, part, bomb)
+    monkeypatch.setattr(ExcelReader, "read_manifest", lambda self: pytest.fail("loaded"))
+
+    with pytest.raises(ValueError, match="200000 cells") as error:
+        _check_workbook_size(data)
+    assert "SECRET" not in str(error.value)
+
+
+def test_workbook_near_the_cell_cap_passes():
+    def fill(sheet):
+        for i in range(999):
+            sheet.append([f"text {i} {j}" if j % 2 else j for j in range(200)])
+
+    _check_workbook_size(workbook_bytes(fill))
+
+
+def test_element_cap_leaves_other_office_files_alone():
+    pytest.importorskip("openpyxl")
+    xml = b"<a>" + b"<r/>" * 2_000_001 + b"</a>"
+    _check_workbook_size(rewrite_part(make_docx(), "word/big.xml", lambda _: xml))
+
+
 def test_docling_unreadable_sheet_is_rejected_without_quoting_it():
     data = workbook_bytes(lambda sheet: sheet.append([12345]))
     out = io.BytesIO()

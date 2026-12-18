@@ -16,6 +16,7 @@ import threading
 import zipfile
 from typing import Any, Protocol
 from xml.etree import ElementTree
+from xml.parsers import expat
 
 from aiplane.core.models import Block, BlockKind, DocumentBlob, DocumentTree, Section
 
@@ -258,9 +259,9 @@ class DoclingParser:
     One section per sheet (XLSX) or slide (PPTX), with the sheet or slide number as the page;
     otherwise sections follow headings. Docling gives every PDF heading the same level, so PDF
     sections are flat. PDF conversion downloads models on first use; OCR also needs
-    onnxruntime. Anything short of a complete conversion raises. Workbooks over the cell cap or
-    the uncompressed size cap raise ValueError before conversion. Raises ImportError with install instructions when
-    docling is missing.
+    onnxruntime. Anything short of a complete conversion raises. Workbooks over the cell, XML
+    element or uncompressed size cap raise ValueError before conversion. Raises ImportError with
+    install instructions when docling is missing.
     """
 
     def parse(self, blob: DocumentBlob) -> DocumentTree:
@@ -291,6 +292,8 @@ _MAX_WORKBOOK_CELLS = 200_000  # about 1 GB and under 10 s in docling
 # shortcut: all zip entries count, so a workbook with very large embedded images is rejected too;
 # size the XML parts by content type if that happens.
 _MAX_WORKBOOK_BYTES = 50_000_000
+# openpyxl builds an object per element, cell or not; 200,000 plain cells need about 1 million.
+_MAX_XML_ELEMENTS = 2_000_000
 _SHEET_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _TABLE_BLOCK_ROWS = 100
 
@@ -313,14 +316,14 @@ def _converter(factory: Any) -> Any:
 
 
 def _check_workbook_size(data: bytes) -> None:
-    """Refuse a workbook too large to convert: first by its uncompressed size, then by the cells
-    its sheets hold, so that the declared dimension, file name and media type play no part."""
+    """Refuse a workbook too large to convert: first by its uncompressed size and its XML
+    elements, then by the cells its sheets hold, so that the declared dimension, file name and media type play no part."""
     if not zipfile.is_zipfile(io.BytesIO(data)):
         return
     from openpyxl.reader.excel import ExcelReader
 
     # openpyxl loads comments, shared strings and pivot caches whole, even to open the file.
-    _check_uncompressed_size(data)
+    _check_archive_size(data)
     try:
         reader = ExcelReader(io.BytesIO(data), read_only=True, data_only=True)
         reader.read_manifest()
@@ -340,29 +343,90 @@ def _check_workbook_size(data: bytes) -> None:
             raise ValueError(f"workbook has more than {_MAX_WORKBOOK_CELLS} cells")
 
 
-def _check_uncompressed_size(data: bytes) -> None:
-    """Refuse a workbook whose zip entries are too large, streaming the content types (which
-    make it a workbook to openpyxl) so that recognising it costs no memory."""
+def _check_archive_size(data: bytes) -> None:
+    """Refuse a workbook whose zip entries are too large or hold too many XML elements. Other
+    office files are left alone."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        too_large = sum(entry.file_size for entry in archive.infolist()) > _MAX_WORKBOOK_BYTES
+        if not (too_large or _too_many_elements(archive)) or not _is_workbook(archive):
+            return
+    if too_large:
+        raise ValueError(f"workbook is larger than {_MAX_WORKBOOK_BYTES} bytes uncompressed")
+    raise ValueError(f"workbook has more than {_MAX_WORKBOOK_CELLS} cells")
+
+
+def _is_workbook(archive: zipfile.ZipFile) -> bool:
+    """Whether the content types make this a workbook to openpyxl, streamed without a tree."""
     from openpyxl.xml.constants import XLSM, XLSX, XLTM, XLTX
 
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        if sum(entry.file_size for entry in archive.infolist()) <= _MAX_WORKBOOK_BYTES:
-            return
-        if "[Content_Types].xml" not in archive.namelist():
-            return
-        try:
-            with archive.open("[Content_Types].xml") as source:
-                events = ElementTree.iterparse(source, ("start", "end"))
-                _, root = next(events)
-                for _, element in events:
-                    if element.get("ContentType") in (XLSX, XLSM, XLTX, XLTM):
-                        break
-                    root.clear()
-                else:
-                    return
-        except Exception:  # noqa: BLE001 - too large and unreadable: refuse, quoting nothing
-            raise ValueError("cannot read the workbook") from None
-    raise ValueError(f"workbook is larger than {_MAX_WORKBOOK_BYTES} bytes uncompressed")
+    if "[Content_Types].xml" not in archive.namelist():
+        return False
+
+    def start(_tag: str, attributes: dict[str, str]) -> None:
+        if attributes.get("ContentType") in (XLSX, XLSM, XLTX, XLTM):
+            raise StopIteration
+
+    parser = expat.ParserCreate()
+    parser.StartElementHandler = start
+    try:
+        with archive.open("[Content_Types].xml") as source:
+            parser.ParseFile(source)
+    except StopIteration:
+        return True
+    except Exception:  # noqa: BLE001 - over a cap and unreadable: refuse, quoting nothing
+        raise ValueError("cannot read the workbook") from None
+    return False
+
+
+class _ElementCounter:
+    """Parser target that counts start tags, builds nothing and aborts once over `limit`."""
+
+    def __init__(self, limit: int):
+        self.count, self._limit = 0, limit
+
+    def start(self, *_: Any) -> None:
+        self.count += 1
+        if self.count > self._limit:
+            raise ValueError("too many elements")
+
+    def close(self) -> None:
+        pass
+
+
+def _count_with_expat(source: Any, counter: _ElementCounter) -> None:
+    parser = expat.ParserCreate()
+    parser.StartElementHandler = counter.start
+    parser.ParseFile(source)
+
+
+def _count_with_lxml(source: Any, counter: _ElementCounter) -> None:
+    from lxml import etree
+
+    # whole bytes (bounded by the size check): reading in chunks does not detect UTF-32
+    etree.fromstring(source.read(), etree.XMLParser(target=counter, resolve_entities=False))
+
+
+def _too_many_elements(archive: zipfile.ZipFile) -> bool:
+    """Count elements in every entry, since parts can be named anything. openpyxl reads with
+    both expat and lxml, so what expat cannot read (UTF-32, say) is counted by lxml."""
+    total = 0
+    for entry in archive.infolist():
+        most = 0
+        for count in (_count_with_expat, _count_with_lxml):
+            counter = _ElementCounter(_MAX_XML_ELEMENTS - total)
+            try:
+                with archive.open(entry) as source:
+                    count(source, counter)
+                parsed = True
+            except Exception:  # noqa: BLE001 - not XML, broken, or over the limit
+                parsed = False
+            most = max(most, counter.count)
+            if parsed:
+                break
+        total += most
+        if total > _MAX_XML_ELEMENTS:
+            return True
+    return False
 
 
 def _elements(source: Any):
