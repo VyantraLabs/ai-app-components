@@ -11,6 +11,7 @@ from ..core.ports import (
     NotificationSink,
     ResultSink,
     Retriever,
+    ToolProvider,
 )
 from ..limiter import TokenLimiter
 from .ports import ActivityCache, Ingestor, TranscriptSource, TreeStore
@@ -30,3 +31,4 @@ class GenflowDeps:
     cache: ActivityCache
     transcripts: TranscriptSource
     trees: TreeStore
+    tools: ToolProvider | None = None
