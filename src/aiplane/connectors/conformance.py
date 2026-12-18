@@ -28,7 +28,7 @@ from .contracts import (
 )
 from .egress import EgressGuard
 from .errors import ConnectorTimeout, InvalidArguments, ResponseTooLarge
-from .harness import DefaultConnectorHarness, InMemoryAuditSink
+from .harness import DefaultConnectorHarness, InMemoryAuditSink, is_app_only
 from .manifests import ManifestError, validate_manifest
 from .registry import InMemoryConnectionStore, ManifestRegistry
 
@@ -166,6 +166,9 @@ async def run_conformance(
         add("manifest_valid", True)
     except ManifestError as exc:
         add("manifest_valid", False, str(exc))
+        return findings
+    if is_app_only(manifest):
+        add("app_only", False, "conformance cannot run app-only manifests: interactive invoke refuses them")
         return findings
 
     guard = EgressGuard(manifest.allowed_hosts, _public_resolver)

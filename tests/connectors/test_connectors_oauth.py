@@ -5,8 +5,18 @@ import logging
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+import jwt
 import pytest
-from connectors_helpers import IDENT, conn, google_manifest, m365_manifest, public
+from connectors_helpers import (
+    CONFIG,
+    IDENT,
+    conn,
+    google_manifest,
+    m365_manifest,
+    public,
+)
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from aiplane.connectors.contracts import (
     AuthorizationRequired,
@@ -15,6 +25,7 @@ from aiplane.connectors.contracts import (
 )
 from aiplane.connectors.egress import client_factory_for
 from aiplane.connectors.errors import UpstreamError
+from aiplane.connectors.manifests import load_manifest
 from aiplane.connectors.oauth import TokenBroker
 from aiplane.connectors.secrets import InMemorySecretStore
 
@@ -333,3 +344,39 @@ async def test_secrets_never_in_logs_exceptions_or_repr(caplog):
     from aiplane.connectors.secrets import EncryptedFileSecretStore
     assert CLIENT_SECRET not in repr(store) and "EncryptedFileSecretStore" not in repr(store)
     assert EncryptedFileSecretStore
+
+
+# ------------------------------------------------------------------ service account (RFC 7523)
+
+def service_account_setup(private_key: str):
+    manifest = load_manifest(CONFIG / "google_workspace_app.yaml")
+    store = InMemorySecretStore({"s/c1/client_id": "robot@p.iam.gserviceaccount.com", "s/c1/private_key": private_key})
+    broker, idp, _ = setup(manifest, secrets=store)
+    return manifest, broker, idp
+
+
+async def test_private_key_selects_the_jwt_bearer_grant():
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+    manifest, broker, idp = service_account_setup(pem)
+    assert await broker.access_token(manifest, conn(manifest), IDENT) == "AT-1"
+    ((url, form),) = idp.posts
+    assert url == manifest.oauth.token_url
+    assert set(form) == {"grant_type", "assertion"}
+    assert form["grant_type"] == "urn:ietf:params:oauth:grant-type:jwt-bearer"
+    claims = jwt.decode(form["assertion"], key.public_key(), algorithms=["RS256"],
+                        audience=manifest.oauth.token_url, options={"verify_exp": False, "verify_iat": False})
+    assert claims == {
+        "iss": "robot@p.iam.gserviceaccount.com", "scope": "https://www.googleapis.com/auth/drive.readonly",
+        "aud": manifest.oauth.token_url, "iat": 1000, "exp": 4600,
+    }
+
+
+async def test_unusable_private_key_never_appears_in_errors_or_logs(caplog):
+    bad = "-----BEGIN PRIVATE KEY-----\nTOPSECRETKEYMATERIAL\n-----END PRIVATE KEY-----\n"
+    manifest, broker, idp = service_account_setup(bad)
+    with caplog.at_level(logging.DEBUG), pytest.raises(ConnectorError) as err:
+        await broker.access_token(manifest, conn(manifest), IDENT)
+    assert idp.posts == [] and err.value.__cause__ is None and err.value.__suppress_context__
+    assert "TOPSECRET" not in f"{err.value!r}{caplog.text}"

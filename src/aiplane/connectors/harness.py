@@ -5,6 +5,10 @@ goes through `invoke`, which checks tenant, role, persona, pinned manifest, argu
 confirmation, rate limit and circuit breaker, in that order, and writes exactly one audit
 record whatever the outcome. Audit `detail` holds a short reason code, never user data.
 
+App-only manifests (their own credential, not a user's) are never usable through `invoke`.
+Only `scheduled_view()`, for unattended source sync, reaches them, and only by following the
+admin-set `settings["sync_connection_id"]` of a delegated connection.
+
 Audit write failures are logged and swallowed so a broken sink cannot take connectors
 down; wire a sink that alerts on `audit_failures` if your compliance regime needs more.
 """
@@ -52,6 +56,20 @@ from .registry import ConnectionStore, ManifestRegistry
 log = logging.getLogger("aiplane.connectors.harness")
 
 ConfirmationVerifier = Callable[[Identity, str, str, str, str], bool | Awaitable[bool]]
+
+
+SYNC_USER = "__source_sync__"
+
+Admit = Callable[
+    [Identity, str, str, str | None, list[str] | None, dict[str, Any]],
+    Awaitable[tuple[Connection, ConnectorManifest]],
+]
+
+
+def is_app_only(manifest: ConnectorManifest) -> bool:
+    return manifest.auth_mode == "service_account" or (
+        manifest.oauth is not None and manifest.oauth.flow == "client_credentials"
+    )
 
 
 def args_hash(args: dict[str, Any]) -> str:
@@ -137,7 +155,15 @@ class DefaultConnectorHarness:
     async def connections(self, identity: Identity) -> list[Connection]:
         rows = await self._connections.list(identity.tenant_id)
         roles = set(identity.roles)
-        return [c for c in rows if c.enabled and c.tenant_id == identity.tenant_id and roles & set(c.allowed_roles)]
+        return [
+            c for c in rows
+            if c.enabled and c.tenant_id == identity.tenant_id and roles & set(c.allowed_roles)
+            and not self._app_only(c)
+        ]
+
+    def scheduled_view(self) -> ScheduledHarness:
+        """For the scheduled source sync only; a test keeps every other caller out."""
+        return ScheduledHarness(self)
 
     async def invoke(
         self,
@@ -151,13 +177,24 @@ class DefaultConnectorHarness:
         persona_allowed: list[str] | None = None,
         include_raw: bool = False,
     ) -> OperationResult:
+        return await self._invoke(
+            self._admit_user, identity, connection_id, operation, args,
+            user_token=user_token, confirmation=confirmation, persona_allowed=persona_allowed,
+            include_raw=include_raw,
+        )
+
+    async def _invoke(
+        self, admit: Admit, identity: Identity, connection_id: str, operation: str, args: dict[str, Any], *,
+        user_token: str | None, confirmation: str | None, persona_allowed: list[str] | None, include_raw: bool,
+    ) -> OperationResult:
         started = self._clock()
         ahash = args_hash(args)
         state: dict[str, Any] = {"connector": "", "kind": None}
         breaker: _Breaker | None = None
         try:
             result, breaker = await self._pipeline(
-                identity, connection_id, operation, args, ahash, user_token, confirmation, persona_allowed, state
+                admit, identity, connection_id, operation, args, ahash, user_token, confirmation,
+                persona_allowed, state,
             )
         except Exception as exc:
             outcome, code = self._classify(exc)
@@ -184,24 +221,11 @@ class DefaultConnectorHarness:
     # ------------------------------------------------------------ pipeline
 
     async def _pipeline(
-        self, identity: Identity, connection_id: str, operation: str, args: dict[str, Any], ahash: str,
-        user_token: str | None, confirmation: str | None, persona_allowed: list[str] | None, state: dict[str, Any],
+        self, admit: Admit, identity: Identity, connection_id: str, operation: str, args: dict[str, Any],
+        ahash: str, user_token: str | None, confirmation: str | None, persona_allowed: list[str] | None,
+        state: dict[str, Any],
     ) -> tuple[OperationResult, _Breaker]:
-        conn = await self._connections.get(identity.tenant_id, connection_id)
-        if conn is None or conn.tenant_id != identity.tenant_id:
-            raise _Deny("connection_not_found", "connection not available")
-        state["connector"] = conn.connector
-        if not conn.enabled:
-            raise _Deny("connection_disabled")
-        if not set(identity.roles) & set(conn.allowed_roles):
-            raise _Deny("role_denied")
-        if persona_allowed is not None and conn.connector not in persona_allowed:
-            raise _Deny("persona_denied")
-        try:
-            manifest = self._manifests.get(conn.connector, conn.version)
-        except ConnectorDenied as exc:
-            code = "manifest_changed" if isinstance(exc, ManifestChanged) else "manifest_not_approved"
-            raise _Deny(code, "connector not approved") from None
+        conn, manifest = await admit(identity, connection_id, operation, user_token, persona_allowed, state)
         try:
             op = manifest.operation(operation)
         except KeyError:
@@ -224,6 +248,68 @@ class DefaultConnectorHarness:
             manifest, conn, op, args, token=token, client=client, guard=guard
         )
         return result, breaker
+
+    # ------------------------------------------------------------ admission: who may use which connection
+
+    async def _admit_user(
+        self, identity: Identity, connection_id: str, operation: str, user_token: str | None,
+        persona_allowed: list[str] | None, state: dict[str, Any],
+    ) -> tuple[Connection, ConnectorManifest]:
+        conn = await self._load_connection(identity.tenant_id, connection_id, state)
+        if self._app_only(conn):
+            raise _Deny("app_only_interactive")
+        if not set(identity.roles) & set(conn.allowed_roles):
+            raise _Deny("role_denied")
+        if persona_allowed is not None and conn.connector not in persona_allowed:
+            raise _Deny("persona_denied")
+        return conn, self._approved(conn)
+
+    async def _admit_sync(
+        self, identity: Identity, connection_id: str, operation: str, user_token: str | None,
+        persona_allowed: list[str] | None, state: dict[str, Any],
+    ) -> tuple[Connection, ConnectorManifest]:
+        """`connection_id` is the delegated one stored on the source; the call runs on its app twin."""
+        source = await self._load_connection(identity.tenant_id, connection_id, state)
+        if user_token is not None:
+            raise _Deny("user_token_refused")
+        if persona_allowed is not None and source.connector not in persona_allowed:
+            raise _Deny("persona_denied")
+        user_manifest = self._approved(source)
+        target = source.settings.get("sync_connection_id")
+        if not isinstance(target, str) or not target:
+            raise _Deny("no_sync_connection")
+        conn = await self._load_connection(identity.tenant_id, target, state)
+        manifest = self._approved(conn)
+        # client_credentials specifically: any other grant would read a stored per-user token.
+        if not is_app_only(manifest) or manifest.oauth is None or manifest.oauth.flow != "client_credentials":
+            raise _Deny("sync_not_app_only")
+        if (manifest.plugin_class, manifest.base_url) != (user_manifest.plugin_class, user_manifest.base_url):
+            raise _Deny("sync_mismatch")
+        if any(source.settings.get(k) != conn.settings.get(k) for k in ("domain", "entra_tenant")):
+            raise _Deny("sync_mismatch")
+        if any(o.name == operation and o.kind == "action" for o in manifest.operations):
+            raise _Deny("action_not_scheduled")
+        return conn, manifest
+
+    async def _load_connection(self, tenant_id: str, connection_id: str, state: dict[str, Any]) -> Connection:
+        conn = await self._connections.get(tenant_id, connection_id)
+        if conn is None or conn.tenant_id != tenant_id:
+            raise _Deny("connection_not_found", "connection not available")
+        state["connector"], state["connection_id"] = conn.connector, conn.connection_id
+        if not conn.enabled:
+            raise _Deny("connection_disabled")
+        return conn
+
+    def _approved(self, conn: Connection) -> ConnectorManifest:
+        try:
+            return self._manifests.get(conn.connector, conn.version)
+        except ConnectorDenied as exc:
+            code = "manifest_changed" if isinstance(exc, ManifestChanged) else "manifest_not_approved"
+            raise _Deny(code, "connector not approved") from None
+
+    def _app_only(self, conn: Connection) -> bool:
+        manifest = self._manifests.registered(conn.connector, conn.version)
+        return manifest is not None and is_app_only(manifest)
 
     async def _check_confirmation(
         self, identity: Identity, connection_id: str, operation: str, ahash: str, confirmation: str | None
@@ -294,7 +380,8 @@ class DefaultConnectorHarness:
     ) -> None:
         now = self._clock()
         record = AuditRecord(
-            ts=now, tenant_id=identity.tenant_id, user_id=identity.user_id, connection_id=connection_id,
+            ts=now, tenant_id=identity.tenant_id, user_id=identity.user_id,
+            connection_id=state.get("connection_id", connection_id),
             connector=state.get("connector", ""), operation=operation, kind=state.get("kind"),
             args_hash=ahash, outcome=outcome, detail=code, result_bytes=size,  # type: ignore[arg-type]
             duration_ms=max(0, int((now - started) * 1000)),
@@ -304,6 +391,38 @@ class DefaultConnectorHarness:
         except Exception as exc:  # noqa: BLE001 - audit must not break calls
             self.audit_failures += 1
             log.error("audit sink failed type=%s", type(exc).__name__)
+
+
+class ScheduledHarness:
+    """`ConnectorHarness` for unattended source sync: app credentials only, no user and no roles."""
+
+    def __init__(self, harness: DefaultConnectorHarness):
+        self._harness = harness
+
+    async def connections(self, identity: Identity) -> list[Connection]:
+        """The delegated connections sources are registered against; there is no user to filter by."""
+        h = self._harness
+        rows = await h._connections.list(identity.tenant_id)
+        return [c for c in rows if c.enabled and c.tenant_id == identity.tenant_id and not h._app_only(c)]
+
+    async def invoke(
+        self,
+        identity: Identity,
+        connection_id: str,
+        operation: str,
+        args: dict[str, Any],
+        *,
+        user_token: str | None = None,
+        confirmation: str | None = None,
+        persona_allowed: list[str] | None = None,
+        include_raw: bool = False,
+    ) -> OperationResult:
+        h = self._harness
+        return await h._invoke(
+            h._admit_sync, Identity(tenant_id=identity.tenant_id, user_id=SYNC_USER),
+            connection_id, operation, args, user_token=user_token, confirmation=confirmation,
+            persona_allowed=persona_allowed, include_raw=include_raw,
+        )
 
 
 class InMemoryAuditSink:
@@ -327,4 +446,7 @@ class BusAuditSink:
         await self._bus.publish(f"ai.{tenant}.audit.connector", record.model_dump(mode="json"))
 
 
-__all__ = ["BusAuditSink", "DefaultConnectorHarness", "InMemoryAuditSink", "OperationSpec", "args_hash"]
+__all__ = [
+    "SYNC_USER", "BusAuditSink", "DefaultConnectorHarness", "InMemoryAuditSink", "OperationSpec",
+    "ScheduledHarness", "args_hash", "is_app_only",
+]

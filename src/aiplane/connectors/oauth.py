@@ -1,8 +1,9 @@
 """Token broker: turns a connection and an identity into a short-lived access token.
 
 Why: connectors must never hold or log credentials. This is the one place that reads client
-secrets and refresh tokens from the SecretStore, talks to token endpoints (through the
-egress guard) and keeps access tokens in memory only. Flows: client_credentials, Microsoft
+secrets, service account keys and refresh tokens from the SecretStore, talks to token endpoints (through the
+egress guard) and keeps access tokens in memory only. Flows: client_credentials (a client secret, or a
+signed JWT assertion per RFC 7523 when the connection has a private key), Microsoft
 Entra on-behalf-of (obo), and per-user authorisation code with PKCE and refresh tokens.
 Errors carry status codes and OAuth error codes only, never request or response bodies.
 """
@@ -22,6 +23,7 @@ from typing import Any, Protocol
 from urllib.parse import urlencode
 
 import httpx
+import jwt
 
 from .contracts import (
     AuthorizationRequired,
@@ -36,6 +38,7 @@ from .errors import ConnectorTimeout, UpstreamError
 log = logging.getLogger("aiplane.connectors.oauth")
 
 OBO_GRANT = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+JWT_BEARER_GRANT = OBO_GRANT  # RFC 7523: Google service accounts
 STATE_TTL_S = 600
 EXPIRY_SKEW_S = 60
 _ENTRA_TENANT = re.compile(r"^[A-Za-z0-9.\-]{1,128}$")
@@ -162,11 +165,28 @@ class TokenBroker:
 
     async def _client_credentials(self, manifest: ConnectorManifest, conn: Connection, oauth: OAuthConfig):
         ref = self._need_ref(conn)
+        private_key = await self._secrets.get(f"{ref}/private_key")
+        if private_key:
+            url = self._token_url(oauth, conn)
+            assertion = await self._signed_assertion(ref, private_key, url, oauth.scopes)
+            return self._parse_access(await self._post(
+                manifest, url, {"grant_type": JWT_BEARER_GRANT, "assertion": assertion}))
         form = {
             "grant_type": "client_credentials", "scope": " ".join(oauth.scopes),
             **await self._client_auth(ref, required_secret=True),
         }
         return self._parse_access(await self._post(manifest, self._token_url(oauth, conn), form))
+
+    async def _signed_assertion(self, ref: str, private_key: str, audience: str, scopes: list[str]) -> str:
+        client_id = await self._secrets.get(f"{ref}/client_id")
+        if not client_id:
+            raise ConnectorError("connection has no client id configured")
+        now = int(self._clock())
+        claims = {"iss": client_id, "scope": " ".join(scopes), "aud": audience, "iat": now, "exp": now + 3600}
+        try:
+            return jwt.encode(claims, private_key, algorithm="RS256")
+        except (ValueError, TypeError, jwt.PyJWTError):  # `from None`: the cause may quote the key
+            raise ConnectorError("connection private key is not usable") from None
 
     async def _obo(self, manifest: ConnectorManifest, conn: Connection, oauth: OAuthConfig, assertion: str):
         ref = self._need_ref(conn)

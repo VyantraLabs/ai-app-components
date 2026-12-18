@@ -4,9 +4,9 @@ Why: connected sources (SharePoint, Drive, storage) change without anyone callin
 per source starts `SourceSyncWorkflow`, which calls the `SourceSyncer` port once; the retrieval
 engine behind the port owns the cursor rule (a failed sync leaves the cursor where it was).
 
-Identity: the port takes no user. The adapter behind it must run as the user who registered the
-source and fail closed (`SyncRefused`) when it cannot get that user's token. A schedule payload
-therefore cannot choose whose access a sync uses.
+Identity: the port takes no user. The adapter behind it runs with the app-only identity an admin
+configured for the source's connection, never a user's token, and fails closed (`SyncRefused`)
+when that access is refused. A schedule payload therefore cannot choose whose access a sync uses.
 
 Overlap: `SchedulePolicy.overlap = SKIP` stops a tick from starting while the previous run of the
 same source is still going. The server appends the scheduled time to the action's workflow id, so
@@ -63,7 +63,7 @@ class SyncOutcome(BaseModel):
 
 
 class SyncRefused(Exception):
-    """The sync must not run: no user token, access refused, or the source is gone."""
+    """The sync must not run: access refused, or the source is gone."""
 
 
 @runtime_checkable
