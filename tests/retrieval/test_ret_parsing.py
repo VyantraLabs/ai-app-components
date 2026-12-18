@@ -1,16 +1,26 @@
+import importlib.util
+import io
+import re
+import sys
+import time
+import zipfile
 from types import SimpleNamespace as NS
 
 import pytest
-from conftest import blob, make_docx, make_pptx
+from conftest import blob, make_docx, make_pdf, make_pptx, make_xlsx
 
 from aiplane.retrieval.parsing import (
     DoclingParser,
     DocxParser,
     MarkdownParser,
     PptxParser,
+    _check_workbook_size,
+    _converter,
     _map_docling,
     parser_for,
 )
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 MD = """Preamble line.
 
@@ -113,37 +123,426 @@ def test_parser_for_selection():
         parser_for("a.xyz")
 
 
-def test_docling_missing_raises_clear_import_error():
-    try:
-        import docling  # noqa: F401
-    except ImportError:
-        with pytest.raises(ImportError, match="aiplane\\[parsing\\]"):
-            DoclingParser().parse(blob("x", filename="a.pdf"))
-    else:
-        pytest.skip("docling installed")
+def test_parser_for_xlsx():
+    assert isinstance(parser_for("book.XLSX"), DoclingParser)
+    assert isinstance(parser_for(XLSX), DoclingParser)
 
 
-def test_docling_mapping_against_stub_of_documented_shape():
-    """Exercises our mapping only; says nothing about real docling behaviour (UNVERIFIED)."""
-    def item(label, text="", page=1, **kw):
-        return NS(label=NS(value=label), text=text, prov=[NS(page_no=page)], **kw)
+def test_docling_missing_raises_clear_import_error(monkeypatch):
+    monkeypatch.setitem(sys.modules, "docling.datamodel.base_models", None)
+    with pytest.raises(ImportError, match="aiplane\\[parsing\\]"):
+        DoclingParser().parse(blob("x", filename="a.pdf"))
 
-    table = item("table", page=2)
-    table.export_to_markdown = lambda doc=None: "| a |\n| - |\n| 1 |"
-    doc = NS(iterate_items=lambda: iter([
-        (item("title", "Report"), 0),
-        (item("page_header", "noise"), 0),
-        (item("section_header", "Finance", level=1), 1),
-        (item("text", "Revenue up."), 1),
-        (item("list_item", "point", marker="-"), 1),
-        (table, 1),
-        (item("section_header", "Sub", page=3, level=2), 1),
-        (item("text", "deep", page=3), 2),
-    ]))
+
+# ---------------------------------------------------------------- real docling
+
+
+def docling_parse(data: bytes, filename: str):
+    pytest.importorskip("docling")
+    source = blob("", filename=filename, media_type="application/octet-stream")
+    return DoclingParser().parse(source.model_copy(update={"data": data}))
+
+
+def blocks_of(section):
+    return [(b.kind, b.text) for b in section.blocks]
+
+
+def test_docling_docx_headings_lists_table_and_furniture():
+    pytest.importorskip("docling")
+    import docx
+
+    d = docx.Document(io.BytesIO(make_docx()))
+    d.sections[0].header.paragraphs[0].text = "RUNNING HEADER"
+    d.add_heading("Appendix", level=3)
+    mixed = d.add_paragraph("Plain ")
+    mixed.add_run("bold").bold = True
+    mixed.add_run(" tail.")
+    item = d.add_paragraph(style="List Bullet")
+    item.add_run("outer ")
+    item.add_run("item").italic = True
+    d.add_paragraph("inner item", style="List Bullet 2")
+    d.add_paragraph("last item", style="List Bullet")
+    table = d.add_table(rows=2, cols=1)
+    table.cell(0, 0).text = "Notes"
+    table.cell(1, 0).text = "first line"
+    table.cell(1, 0).add_paragraph("cell bullet", style="List Bullet")
+    out = io.BytesIO()
+    d.save(out)
+
+    tree = docling_parse(out.getvalue(), "d.docx")
+
+    assert [(s.title, s.level) for s in tree.sections] == [
+        ("Board Pack", 1), ("Finance", 2), ("Risk", 2), ("Appendix", 3),
+    ]
+    finance, appendix = tree.sections[1], tree.sections[3]
+    assert finance.heading_path == ["Board Pack", "Finance"]
+    assert blocks_of(finance) == [
+        ("paragraph", "Revenue grew."),
+        ("list", "- first point\n- second point"),
+        ("table", "| Item | Amount |\n| --- | --- |\n| Cash | 10 |"),
+    ]
+    assert blocks_of(appendix) == [
+        ("paragraph", "Plain bold tail."),
+        ("list", "- outer item\n  - inner item\n- last item"),
+        ("table", "| Notes |\n| --- |\n| first line cell bullet |"),  # cell content once only
+    ]
+    assert "RUNNING HEADER" not in "".join(s.text for s in tree.sections)
+
+
+def test_docling_pptx_one_section_per_slide_with_notes():
+    pytest.importorskip("docling")
+    from pptx import Presentation
+
+    data = make_pptx([
+        {"title": "Welcome", "body": ["Hello"], "notes": "say hi"},
+        {"title": "Numbers", "body": ["a", "b"], "table": [["k", "v"], ["x", "1"]]},
+        {"title": "", "body": ["untitled body"]},
+    ])
+    prs = Presentation(io.BytesIO(data))
+    group = prs.slides[1].shapes.add_group_shape()
+    group.shapes.add_textbox(0, 0, 100000, 100000).text_frame.text = "grouped text"
+    # before the title in shape order, which is also docling's reading order
+    prs.slides[1].shapes._spTree.insert(2, group._element)
+    out = io.BytesIO()
+    prs.save(out)
+
+    tree = docling_parse(out.getvalue(), "deck.pptx")
+
+    assert tree.title == "deck.pptx"
+    assert [(s.title, s.page_start, s.level) for s in tree.sections] == [
+        ("Welcome", 1, 1), ("Numbers", 2, 1), ("Slide 3", 3, 1),
+    ]
+    welcome, numbers, untitled = tree.sections
+    assert blocks_of(welcome) == [("list", "- Hello"), ("other", "Speaker notes: say hi")]
+    assert [b.page for b in welcome.blocks] == [1, 1]
+    assert blocks_of(numbers) == [
+        ("paragraph", "grouped text"),
+        ("list", "- a\n- b"),
+        ("table", "| k | v |\n| --- | --- |\n| x | 1 |"),
+    ]
+    assert blocks_of(untitled) == [("list", "- untitled body")]
+
+
+@pytest.mark.parametrize("filename", ["book.xlsx", "no-extension"])
+def test_docling_xlsx_one_section_per_visible_sheet(filename):
+    tree = docling_parse(make_xlsx(), filename)
+
+    assert tree.title == filename
+    assert [(s.title, s.page_start, s.heading_path) for s in tree.sections] == [
+        ("Revenue", 1, ["Revenue"]), ("Notes", 2, ["Notes"]),
+    ]
+    assert blocks_of(tree.sections[0]) == [
+        ("table", "| Code | Amount |\n| --- | --- |\n| 007 | 1.50 |\n| a\\|b | 5 |"),
+        ("table", "| Region | Total |\n| --- | --- |\n| EU | 7 |"),
+    ]
+    assert "Just a note" in tree.sections[1].text
+    assert "secret" not in "".join(s.text for s in tree.sections)
+
+
+def test_docling_corrupt_file_raises():
+    pytest.importorskip("docling")
+    from docling.exceptions import ConversionError
+
+    with pytest.raises(ConversionError):
+        docling_parse(b"PK\x03\x04junk", "a.xlsx")
+
+
+def test_docling_partial_conversion_raises(monkeypatch):
+    pytest.importorskip("docling")
+    from docling.datamodel.base_models import ConversionStatus
+    from docling.document_converter import DocumentConverter
+
+    partial = NS(status=ConversionStatus.PARTIAL_SUCCESS, document=None)
+    fake = type("Partial", (), {
+        "__init__": lambda self, **options: None,
+        "convert": lambda self, source, **limits: partial,
+    })
+    monkeypatch.setattr("docling.document_converter.DocumentConverter", fake)
+    assert DocumentConverter is not fake
+    with pytest.raises(RuntimeError, match="partial_success"):
+        docling_parse(b"%PDF-1.4", "a.pdf")
+
+
+def workbook_bytes(fill) -> bytes:
+    openpyxl = pytest.importorskip("openpyxl")
+    book = openpyxl.Workbook()
+    fill(book.active)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("count", [3000, 3050])
+def test_docling_large_table_is_split_with_the_header_repeated(count):
+    def fill(sheet):
+        sheet.append(["id", "name"])
+        for i in range(count):
+            sheet.append([i, f"SECRET{i}"])
+
+    tree = docling_parse(workbook_bytes(fill), "big.xlsx")
+
+    tables = [b.text.split("\n") for b in tree.sections[0].blocks]
+    assert len(tables) == -(-count // 100)
+    assert all(t[:2] == ["| id | name |", "| --- | --- |"] and len(t) <= 102 for t in tables)
+    assert [row for t in tables for row in t[2:]] == [f"| {i} | SECRET{i} |" for i in range(count)]
+
+
+def patch_sheets(data: bytes, merge: str = "") -> bytes:
+    """Forge every declared <dimension>, and optionally add a merged range (openpyxl itself
+    would create all of its cells while writing)."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(out, "w") as target:
+        for name in source.namelist():
+            part = source.read(name)
+            part = re.sub(rb'<dimension ref="[^"]*"', b'<dimension ref="A1"', part)
+            if merge and name.startswith("xl/worksheets/"):
+                xml = f'</sheetData><mergeCells count="1"><mergeCell ref="{merge}"/></mergeCells>'
+                part = part.replace(b"</sheetData>", xml.encode())
+            target.writestr(name, part)
+    return out.getvalue()
+
+
+def dense(sheet):
+    for i in range(1001):
+        sheet.append([f"SECRET{i}"] * 200)
+
+
+def over_two_sheets(sheet):
+    for target in (sheet, sheet.parent.create_sheet("Second")):
+        for i in range(600):
+            target.append([f"SECRET{i}"] * 200)
+
+
+def huge_merge(sheet):
+    sheet["A1"] = "SECRET"
+
+
+@pytest.mark.parametrize("fill", [dense, over_two_sheets, huge_merge])
+@pytest.mark.parametrize("filename", ["book.xlsx", "lies.pdf"])
+def test_docling_oversized_workbook_is_rejected_before_conversion(fill, filename, monkeypatch):
+    pytest.importorskip("docling")
+    merge = "A2:XFD1048576" if fill is huge_merge else ""
+    data = patch_sheets(workbook_bytes(fill), merge)
+    monkeypatch.setattr("aiplane.retrieval.parsing._converter", lambda factory: pytest.fail("converted"))
+
+    with pytest.raises(ValueError, match="200000 cells") as error:
+        docling_parse(data, filename)
+    assert "SECRET" not in str(error.value)
+
+
+def test_docling_stray_far_cell_is_accepted_in_bounded_time():
+    def fill(sheet):
+        sheet["A1"], sheet["XFD1048576"] = "near", "far"
+
+    data = workbook_bytes(fill)
+    started = time.monotonic()
+    tree = docling_parse(data, "a.xlsx")
+
+    assert time.monotonic() - started < 30
+    text = tree.sections[0].text
+    assert "near" in text and "far" in text
+
+
+def rewrite_part(data: bytes, part: str, change) -> bytes:
+    """Replace one part of a zip (or add it) with `change(old bytes)`."""
+    out = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(data)) as source,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target,
+    ):
+        for name in source.namelist():
+            if name != part:
+                target.writestr(name, source.read(name))
+        target.writestr(part, change(source.read(part) if part in source.namelist() else b""))
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("tag", [b"<c/>", b"<x/>"])  # openpyxl makes a cell of any row child
+def test_docling_giant_row_is_rejected_without_reading_it_whole(tag):
+    # the row never closes, so only a reader that counts while streaming can reject it for size
+    data = rewrite_part(
+        workbook_bytes(lambda sheet: sheet.append([1])),
+        "xl/worksheets/sheet1.xml",
+        lambda xml: xml.split(b"<sheetData>")[0] + b"<sheetData><row>" + tag * 300_000 + b"<broken",
+    )
+
+    with pytest.raises(ValueError, match="200000 cells"):
+        docling_parse(data, "a.xlsx")
+
+
+def test_docling_oversized_comments_part_is_rejected_before_any_parsing(monkeypatch):
+    openpyxl = pytest.importorskip("openpyxl")
+    data = rewrite_part(
+        workbook_bytes(lambda sheet: sheet.append([1])),
+        "anything/at-all.bin",  # parts can be named anything
+        lambda _: b" " * 50_000_000,
+    )
+    monkeypatch.setattr(
+        openpyxl.reader.excel.ExcelReader, "read_manifest", lambda self: pytest.fail("parsed")
+    )
+    monkeypatch.setattr("aiplane.retrieval.parsing._converter", lambda factory: pytest.fail("converted"))
+
+    with pytest.raises(ValueError, match="50000000 bytes"):
+        docling_parse(data, "a.xlsx")
+
+
+@pytest.mark.parametrize("make", [make_docx, lambda: make_pptx([{"title": "T", "body": ["b"]}])])
+def test_workbook_size_limit_leaves_other_office_files_alone(make):
+    pytest.importorskip("openpyxl")
+    _check_workbook_size(rewrite_part(make(), "media/big.bin", lambda _: b" " * 50_000_000))
+
+
+def test_docling_unreadable_sheet_is_rejected_without_quoting_it():
+    data = workbook_bytes(lambda sheet: sheet.append([12345]))
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(out, "w") as target:
+        for name in source.namelist():
+            target.writestr(name, source.read(name).replace(b"12345", b"SECRET"))
+
+    with pytest.raises(ValueError, match="cannot read the workbook") as error:
+        docling_parse(out.getvalue(), "a.xlsx")
+    assert "SECRET" not in str(error.value) and error.value.__suppress_context__
+
+
+def test_docling_wide_merged_title_is_not_counted_as_a_huge_table():
+    def fill(sheet):
+        sheet["A1"] = "Title"
+        for i in range(100):
+            sheet.append(["k", i])
+
+    data = patch_sheets(workbook_bytes(fill), "A1:XFD1")
+
+    assert "| k | 99 |" in docling_parse(data, "a.xlsx").sections[0].text
+
+
+def test_docling_xlsx_comments_carry_the_sheet_page_without_the_author():
+    openpyxl = pytest.importorskip("openpyxl")
+    from openpyxl.comments import Comment
+
+    book = openpyxl.Workbook()
+    book.active.title = "First"
+    book.active.append(["a", "b"])
+    for title, text in [("Second-half", "check this [sic]: now"), ("Hidden", "SECRET")]:
+        sheet = book.create_sheet(title)
+        sheet.append(["k", "v"])
+        sheet["A1"].comment = Comment(text, "Jane [QA]")
+    book["Hidden"].sheet_state = "hidden"
+    out = io.BytesIO()
+    book.save(out)
+
+    tree = docling_parse(out.getvalue(), "a.xlsx")
+
+    assert [s.title for s in tree.sections] == ["First", "Second-half"]
+    note = tree.sections[1].blocks[-1]
+    assert (note.kind, note.text, note.page) == ("other", "check this [sic]: now", 2)
+    everything = "".join(s.text for s in tree.sections)
+    assert "Jane" not in everything and "SECRET" not in everything
+
+
+def test_docling_docx_comment_is_not_a_speaker_note():
+    pytest.importorskip("docling")
+    import docx
+
+    document = docx.Document()
+    paragraph = document.add_paragraph("Body text.")
+    document.add_comment(paragraph.runs, text="please verify", author="Jane", initials="J")
+    out = io.BytesIO()
+    document.save(out)
+
+    tree = docling_parse(out.getvalue(), "d.docx")
+
+    assert blocks_of(tree.sections[0]) == [("paragraph", "Body text."), ("other", "please verify")]
+
+
+def test_docling_refuses_formats_it_was_not_asked_for():
+    pytest.importorskip("docling")
+    from docling.exceptions import ConversionError
+
+    with pytest.raises(ConversionError):
+        docling_parse(b"<!DOCTYPE html><html><body>hi</body></html>", "a.html")
+
+
+def test_docling_pdf_over_the_page_limit_raises(monkeypatch):
+    pytest.importorskip("docling")
+    from docling.exceptions import ConversionError
+
+    monkeypatch.setattr("aiplane.retrieval.parsing._MAX_PAGES", 1)
+    with pytest.raises(ConversionError):
+        docling_parse(make_pdf(), "report.pdf")
+
+
+def test_docling_pdf_pipeline_has_a_document_timeout():
+    pytest.importorskip("docling")
+    from docling.datamodel.base_models import InputFormat
+    from docling.document_converter import DocumentConverter
+
+    converter = _converter(DocumentConverter)
+
+    assert converter.format_to_options[InputFormat.PDF].pipeline_options.document_timeout == 300
+
+
+def test_docling_mapping_of_pdf_only_items():
+    """Item kinds the PDF pipeline emits that the office samples above do not produce."""
+    core = pytest.importorskip("docling_core.types.doc")
+    doc = core.DoclingDocument(name="x")
+    doc.add_text(
+        label=core.DocItemLabel.PAGE_HEADER, text="noise", content_layer=core.ContentLayer.FURNITURE
+    )
+    doc.add_title("Report")
+    doc.add_heading("Figures", level=1)
+    doc.add_text(label=core.DocItemLabel.FORMULA, text="", orig="E = mc^2")
+    picture = doc.add_picture()
+    doc.add_text(label=core.DocItemLabel.TEXT, text="text inside a figure", parent=picture)
+    cell = core.TableCell(
+        text="Intro 3", start_row_offset_idx=0, end_row_offset_idx=1,
+        start_col_offset_idx=0, end_col_offset_idx=1,
+    )
+    toc = doc.add_table(
+        data=core.TableData(num_rows=1, num_cols=1, table_cells=[cell]),
+        label=core.DocItemLabel.DOCUMENT_INDEX,
+    )
+    caption = doc.add_text(label=core.DocItemLabel.CAPTION, text="Table 1: contents", parent=toc)
+    toc.captions.append(caption.get_ref())
+
     tree = _map_docling(doc, blob("", filename="a.pdf"))
-    assert [s.title for s in tree.sections] == ["Report", "Finance", "Sub"]
-    assert tree.sections[2].heading_path == ["Report", "Finance", "Sub"]
-    fin = tree.sections[1]
-    assert [b.kind for b in fin.blocks] == ["paragraph", "list", "table"]
-    assert fin.blocks[2].page == 2 and fin.blocks[2].text.startswith("| a |")
-    assert tree.sections[2].blocks[0].page == 3
+
+    assert [(s.title, s.level) for s in tree.sections] == [("Report", 1), ("Figures", 2)]
+    assert blocks_of(tree.sections[1]) == [
+        ("paragraph", "E = mc^2"),
+        ("paragraph", "text inside a figure"),
+        ("table", "| Intro 3 |\n| --- |"),
+        ("paragraph", "Table 1: contents"),
+    ]
+
+
+@pytest.mark.integration
+@pytest.mark.xfail(
+    importlib.util.find_spec("onnxruntime") is None, raises=RuntimeError, strict=True,
+    reason="without onnxruntime docling's OCR cannot load its torch model; add it to the parsing extra",
+)
+def test_docling_pdf_sections_table_and_page_anchors():
+    pytest.importorskip("docling")
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    try:
+        tree = docling_parse(make_pdf(), "report.pdf")
+    except LocalEntryNotFoundError:
+        pytest.skip("docling layout/table models are not cached and cannot be downloaded")
+
+    # docling's layout model gives every PDF heading level 1
+    assert [(s.title, s.level, s.page_start) for s in tree.sections] == [
+        ("Quarterly Board Report", 1, 1), ("1. Finance", 1, 1), ("2. Risk", 1, 2),
+    ]
+    finance, risk = tree.sections[1], tree.sections[2]
+    assert [b.kind for b in finance.blocks] == ["paragraph", "list", "table", "paragraph"]
+    assert finance.blocks[0].text.startswith("Revenue grew strongly")
+    assert finance.blocks[1].text == (
+        "- first bullet point about revenue\n- second bullet point about costs"
+    )
+    assert finance.blocks[2].text == (
+        "| Item | Amount | Change |\n| --- | --- | --- |\n| Cash | 1.50 | 007 |\n| Debt | 200 | -3 |"
+    )
+    assert finance.blocks[3].text.startswith("Table 1:")
+    assert {b.page for b in finance.blocks} == {1} and {b.page for b in risk.blocks} == {2}
+    everything = "".join(s.text for s in tree.sections)
+    assert "ACME Confidential" not in everything and "of 2" not in everything

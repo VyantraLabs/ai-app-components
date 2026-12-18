@@ -4,14 +4,18 @@ Why: retrieval quality and citations depend on keeping headings, pages and table
 every parser produces the same tree (sections opened by headings, blocks with page numbers,
 tables as Markdown). Ids are stable: `s{index}` for sections and `s{index}.b{index}` for blocks.
 
-Parsers: MarkdownParser (no dependencies), PptxParser, DocxParser, DoclingParser (PDF and
-scans; UNVERIFIED, see its docstring).
+Parsers: MarkdownParser (no dependencies), PptxParser, DocxParser, DoclingParser (PDF, scans
+and XLSX).
 """
 from __future__ import annotations
 
+import functools
 import io
 import re
+import threading
+import zipfile
 from typing import Any, Protocol
+from xml.etree import ElementTree
 
 from aiplane.core.models import Block, BlockKind, DocumentBlob, DocumentTree, Section
 
@@ -249,69 +253,261 @@ class DocxParser:
 # ---------------------------------------------------------------- docling
 
 class DoclingParser:
-    """PDF, scans and anything else Docling understands.
+    """PDF, scans, XLSX and anything else Docling understands.
 
-    UNVERIFIED: Docling is not installed in this repository's environment, so this code has
-    never been run. `_map_docling` is written against Docling's documented API
-    (`DocumentConverter().convert(DocumentStream)` -> `.document`, `iterate_items()`, item
-    `.label`, `.text`, `.level`, `.prov[0].page_no`, `TableItem.export_to_markdown`). It is
-    unit-tested only against a duck-typed stub of that shape. Run it on real PDFs before
-    relying on it. Raises ImportError with install instructions when docling is missing.
+    One section per sheet (XLSX) or slide (PPTX), with the sheet or slide number as the page;
+    otherwise sections follow headings. Docling gives every PDF heading the same level, so PDF
+    sections are flat. PDF conversion downloads models on first use; OCR also needs
+    onnxruntime. Anything short of a complete conversion raises. Workbooks over the cell cap or
+    the uncompressed size cap raise ValueError before conversion. Raises ImportError with install instructions when
+    docling is missing.
     """
 
     def parse(self, blob: DocumentBlob) -> DocumentTree:
         try:
-            from docling.datamodel.base_models import DocumentStream
+            from docling.datamodel.base_models import ConversionStatus, DocumentStream
             from docling.document_converter import DocumentConverter
         except ImportError as exc:
             raise ImportError(
                 "DoclingParser needs the optional 'docling' package: "
                 "pip install 'aiplane[parsing]'"
             ) from exc
+        _check_workbook_size(blob.data)
         stream = DocumentStream(name=blob.filename, stream=io.BytesIO(blob.data))
-        result = DocumentConverter().convert(stream)
+        # shortcut: one conversion at a time per process; use a converter pool if parsing
+        # throughput matters.
+        with _DOCLING_LOCK:
+            result = _converter(DocumentConverter).convert(stream, max_num_pages=_MAX_PAGES)
+        # A partial result silently lacks whole pages; the error details may quote content.
+        if result.status != ConversionStatus.SUCCESS:
+            raise RuntimeError(f"docling conversion ended with status {result.status.value}")
         return _map_docling(result.document, blob)
 
 
-_DOCLING_SKIP = {"page_header", "page_footer", "picture"}
+_DOCLING_LOCK = threading.Lock()
+_MAX_PAGES = 1000  # pages, slides or sheets
+_PDF_TIMEOUT_SECONDS = 300
+_MAX_WORKBOOK_CELLS = 200_000  # about 1 GB and under 10 s in docling
+# shortcut: all zip entries count, so a workbook with very large embedded images is rejected too;
+# size the XML parts by content type if that happens.
+_MAX_WORKBOOK_BYTES = 50_000_000
+_SHEET_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_TABLE_BLOCK_ROWS = 100
 
 
-def _label(item: Any) -> str:
-    label = getattr(item, "label", "")
-    return str(getattr(label, "value", label))
+@functools.cache
+def _converter(factory: Any) -> Any:
+    """One converter per process: each new one reloads the PDF models."""
+    from docling.datamodel.base_models import InputFormat
+    from docling.datamodel.pipeline_options import PdfPipelineOptions
+    from docling.document_converter import PdfFormatOption
+
+    pdf = PdfPipelineOptions(document_timeout=_PDF_TIMEOUT_SECONDS)
+    # Docling picks the format from the bytes, so everything not listed here is refused.
+    return factory(
+        allowed_formats=[
+            InputFormat.PDF, InputFormat.XLSX, InputFormat.DOCX, InputFormat.PPTX, InputFormat.MD,
+        ],
+        format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pdf)},
+    )
+
+
+def _check_workbook_size(data: bytes) -> None:
+    """Refuse a workbook too large to convert: first by its uncompressed size, then by the cells
+    its sheets hold, so that the declared dimension, file name and media type play no part."""
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        return
+    from openpyxl.reader.excel import ExcelReader
+
+    # openpyxl loads comments, shared strings and pivot caches whole, even to open the file.
+    _check_uncompressed_size(data)
+    try:
+        reader = ExcelReader(io.BytesIO(data), read_only=True, data_only=True)
+        reader.read_manifest()
+        reader.read_workbook()
+        parts = [
+            rel.target
+            for _, rel in reader.parser.find_sheets()
+            if "chartsheet" not in rel.Type and rel.target in reader.valid_files
+        ]
+    except Exception:  # noqa: BLE001 - not a workbook openpyxl, and so docling, can open
+        return
+    total = 0
+    for part in parts:
+        total += _sheet_cells(reader.archive, part, _MAX_WORKBOOK_CELLS - total)
+        if total > _MAX_WORKBOOK_CELLS:
+            raise ValueError(f"workbook has more than {_MAX_WORKBOOK_CELLS} cells")
+
+
+def _check_uncompressed_size(data: bytes) -> None:
+    """Refuse a workbook whose zip entries are too large, streaming the content types (which
+    make it a workbook to openpyxl) so that recognising it costs no memory."""
+    from openpyxl.xml.constants import XLSM, XLSX, XLTM, XLTX
+
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if sum(entry.file_size for entry in archive.infolist()) <= _MAX_WORKBOOK_BYTES:
+            return
+        if "[Content_Types].xml" not in archive.namelist():
+            return
+        try:
+            with archive.open("[Content_Types].xml") as source:
+                events = ElementTree.iterparse(source, ("start", "end"))
+                _, root = next(events)
+                for _, element in events:
+                    if element.get("ContentType") in (XLSX, XLSM, XLTX, XLTM):
+                        break
+                    root.clear()
+                else:
+                    return
+        except Exception:  # noqa: BLE001 - too large and unreadable: refuse, quoting nothing
+            raise ValueError("cannot read the workbook") from None
+    raise ValueError(f"workbook is larger than {_MAX_WORKBOOK_BYTES} bytes uncompressed")
+
+
+def _sheet_cells(archive: zipfile.ZipFile, part: str, limit: int) -> int:
+    """Cells a sheet costs: its row children (openpyxl makes a cell of each, whatever the tag)
+    plus the cells its merged ranges cover. Stops reading once over `limit`."""
+    from openpyxl.utils.cell import range_boundaries
+    from openpyxl.worksheet._reader import WorkSheetParser
+
+    class NoStrings:  # shared strings are not needed to find unreadable cells
+        def __getitem__(self, index: int) -> str:
+            return ""
+
+    total = 0
+    parents: list[ElementTree.Element] = []
+    try:
+        with archive.open(part) as source:
+            for event, element in ElementTree.iterparse(source, ("start", "end")):
+                if event == "start":
+                    parents.append(element)
+                    continue
+                parents.pop()
+                if parents and parents[-1].tag == f"{_SHEET_NS}row":
+                    total += 1
+                elif element.tag == f"{_SHEET_NS}mergeCell":
+                    min_col, min_row, max_col, max_row = range_boundaries(element.get("ref"))
+                    total += (max_col - min_col + 1) * (max_row - min_row + 1)
+                if total > limit:
+                    break
+                element.clear()
+                if parents:  # or the emptied children pile up under the row or sheet
+                    del parents[-1][:]
+        if total <= limit:  # safe to build rows now; docling's errors would quote a bad cell
+            with archive.open(part) as source:
+                for _ in WorkSheetParser(source, NoStrings(), data_only=True).parse():
+                    pass
+    except Exception:  # noqa: BLE001 - the parser's messages may quote cell content
+        raise ValueError("cannot read the workbook") from None
+    return total
+
+
+_COMMENT_META = re.compile(r"^\[(?:author|time): .*?\](?:: |$)", re.DOTALL)
 
 
 def _page_of(item: Any) -> int | None:
-    prov = getattr(item, "prov", None) or []
-    return getattr(prov[0], "page_no", None) if prov else None
-
-
-def _table_markdown(item: Any, doc: Any) -> str:
-    try:
-        return item.export_to_markdown(doc=doc)
-    except TypeError:
-        return item.export_to_markdown()
+    prov = getattr(item, "prov", None)
+    return prov[0].page_no if prov else None
 
 
 def _map_docling(doc: Any, blob: DocumentBlob) -> DocumentTree:
-    """Map a DoclingDocument (or a stub of its shape) onto a DocumentTree."""
+    """Walk a DoclingDocument in reading order and build a DocumentTree."""
+    from docling_core.types.doc import ContentLayer, InlineGroup, ListGroup, TableItem
+
     builder = TreeBuilder(blob, title="")
-    for item, _depth in doc.iterate_items():
-        label = _label(item)
-        page = _page_of(item)
-        if label in _DOCLING_SKIP:
-            continue
-        if label == "title":
-            builder.open_section(item.text.strip(), 1, page)
-        elif label == "section_header":
-            builder.open_section(item.text.strip(), int(getattr(item, "level", 1) or 1) + 1, page)
-        elif label == "table":
-            builder.add_block("table", _table_markdown(item, doc), page)
+    wanted = {ContentLayer.BODY, ContentLayer.NOTES}  # not furniture or hidden sheets
+    items: list[str] = []  # list lines waiting to become one block
+    items_page: int | None = None
+    title_seen = False
+    sheets: dict[str, tuple[int, bool]] = {}  # sheet name: (number, visible)
+
+    def flush() -> None:
+        if items:
+            builder.add_block("list", "\n".join(items), items_page)
+            items.clear()
+
+    def text_of(node: Any) -> str:
+        if isinstance(node, InlineGroup):  # one paragraph split into formatting runs
+            return "".join(text_of(ref.resolve(doc)) for ref in node.children)
+        # formulas that were not decoded keep their characters in `orig` only
+        return getattr(node, "text", "") or getattr(node, "orig", "")
+
+    def walk(node: Any, page: int | None, depth: int, in_slide: bool, in_comment: bool) -> None:
+        nonlocal items_page, title_seen
+        label = node.label.value
+        if label == "sheet":  # docling numbers sheets by position, hidden ones included
+            sheets[node.name] = (len(sheets) + 1, node.content_layer in wanted)
+        if node.content_layer not in wanted:
+            return
+        page = _page_of(node) or page
+        if label == "comment_section":
+            in_comment = True
+            # XLSX comments sit outside their sheet, whose name is only in the group name.
+            sheet = node.name.removeprefix("comment-").rsplit("-", 1)[0]
+            if sheet in sheets:
+                page, visible = sheets[sheet]
+                if not visible:
+                    return
+                if builder.current is None or builder.current.title != sheet:
+                    flush()
+                    builder.open_section(sheet, 1, page)
+        children = [ref.resolve(doc) for ref in node.children]
+
+        if label == "sheet" or (label == "chapter" and node.name.startswith("slide-")):
+            flush()
+            builder._tree.title = blob.filename
+            if label == "sheet":
+                title, number = node.name, next(filter(None, map(_page_of, children)), None)
+                if number is None:  # empty sheet
+                    return
+            else:
+                number, in_slide = int(node.name.removeprefix("slide-")) + 1, True
+                heading = next((c for c in children if c.label.value == "title"), None)
+                title = text_of(heading) if heading is not None else f"Slide {number}"
+                children = [c for c in children if c is not heading]
+            builder.open_section(title, 1, number)
+            page = number
+        elif label in ("title", "section_header") and not in_slide:
+            flush()
+            level = 1 if label == "title" else node.level + title_seen
+            title_seen = title_seen or label == "title"
+            builder.open_section(text_of(node).strip(), level, page)
+        elif isinstance(node, TableItem):
+            flush()
+            rows = [[cell.text for cell in row] for row in node.data.grid]
+            header, *body = [row for row in rows if any(row)] or [[]]
+            # chunking never splits a table, so a large one becomes several complete tables
+            for start in range(0, len(body) or 1, _TABLE_BLOCK_ROWS):
+                part = [header, *body[start:start + _TABLE_BLOCK_ROWS]]
+                builder.add_block("table", rows_to_markdown(part), page)
+            # other children repeat the content of formatted cells
+            children = [c for c in children if c.label.value in ("caption", "footnote")]
         elif label == "list_item":
-            marker = getattr(item, "marker", "") or "-"
-            builder.add_block("list", f"{marker} {item.text.strip()}", page)
-        elif getattr(item, "text", None):
-            builder.add_block("paragraph", item.text, page)
+            if items and page != items_page:
+                flush()
+            items_page = page
+            inline = [c for c in children if isinstance(c, InlineGroup)]
+            text = (text_of(node) + "".join(map(text_of, inline))).strip()
+            if text:
+                marker = node.marker or "-"
+                items.append(f"{'  ' * depth}{marker} {text}")
+            children = [c for c in children if not isinstance(c, InlineGroup)]
+            depth += 1
+        elif not isinstance(node, ListGroup) and (text := text_of(node).strip()):
+            flush()
+            if in_comment:  # without the "[author: name, time: ...]: " docling puts in front
+                builder.add_block("other", _COMMENT_META.sub("", text), page)
+            elif node.content_layer == ContentLayer.NOTES and in_slide:
+                builder.add_block("other", f"Speaker notes: {text}", page)
+            else:
+                builder.add_block("paragraph", text, page)
+            if isinstance(node, InlineGroup):
+                return
+        for child in children:
+            walk(child, page, depth, in_slide, in_comment)
+
+    walk(doc.body, None, 0, False, False)
+    flush()
     return builder.build()
 
 
@@ -319,13 +515,14 @@ def _map_docling(doc: Any, blob: DocumentBlob) -> DocumentTree:
 
 _BY_EXT = {
     "md": "markdown", "markdown": "markdown", "txt": "markdown", "text": "markdown",
-    "pptx": "pptx", "docx": "docx", "pdf": "docling",
+    "pptx": "pptx", "docx": "docx", "pdf": "docling", "xlsx": "docling",
 }
 _BY_MEDIA = {
     "text/markdown": "markdown", "text/plain": "markdown",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
     "application/pdf": "docling",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "docling",
 }
 
 
