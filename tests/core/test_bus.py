@@ -1,0 +1,47 @@
+import builtins
+
+import pytest
+
+from aiplane.core.bus import InMemoryBus, NatsBus
+from aiplane.core.ports import EventBus
+
+
+async def test_in_memory_bus_prefix_dispatch():
+    bus = InMemoryBus()
+    assert isinstance(bus, EventBus)
+    got = []
+
+    async def h(subject, payload):
+        got.append((subject, payload))
+
+    bus.subscribe("ai.t1.", h)
+    await bus.publish("ai.t1.job.j.done", {"a": 1})
+    await bus.publish("ai.t2.job.j.done", {"a": 2})
+    assert got == [("ai.t1.job.j.done", {"a": 1})]
+    assert len(bus.published) == 2
+
+
+async def test_nats_missing_raises_clear_import_error(monkeypatch):
+    real = builtins.__import__
+
+    def fake(name, *a, **k):
+        if name == "nats":
+            raise ImportError("no nats")
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", fake)
+    with pytest.raises(ImportError, match="nats-py"):
+        await NatsBus.connect("nats://x")
+
+
+async def test_nats_publish_serialises_json():
+    sent = []
+
+    class Client:
+        async def publish(self, subject, data):
+            sent.append((subject, data))
+
+    bus = NatsBus(Client())
+    assert isinstance(bus, EventBus)
+    await bus.publish("s", {"k": 1})
+    assert sent == [("s", b'{"k": 1}')]

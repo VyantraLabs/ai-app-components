@@ -1,0 +1,32 @@
+"""Dependencies of the genflow activities, constructed once per worker."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ..core.config import PlatformConfig
+from ..core.ports import (
+    DocumentSource,
+    EventBus,
+    LLMClient,
+    NotificationSink,
+    ResultSink,
+    Retriever,
+)
+from ..limiter import TokenLimiter
+from .ports import ActivityCache, Ingestor, TranscriptSource, TreeStore
+
+
+@dataclass
+class GenflowDeps:
+    llm: LLMClient
+    limiter: TokenLimiter
+    config: PlatformConfig
+    bus: EventBus
+    documents: DocumentSource
+    results: ResultSink
+    notifications: NotificationSink
+    ingestor: Ingestor
+    retriever: Retriever
+    cache: ActivityCache
+    transcripts: TranscriptSource
+    trees: TreeStore

@@ -1,0 +1,257 @@
+import asyncio
+
+import pytest
+from conftest import FakeRetriever, passage
+
+from aiplane.agents import (
+    AgentDeps,
+    AgentRuntime,
+    ChatTurn,
+    MeetingState,
+    SessionBudget,
+    StaticMeetingState,
+)
+from aiplane.core.adapters.memory import InMemoryPrincipalResolver, InMemoryToolProvider
+from aiplane.core.llm import FakeLLM
+from aiplane.core.models import Identity, Persona, SearchScope
+from aiplane.core.ports import Tool
+from aiplane.limiter import InMemoryTokenLimiter
+
+ALICE = Identity(tenant_id="t1", user_id="alice", session_id="s1")
+BOB = Identity(tenant_id="t1", user_id="bob", session_id="s1")
+
+
+def responder(route="documents", answer="Capital is adequate [E1]."):
+    def fn(messages, model, schema):
+        if schema and "route" in schema.get("properties", {}):
+            return {"route": route, "reason": "test"}
+        return answer
+
+    return fn
+
+
+def make(cfg, *, llm=None, retriever=None, tools=None, state=None, principals=None, **kw):
+    llm = llm or FakeLLM(responder())
+    deps = AgentDeps(
+        llm=llm,
+        limiter=InMemoryTokenLimiter(),
+        config=cfg,
+        retriever=retriever or FakeRetriever(),
+        principals=InMemoryPrincipalResolver(principals or {}),
+        tools=tools,
+        meeting_state=state,
+        **kw,
+    )
+    return AgentRuntime(deps), llm, deps
+
+
+def turn(msg="what is the capital position?", **kw):
+    return ChatTurn(conversation_id="c1", session_id="s1", message=msg, **kw)
+
+
+@pytest.mark.parametrize(
+    ("msg", "route"),
+    [
+        ("What slide are we on?", "meeting_state"),
+        ("which agenda item is this", "meeting_state"),
+        ("who is presenting now", "meeting_state"),
+        ("Please regenerate the insights", "long_task"),
+        ("rebuild minutes for this meeting", "long_task"),
+    ],
+)
+async def test_keyword_rules_use_zero_model_calls(cfg, msg, route):
+    rt, llm, _ = make(cfg, state=StaticMeetingState(MeetingState(slide=4, presenter="Dana")))
+    ans = await rt.handle_turn(turn(msg), ALICE)
+    assert ans.route == route and ans.model_calls == 0 and llm.calls == []
+
+
+async def test_ui_scope_or_persona_routes_to_documents_without_routing_call(cfg):
+    rt, llm, _ = make(cfg)
+    ans = await rt.handle_turn(turn(scope=SearchScope(doc_ids=["d1"])), ALICE)
+    assert ans.route == "documents" and ans.model_calls == 1 and len(llm.calls) == 1
+    rt2, llm2, _ = make(cfg)
+    ans2 = await rt2.handle_turn(turn(persona_id="risk"), ALICE)
+    assert ans2.model_calls == 1 and llm2.calls[0]["model"] == "gpt-4o"  # large tier
+
+
+async def test_model_routing_costs_one_extra_small_call(cfg):
+    rt, llm, _ = make(cfg)
+    ans = await rt.handle_turn(turn(), ALICE)
+    assert ans.route == "documents" and ans.model_calls == 2 and len(llm.calls) == 2
+    assert llm.calls[0]["model"] == "gpt-4o-mini" and llm.calls[0]["response_schema"]
+    assert llm.calls[1]["headers"]["x-feature"] == "chat_documents"
+    assert ans.grounded and len(ans.citations) == 1 and ans.citations[0].doc_id == "d1"
+
+
+async def test_ungrounded_question_makes_no_answer_call(cfg):
+    rt, llm, _ = make(cfg, retriever=FakeRetriever([]))
+    ans = await rt.handle_turn(turn(scope=SearchScope(doc_ids=["d1"])), ALICE)
+    assert ans.grounded is False and ans.model_calls == 0 and llm.calls == []
+    assert "do not cover" in ans.text
+    rt, llm, _ = make(cfg, retriever=FakeRetriever([passage(1, score=0.05)]))
+    ans = await rt.handle_turn(turn(scope=SearchScope(doc_ids=["d1"])), ALICE)
+    assert ans.grounded is False and llm.calls == []
+
+
+async def test_invalid_citation_ids_are_dropped_from_citations_and_text(cfg):
+    llm = FakeLLM(responder(answer="Yes [E1] and also [E9]."))
+    rt, _, _ = make(cfg, llm=llm)
+    ans = await rt.handle_turn(turn(persona_id="risk"), ALICE)
+    assert len(ans.citations) == 1 and "[E9]" not in ans.text and "[E1]" in ans.text
+
+
+async def test_answer_without_valid_citation_is_not_grounded_or_cached(cfg):
+    llm = FakeLLM(responder(answer="Probably fine."))
+    rt, _, _deps = make(cfg, llm=llm)
+    t = turn(persona_id="risk")
+    assert (await rt.handle_turn(t, ALICE)).grounded is False
+    assert (await rt.handle_turn(t, ALICE)).cached is False
+
+
+async def test_cache_hit_has_zero_calls_and_is_not_shared_across_principals(cfg):
+    principals = {("t1", "alice"): {"board"}, ("t1", "bob"): {"staff"}, ("t1", "carol"): {"board"}}
+    rt, llm, _ = make(cfg, principals=principals)
+    t = turn(persona_id="risk")
+    first = await rt.handle_turn(t, ALICE)
+    assert first.cached is False and len(llm.calls) == 1
+    again = await rt.handle_turn(turn("What is the capital position??", persona_id="risk"), ALICE)
+    assert again.cached and again.model_calls == 0 and len(llm.calls) == 1
+    other = await rt.handle_turn(t, BOB)  # different principals: must recompute
+    assert other.cached is False and len(llm.calls) == 2
+    same = await rt.handle_turn(t, Identity(tenant_id="t1", user_id="carol", session_id="s1"))
+    assert same.cached  # same principal set may share
+
+
+async def test_cache_expires(cfg):
+    now = [0.0]
+    from aiplane.agents import AnswerCache
+
+    rt, _llm, _ = make(cfg, cache=AnswerCache(ttl_s=10, clock=lambda: now[0]))
+    t = turn(persona_id="risk")
+    await rt.handle_turn(t, ALICE)
+    now[0] = 11
+    assert (await rt.handle_turn(t, ALICE)).cached is False
+
+
+async def test_meeting_state_template_answer(cfg):
+    state = StaticMeetingState(MeetingState(slide=7, slide_title="Capital plan", agenda_item_title="Item 3", presenter="Dana"))
+    rt, llm, _ = make(cfg, state=state)
+    ans = await rt.handle_turn(turn("what slide are we on and who is presenting"), ALICE)
+    assert "slide 7" in ans.text and "Dana" in ans.text and llm.calls == []
+
+
+async def test_long_task_returns_job_request_with_idempotency_key(cfg):
+    rt, llm, _ = make(cfg)
+    ans = await rt.handle_turn(turn("regenerate insights please"), ALICE)
+    jr = ans.job_request
+    assert jr and jr.type == "insights" and jr.tenant_id == "t1" and jr.session_id == "s1"
+    assert jr.idempotency_key and llm.calls == []
+    unclear = await rt.handle_turn(turn("redo the summaries and agenda"), ALICE)
+    assert unclear.job_request is not None
+
+
+def tool(name, run, timeout_s=0.05):
+    return Tool(name, name, run, timeout_s)
+
+
+async def test_external_tool_timeout_is_reported_and_answer_still_produced(cfg):
+    async def good(args):
+        return [passage(1, doc="ext1")]
+
+    async def slow(args):
+        await asyncio.sleep(1)
+        return []
+
+    async def broken(args):
+        raise RuntimeError("boom")
+
+    provider = InMemoryToolProvider([tool("news", good), tool("slow", slow), tool("bad", broken)])
+    llm = FakeLLM(responder(route="external"))
+    rt, _, _ = make(cfg, llm=llm, tools=provider)
+    ans = await rt.handle_turn(turn("what is the latest news on the regulator"), ALICE)
+    assert ans.route == "external" and ans.grounded
+    assert any(e.startswith("slow") and "timed out" in e for e in ans.tool_errors)
+    assert any(e.startswith("bad") and "boom" in e for e in ans.tool_errors)
+    assert ans.citations[0].external_source == "news"
+
+
+async def test_persona_allowed_tools_filter_and_routing(cfg):
+    called = []
+
+    async def news(args):
+        called.append("news")
+        return [passage(1)]
+
+    async def other(args):
+        called.append("other")
+        return [passage(2)]
+
+    cfg2 = cfg.model_copy(deep=True)
+    cfg2.personas.append(
+        Persona(persona_id="ext", name="Ext", system_prompt="Cite [E1].", allowed_tools=["news"],
+                status="published")
+    )
+    provider = InMemoryToolProvider([tool("news", news), tool("other", other)])
+    llm = FakeLLM(responder(route="external"))
+    rt, _, _ = make(cfg2, llm=llm, tools=provider)
+    ans = await rt.handle_turn(turn("latest on the regulator", persona_id="ext"), ALICE)
+    assert ans.route == "external" and called == ["news"] and ans.model_calls == 2
+
+
+async def test_streaming_callback_called_once_with_full_text(cfg):
+    got = []
+
+    async def on_token(t):
+        got.append(t)
+
+    rt, _, _ = make(cfg)
+    ans = await rt.handle_turn(turn(persona_id="risk"), ALICE, on_token)
+    assert got == [ans.text]
+
+
+async def test_final_message_published_with_tenant_and_session(cfg):
+    sent = []
+
+    async def publish(suffix, type, payload):
+        sent.append((suffix, type, payload))
+
+    rt, _, _ = make(cfg, publish=publish)
+    await rt.handle_turn(turn(persona_id="risk"), ALICE)
+    assert sent[0][:2] == ("chat", "chat.message")
+    assert sent[0][2]["tenant_id"] == "t1" and sent[0][2]["session_id"] == "s1"
+
+
+async def test_old_turns_are_summarised_only_past_the_token_threshold(cfg):
+    def fn(messages, model, schema):
+        if schema and "route" in schema.get("properties", {}):
+            return {"route": "documents", "reason": "x"}
+        if "Condense" in messages[0].content:
+            return "SUMMARY"
+        return "ok [E1]"
+
+    llm = FakeLLM(fn)
+    rt, _, deps = make(cfg, llm=llm, recent_token_threshold=300, keep_recent_turns=2)
+    long = "word " * 120
+    a1 = await rt.handle_turn(turn(long, persona_id="risk"), ALICE)
+    assert a1.model_calls == 1  # below threshold: no summary call
+    a2 = await rt.handle_turn(turn(long + "again", persona_id="risk"), ALICE)
+    assert a2.model_calls == 2  # answer + the single summary call
+    state = await deps.conversations.load("t1", "alice", "c1")
+    assert state.summary == "SUMMARY" and state.summarised_turns == 2
+    a3 = await rt.handle_turn(turn("short question", persona_id="risk"), ALICE)
+    assert a3.model_calls == 1
+    prompt = llm.calls[-1]["messages"][1].content
+    assert "Summary of earlier turns: SUMMARY" in prompt
+
+
+async def test_conversations_are_private_per_user(cfg):
+    rt, _llm, deps = make(cfg)
+    await rt.handle_turn(turn("secret question", persona_id="risk"), ALICE)
+    assert (await deps.conversations.load("t1", "bob", "c1")).turns == []
+
+
+async def test_budget_records_usage(cfg):
+    budget = SessionBudget(1_000_000)
+    rt, _, _ = make(cfg, budget=budget)
+    await rt.handle_turn(turn(persona_id="risk"), ALICE)
+    assert budget.used("t1", "s1") > 0

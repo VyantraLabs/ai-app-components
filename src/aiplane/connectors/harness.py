@@ -1,0 +1,330 @@
+"""The connector harness: one policy pipeline in front of every external call.
+
+Why: agents and workflows must not own credentials, network access or policy. Every call
+goes through `invoke`, which checks tenant, role, persona, pinned manifest, arguments,
+confirmation, rate limit and circuit breaker, in that order, and writes exactly one audit
+record whatever the outcome. Audit `detail` holds a short reason code, never user data.
+
+Audit write failures are logged and swallowed so a broken sink cannot take connectors
+down; wire a sink that alerts on `audit_failures` if your compliance regime needs more.
+"""
+from __future__ import annotations
+
+import hashlib
+import inspect
+import json
+import logging
+import time
+from collections import deque
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import httpx
+
+from ..core.models import Identity
+from ..core.ports import EventBus
+from .bindings import executor_for
+from .bindings.base import BindingExecutor, validate_args
+from .bindings.plugin import DEFAULT_PREFIXES
+from .contracts import (
+    AuditRecord,
+    AuditSink,
+    AuthorizationRequired,
+    Connection,
+    ConnectorDenied,
+    ConnectorError,
+    ConnectorManifest,
+    OperationResult,
+    OperationSpec,
+)
+from .egress import EgressGuard, Resolver, guarded_client
+from .errors import (
+    CircuitOpen,
+    ConnectorTimeout,
+    InvalidArguments,
+    ManifestChanged,
+    RateLimitExceeded,
+    UpstreamError,
+)
+from .oauth import TokenSource
+from .registry import ConnectionStore, ManifestRegistry
+
+log = logging.getLogger("aiplane.connectors.harness")
+
+ConfirmationVerifier = Callable[[Identity, str, str, str, str], bool | Awaitable[bool]]
+
+
+def args_hash(args: dict[str, Any]) -> str:
+    blob = json.dumps(args, sort_keys=True, separators=(",", ":"), default=str, ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+class _Deny(ConnectorDenied):
+    """Denial carrying a short audit code. The public message is deliberately generic."""
+
+    def __init__(self, code: str, message: str = "access denied"):
+        super().__init__(message)
+        self.code = code
+
+
+class _Breaker:
+    def __init__(self) -> None:
+        self.failures = 0
+        self.opened_at: float | None = None
+        self.probing = False
+
+    def admit(self, now: float, threshold: int, cooldown: float) -> bool:
+        if self.opened_at is None:
+            return True
+        if now - self.opened_at >= cooldown and not self.probing:
+            self.probing = True
+            return True
+        return False
+
+    def success(self) -> None:
+        self.failures, self.opened_at, self.probing = 0, None, False
+
+    def failure(self, now: float, threshold: int) -> None:
+        self.failures += 1
+        self.probing = False
+        if self.failures >= threshold or self.opened_at is not None:
+            self.opened_at = now
+
+    def abort(self) -> None:
+        self.probing = False
+
+
+def _counts_for_breaker(exc: Exception) -> bool:
+    if isinstance(exc, ConnectorTimeout):
+        return True
+    return isinstance(exc, UpstreamError) and (exc.status is None or exc.status >= 500 or exc.status == 429)
+
+
+class DefaultConnectorHarness:
+    def __init__(
+        self,
+        manifests: ManifestRegistry,
+        connections: ConnectionStore,
+        broker: TokenSource,
+        audit: AuditSink,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        resolver: Resolver | None = None,
+        clock: Callable[[], float] = time.time,
+        confirmation_verifier: ConfirmationVerifier | None = None,
+        breaker_threshold: int = 5,
+        breaker_cooldown_s: float = 30,
+        plugin_prefixes: tuple[str, ...] = DEFAULT_PREFIXES,
+    ):
+        self._manifests, self._connections, self._broker, self._audit = manifests, connections, broker, audit
+        self._transport, self._resolver, self._clock = transport, resolver, clock
+        self._verifier = confirmation_verifier
+        self._threshold, self._cooldown = breaker_threshold, breaker_cooldown_s
+        self._prefixes = plugin_prefixes
+        self._executors: dict[str, BindingExecutor] = {}
+        self._clients: dict[tuple[str, str], tuple[EgressGuard, httpx.AsyncClient]] = {}
+        self._windows: dict[tuple[str, str], deque[float]] = {}
+        self._breakers: dict[tuple[str, str], _Breaker] = {}
+        self.audit_failures = 0
+
+    async def aclose(self) -> None:
+        for _, client in self._clients.values():
+            await client.aclose()
+        self._clients.clear()
+
+    # ------------------------------------------------------------ public
+
+    async def connections(self, identity: Identity) -> list[Connection]:
+        rows = await self._connections.list(identity.tenant_id)
+        roles = set(identity.roles)
+        return [c for c in rows if c.enabled and c.tenant_id == identity.tenant_id and roles & set(c.allowed_roles)]
+
+    async def invoke(
+        self,
+        identity: Identity,
+        connection_id: str,
+        operation: str,
+        args: dict[str, Any],
+        *,
+        user_token: str | None = None,
+        confirmation: str | None = None,
+        persona_allowed: list[str] | None = None,
+        include_raw: bool = False,
+    ) -> OperationResult:
+        started = self._clock()
+        ahash = args_hash(args)
+        state: dict[str, Any] = {"connector": "", "kind": None}
+        breaker: _Breaker | None = None
+        try:
+            result, breaker = await self._pipeline(
+                identity, connection_id, operation, args, ahash, user_token, confirmation, persona_allowed, state
+            )
+        except Exception as exc:
+            outcome, code = self._classify(exc)
+            if breaker is None:
+                breaker = state.get("breaker")
+            if breaker is not None:
+                if _counts_for_breaker(exc):
+                    breaker.failure(self._clock(), self._threshold)
+                elif isinstance(exc, UpstreamError):
+                    breaker.success()  # the upstream answered; a 4xx is not an outage
+                else:
+                    breaker.abort()
+            await self._record(identity, connection_id, operation, state, ahash, outcome, code, 0, started)
+            if isinstance(exc, ConnectorError):
+                raise
+            log.error("connector internal error type=%s", type(exc).__name__)
+            raise ConnectorError("connector internal error") from None
+        if breaker is not None:
+            breaker.success()
+        size = len(result.content) if result.content else len(result.model_dump_json(exclude={"raw", "content"}))
+        await self._record(identity, connection_id, operation, state, ahash, "ok", "", size, started)
+        return result if include_raw else result.model_copy(update={"raw": None})
+
+    # ------------------------------------------------------------ pipeline
+
+    async def _pipeline(
+        self, identity: Identity, connection_id: str, operation: str, args: dict[str, Any], ahash: str,
+        user_token: str | None, confirmation: str | None, persona_allowed: list[str] | None, state: dict[str, Any],
+    ) -> tuple[OperationResult, _Breaker]:
+        conn = await self._connections.get(identity.tenant_id, connection_id)
+        if conn is None or conn.tenant_id != identity.tenant_id:
+            raise _Deny("connection_not_found", "connection not available")
+        state["connector"] = conn.connector
+        if not conn.enabled:
+            raise _Deny("connection_disabled")
+        if not set(identity.roles) & set(conn.allowed_roles):
+            raise _Deny("role_denied")
+        if persona_allowed is not None and conn.connector not in persona_allowed:
+            raise _Deny("persona_denied")
+        try:
+            manifest = self._manifests.get(conn.connector, conn.version)
+        except ConnectorDenied as exc:
+            code = "manifest_changed" if isinstance(exc, ManifestChanged) else "manifest_not_approved"
+            raise _Deny(code, "connector not approved") from None
+        try:
+            op = manifest.operation(operation)
+        except KeyError:
+            raise _Deny("unknown_operation", "unknown operation") from None
+        state["kind"] = op.kind
+        validate_args(op, args)
+        if op.kind == "action":
+            await self._check_confirmation(identity, connection_id, operation, ahash, confirmation)
+        self._rate_limit(conn, manifest)
+        key = (conn.tenant_id, conn.connection_id)
+        breaker = self._breakers.setdefault(key, _Breaker())
+        if not breaker.admit(self._clock(), self._threshold, self._cooldown):
+            raise CircuitOpen("circuit open")
+        state["breaker"] = breaker
+        token = None
+        if manifest.auth_mode != "none":
+            token = await self._broker.access_token(manifest, conn, identity, user_token=user_token)
+        guard, client = self._client_for(manifest)
+        result = await self._executor(manifest.binding).execute(
+            manifest, conn, op, args, token=token, client=client, guard=guard
+        )
+        return result, breaker
+
+    async def _check_confirmation(
+        self, identity: Identity, connection_id: str, operation: str, ahash: str, confirmation: str | None
+    ) -> None:
+        if self._verifier is None:
+            raise _Deny("actions_disabled", "actions are not enabled")
+        if not confirmation:
+            raise _Deny("confirmation_required", "confirmation required")
+        try:
+            ok = self._verifier(identity, connection_id, operation, ahash, confirmation)
+            if inspect.isawaitable(ok):
+                ok = await ok
+        except Exception:  # noqa: BLE001 - a failing verifier means invalid
+            ok = False
+        if not ok:
+            raise _Deny("confirmation_invalid", "confirmation invalid")
+
+    def _rate_limit(self, conn: Connection, manifest: ConnectorManifest) -> None:
+        now = self._clock()
+        window = self._windows.setdefault((conn.tenant_id, conn.connection_id), deque())
+        while window and now - window[0] >= 60:
+            window.popleft()
+        if len(window) >= manifest.rate_limit_per_minute:
+            raise RateLimitExceeded("rate limit exceeded")
+        window.append(now)
+
+    def _executor(self, binding: str) -> BindingExecutor:
+        if binding not in self._executors:
+            self._executors[binding] = executor_for(binding, plugin_prefixes=self._prefixes)
+        return self._executors[binding]
+
+    def _client_for(self, manifest: ConnectorManifest) -> tuple[EgressGuard, httpx.AsyncClient]:
+        key = (manifest.name, manifest.version)
+        entry = self._clients.get(key)
+        if entry is None or entry[0].allowed_hosts != manifest.allowed_hosts:
+            guard = EgressGuard(manifest.allowed_hosts, self._resolver)
+            entry = (guard, guarded_client(guard, self._transport))
+            self._clients[key] = entry
+        return entry
+
+    # ------------------------------------------------------------ audit
+
+    @staticmethod
+    def _classify(exc: Exception) -> tuple[str, str]:
+        if isinstance(exc, _Deny):
+            return "denied", exc.code
+        if isinstance(exc, CircuitOpen):
+            return "circuit_open", "circuit_open"
+        if isinstance(exc, ConnectorTimeout):
+            return "timeout", "timeout"
+        if isinstance(exc, RateLimitExceeded):
+            return "denied", "rate_limited"
+        if isinstance(exc, InvalidArguments):
+            return "denied", "invalid_args"
+        if isinstance(exc, AuthorizationRequired):
+            return "denied", "authorization_required"
+        if isinstance(exc, ConnectorDenied):
+            return "denied", "egress_or_policy"
+        if isinstance(exc, UpstreamError):
+            return "error", f"upstream_{exc.status}" if exc.status is not None else "upstream_network"
+        if isinstance(exc, ConnectorError):
+            return "error", type(exc).__name__.lower()
+        return "error", "internal"
+
+    async def _record(
+        self, identity: Identity, connection_id: str, operation: str, state: dict[str, Any],
+        ahash: str, outcome: str, code: str, size: int, started: float,
+    ) -> None:
+        now = self._clock()
+        record = AuditRecord(
+            ts=now, tenant_id=identity.tenant_id, user_id=identity.user_id, connection_id=connection_id,
+            connector=state.get("connector", ""), operation=operation, kind=state.get("kind"),
+            args_hash=ahash, outcome=outcome, detail=code, result_bytes=size,  # type: ignore[arg-type]
+            duration_ms=max(0, int((now - started) * 1000)),
+        )
+        try:
+            await self._audit.record(record)
+        except Exception as exc:  # noqa: BLE001 - audit must not break calls
+            self.audit_failures += 1
+            log.error("audit sink failed type=%s", type(exc).__name__)
+
+
+class InMemoryAuditSink:
+    def __init__(self) -> None:
+        self.records: list[AuditRecord] = []
+
+    async def record(self, record: AuditRecord) -> None:
+        self.records.append(record)
+
+
+class BusAuditSink:
+    """Publishes each record to `ai.{tenant}.audit.connector` on the event bus."""
+
+    def __init__(self, bus: EventBus):
+        self._bus = bus
+
+    async def record(self, record: AuditRecord) -> None:
+        tenant = record.tenant_id
+        if not tenant or any(c in tenant for c in " .:*>#"):
+            raise ValueError("tenant id not usable in a subject")
+        await self._bus.publish(f"ai.{tenant}.audit.connector", record.model_dump(mode="json"))
+
+
+__all__ = ["BusAuditSink", "DefaultConnectorHarness", "InMemoryAuditSink", "OperationSpec", "args_hash"]

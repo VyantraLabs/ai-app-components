@@ -1,0 +1,78 @@
+"""Persistence port for sources and per-item sync state.
+
+Every key includes the tenant. Item state is what makes sync incremental: the last etag, the
+document id and the access list that was indexed, so changes in any of them are detected.
+"""
+from __future__ import annotations
+
+from typing import Protocol
+
+from pydantic import BaseModel, Field
+
+from .models import RegisteredSource, SourceItem
+
+
+class ItemState(BaseModel):
+    item_key: str
+    doc_id: str
+    etag: str | None = None
+    principals: list[str] = Field(default_factory=list)  # the ACL that was indexed
+    item: SourceItem
+
+
+class SourceStore(Protocol):
+    async def put_source(self, source: RegisteredSource) -> None: ...
+    async def get_source(self, tenant_id: str, source_id: str) -> RegisteredSource | None: ...
+    async def list_sources(self, tenant_id: str) -> list[RegisteredSource]: ...
+    async def delete_source(self, tenant_id: str, source_id: str) -> None: ...
+    async def put_item(self, tenant_id: str, source_id: str, state: ItemState) -> None: ...
+    async def get_item(self, tenant_id: str, source_id: str, item_key: str) -> ItemState | None: ...
+    async def list_items(self, tenant_id: str, source_id: str) -> list[ItemState]: ...
+    async def delete_item(self, tenant_id: str, source_id: str, item_key: str) -> None: ...
+    async def find_by_doc(
+        self, tenant_id: str, doc_id: str
+    ) -> tuple[RegisteredSource, ItemState] | None: ...
+
+
+class InMemorySourceStore:
+    def __init__(self) -> None:
+        self._sources: dict[tuple[str, str], RegisteredSource] = {}
+        self._items: dict[tuple[str, str], dict[str, ItemState]] = {}
+
+    async def put_source(self, source: RegisteredSource) -> None:
+        self._sources[(source.tenant_id, source.source_id)] = source.model_copy(deep=True)
+
+    async def get_source(self, tenant_id: str, source_id: str) -> RegisteredSource | None:
+        s = self._sources.get((tenant_id, source_id))
+        return s.model_copy(deep=True) if s else None
+
+    async def list_sources(self, tenant_id: str) -> list[RegisteredSource]:
+        return [s.model_copy(deep=True) for (t, _), s in self._sources.items() if t == tenant_id]
+
+    async def delete_source(self, tenant_id: str, source_id: str) -> None:
+        self._sources.pop((tenant_id, source_id), None)
+        self._items.pop((tenant_id, source_id), None)
+
+    async def put_item(self, tenant_id: str, source_id: str, state: ItemState) -> None:
+        self._items.setdefault((tenant_id, source_id), {})[state.item_key] = state.model_copy(deep=True)
+
+    async def get_item(self, tenant_id: str, source_id: str, item_key: str) -> ItemState | None:
+        s = self._items.get((tenant_id, source_id), {}).get(item_key)
+        return s.model_copy(deep=True) if s else None
+
+    async def list_items(self, tenant_id: str, source_id: str) -> list[ItemState]:
+        return [s.model_copy(deep=True) for s in self._items.get((tenant_id, source_id), {}).values()]
+
+    async def delete_item(self, tenant_id: str, source_id: str, item_key: str) -> None:
+        self._items.get((tenant_id, source_id), {}).pop(item_key, None)
+
+    async def find_by_doc(
+        self, tenant_id: str, doc_id: str
+    ) -> tuple[RegisteredSource, ItemState] | None:
+        for (t, sid), items in self._items.items():
+            if t != tenant_id:
+                continue
+            for state in items.values():
+                if state.doc_id == doc_id and (t, sid) in self._sources:
+                    return self._sources[(t, sid)].model_copy(deep=True), state.model_copy(deep=True)
+        return None

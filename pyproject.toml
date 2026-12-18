@@ -1,0 +1,38 @@
+[project]
+name = "aiplane"
+version = "0.1.0"
+description = "Portable AI platform components: durable generation, retrieval, context building, real-time fan-out, speech and agents"
+requires-python = ">=3.11"
+dependencies = [
+  "pydantic>=2.7",
+  "httpx>=0.27",
+  "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+bus = ["nats-py>=2.7"]
+ctxbuild = ["tiktoken>=0.7"]
+limiter = ["redis>=5"]
+retrieval = ["psycopg[binary]>=3.2", "psycopg-pool>=3.2", "pgvector>=0.3", "fastapi>=0.110", "uvicorn>=0.30", "python-pptx>=1.0", "python-docx>=1.1"]
+parsing = ["docling>=2"]
+genflow = ["temporalio>=1.9", "fastapi>=0.110", "uvicorn>=0.30", "jsonschema>=4.20", "psycopg[binary]>=3.2", "psycopg-pool>=3.2"]
+agents = ["fastapi>=0.110", "uvicorn>=0.30", "psycopg[binary]>=3.2"]
+realtime = ["pyjwt>=2.8"]
+speech = ["numpy>=1.26", "psycopg[binary]>=3.2", "cryptography>=42"]
+connectors = ["jsonschema>=4.20", "pyjwt[crypto]>=2.8", "cryptography>=42", "psycopg[binary]>=3.2"]
+vaults = ["azure-keyvault-secrets>=4.8", "azure-identity>=1.15", "boto3>=1.34", "hvac>=2.1"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "fakeredis>=2.23", "lupa>=2", "ruff>=0.5"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/aiplane"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = [".", "tests"]
+markers = ["integration: needs external services (PostgreSQL, Temporal, Redis, a real secret vault)"]

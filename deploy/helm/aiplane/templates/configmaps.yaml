@@ -1,0 +1,67 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-env
+data:
+  AIPLANE_LOG_LEVEL: {{ .Values.config.logLevel | quote }}
+  {{- with .Values.config.temporalAddress }}
+  AIPLANE_TEMPORAL_ADDRESS: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.temporalNamespace }}
+  AIPLANE_TEMPORAL_NAMESPACE: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.gatewayUrl }}
+  AIPLANE_GATEWAY_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.gatewayTimeoutS }}
+  AIPLANE_GATEWAY_TIMEOUT_S: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.rerankerUrl }}
+  AIPLANE_RERANKER_URL: {{ . | quote }}
+  {{- end }}
+  {{- $centrifugoApiUrl := .Values.config.centrifugoApiUrl }}
+  {{- if .Values.components.bridge.enabled }}
+  {{- $centrifugoApiUrl = required "config.centrifugoApiUrl is required when the bridge is enabled" $centrifugoApiUrl }}
+  {{- end }}
+  {{- with $centrifugoApiUrl }}
+  AIPLANE_CENTRIFUGO_API_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.pgPoolMax }}
+  AIPLANE_PG_POOL_MAX: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.workerMaxConcurrentActivities }}
+  AIPLANE_WORKER_MAX_CONCURRENT_ACTIVITIES: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.workerGracefulShutdownInteractiveS }}
+  AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INTERACTIVE_S: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.workerGracefulShutdownBulkS }}
+  AIPLANE_WORKER_GRACEFUL_SHUTDOWN_BULK_S: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.workerGracefulShutdownIngestS }}
+  AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INGEST_S: {{ . | quote }}
+  {{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-files
+data:
+  config.yaml: |
+    {{- required "files.platformConfig is required: --set-file files.platformConfig=config/default.yaml" .Values.files.platformConfig | nindent 4 }}
+  host-ports.yaml: |
+    {{- .Values.files.hostPorts | nindent 4 }}
+  rate-limits.yaml: |
+    {{- .Values.files.rateLimits | nindent 4 }}
+{{- if .Values.files.connectorManifests }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-connectors
+data:
+  {{- range $file, $manifest := .Values.files.connectorManifests }}
+  {{ $file }}: |
+    {{- $manifest | nindent 4 }}
+  {{- end }}
+{{- end }}

@@ -1,0 +1,29 @@
+{{- if .Values.keda.enabled }}
+{{- range $name, $c := .Values.components }}
+{{- if and $c.enabled (eq $c.kind "worker") }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ $.Release.Name }}-{{ $name }}
+spec:
+  scaleTargetRef:
+    name: {{ $.Release.Name }}-{{ $name }}
+  minReplicaCount: {{ $c.keda.minReplicaCount }}
+  maxReplicaCount: {{ $c.keda.maxReplicaCount }}
+  triggers:
+    - type: temporal
+      metadata:
+        endpoint: {{ required "config.temporalAddress is required for KEDA" $.Values.config.temporalAddress | quote }}
+        namespace: {{ $.Values.config.temporalNamespace | quote }}
+        taskQueue: {{ $c.keda.taskQueue | quote }}
+        queueTypes: workflow,activity
+        targetQueueSize: {{ $c.keda.targetQueueSize | quote }}
+        activationTargetQueueSize: {{ $c.keda.activationTargetQueueSize | quote }}
+      {{- with $.Values.keda.authenticationRef }}
+      authenticationRef:
+        name: {{ . }}
+      {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

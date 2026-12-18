@@ -1,0 +1,14 @@
+#!/bin/sh
+# Builds every aiplane image from the repository root. Usage: deploy/docker/build.sh [tag]
+# One line per image: name and the extras it installs (docs/DECISIONS.md, "Entrypoints").
+set -eu
+tag="${1:-dev}"
+build() {
+  docker build -f deploy/docker/Dockerfile --build-arg "EXTRAS=$2" -t "aiplane-$1:$tag" .
+}
+build retrieval-api retrieval
+build job-api genflow,limiter
+build chat-api agents,retrieval,ctxbuild,limiter,realtime,connectors
+build worker genflow,retrieval,ctxbuild,limiter,bus,connectors
+build bridge realtime,bus,limiter
+build migrate retrieval,genflow,speech,connectors,agents

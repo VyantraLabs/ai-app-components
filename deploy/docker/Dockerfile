@@ -1,0 +1,44 @@
+# One image per service, built from this file with a different EXTRAS value
+# (see deploy/docker/build.sh). Build from the repository root:
+#   docker build -f deploy/docker/Dockerfile --build-arg EXTRAS=retrieval -t aiplane-retrieval-api .
+# UNVERIFIED BY EXECUTION: written without a Docker daemon; never built.
+
+FROM python:3.11-slim-bookworm AS build
+ARG EXTRAS
+ARG UV_VERSION=0.11.32
+# Must list every `tokenizer:` in config/default.yaml (a test checks this). tiktoken fetches an
+# encoding on first use with no timeout, which stalls start-up when egress is restricted.
+ARG ENCODINGS=o200k_base
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
+WORKDIR /src
+RUN pip install "uv==${UV_VERSION}" && uv venv /opt/venv
+COPY pyproject.toml ./
+COPY src ./src
+# Non-editable install: the final stage gets site-packages only, not the source tree.
+RUN test -n "${EXTRAS}" && uv pip install --python /opt/venv/bin/python ".[${EXTRAS}]"
+# tiktoken names cached files after the sha1 of the download URL, so the cache is filled by
+# tiktoken itself rather than by copying files by name.
+RUN mkdir /opt/tiktoken-cache \
+ && case ",${EXTRAS}," in *,ctxbuild,*) \
+      for name in ${ENCODINGS}; do \
+        TIKTOKEN_CACHE_DIR=/opt/tiktoken-cache /opt/venv/bin/python -c "import sys, tiktoken; tiktoken.get_encoding(sys.argv[1])" "${name}"; \
+      done ;; \
+    esac
+
+FROM python:3.11-slim-bookworm
+ENV PATH=/opt/venv/bin:$PATH \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/tmp \
+    TMPDIR=/tmp \
+    TIKTOKEN_CACHE_DIR=/opt/tiktoken-cache
+COPY --from=build /opt/venv /opt/venv
+COPY --from=build /opt/tiktoken-cache /opt/tiktoken-cache
+# Fixed UID so Kubernetes runAsNonRoot checks and volume ownership are predictable.
+RUN groupadd --gid 10001 aiplane \
+ && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin aiplane
+USER 10001:10001
+WORKDIR /tmp
+# Command: `docker run IMAGE aiplane.services.worker interactive`. No config or secret is baked in;
+# everything arrives through AIPLANE_* environment variables and mounted files.
+ENTRYPOINT ["python", "-m"]

@@ -1,0 +1,267 @@
+# Defaults. Platform differences live in values-azure.yaml, values-aws.yaml and values-onprem.yaml.
+# Secrets are never values: every secret below is a reference (Secret name and key) to a Secret
+# that already exists in the namespace. Required at install time:
+#   --set image.repository=... --set-file files.platformConfig=config/default.yaml
+
+image:
+  repository: ""          # prefix, e.g. registry.example.com/aiplane ; images are <repository>/aiplane-<name>
+  tag: ""                 # defaults to the chart appVersion
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+# Non-secret AIPLANE_* settings, written to one ConfigMap. Empty values are not rendered.
+# AIPLANE_MODE is not here on purpose: the templates pin it to production.
+config:
+  logLevel: INFO
+  temporalAddress: ""     # host:port of the Temporal frontend
+  temporalNamespace: default
+  gatewayUrl: ""
+  gatewayTimeoutS: ""
+  rerankerUrl: ""
+  centrifugoApiUrl: ""    # required while the bridge is enabled
+  pgPoolMax: ""
+  workerMaxConcurrentActivities: ""
+  workerGracefulShutdownInteractiveS: 100   # must stay below components.worker-interactive.terminationGracePeriodSeconds
+  workerGracefulShutdownBulkS: 570          # must stay below components.worker-bulk.terminationGracePeriodSeconds
+  workerGracefulShutdownIngestS: 570        # must stay below components.worker-ingest.terminationGracePeriodSeconds
+temporalTlsSecret: ""     # existing Secret with tls.crt and tls.key; sets the two TLS path variables
+
+# Content of the YAML files mounted from ConfigMaps (docs/DECISIONS.md, section 1). No secrets in them:
+# use {secret_ref: ...} and map the reference to a Secret in secretEnv below.
+files:
+  platformConfig: ""      # required; install with --set-file files.platformConfig=config/default.yaml
+  hostPorts: |
+    token_verifier:     {adapter: http, base_url: "http://host-api.host.svc:8080/ai/auth",
+                         auth_header: ["Authorization", {secret_ref: host-api/token}]}
+    principal_resolver: {adapter: http, base_url: "http://host-api.host.svc:8080/ai"}
+    document_source:    {adapter: http, base_url: "http://host-api.host.svc:8080/ai"}
+    result_sink:        {adapter: http, base_url: "http://host-api.host.svc:8080/ai"}
+    notification_sink:  {adapter: http, base_url: "http://host-api.host.svc:8080/ai"}
+  rateLimits: |
+    default_tpm: 200000
+  connectorManifests: {}  # file name -> manifest YAML; empty keeps connectors off
+
+serviceAccount:
+  annotations: {}         # on every component's ServiceAccount (workload identity); per component below
+podLabels: {}             # on every pod (for example azure.workload.identity/use)
+
+# Spread replicas over zones and nodes.
+topologySpread:
+  zone: ScheduleAnyway
+  node: ScheduleAnyway
+
+podDisruptionBudget:
+  maxUnavailable: 1
+
+# NetworkPolicy: default deny both directions, then one policy per component.
+# `to` is a list of NetworkPolicy peers (ipBlock, namespaceSelector, podSelector). An empty `to`
+# would allow the port to any destination, so the chart refuses to render unless every target used
+# by an enabled component has peers or sets `allowAnyDestination: true`. The platform values files
+# carry placeholder peers; replace them with your own.
+network:
+  apiIngressFrom: []      # peers allowed to reach the API pods (ingress controller, host application)
+  allowAnyIngress: false  # true accepts apiIngressFrom: [] as "any peer"
+  extraEgress: []         # raw NetworkPolicy egress rules added to every component (for example a reranker)
+  egress:
+    postgres:   {port: 5432, to: [], allowAnyDestination: false}
+    redis:      {port: 6379, to: [], allowAnyDestination: false}
+    temporal:   {port: 7233, to: [], allowAnyDestination: false}
+    nats:       {port: 4222, to: [], allowAnyDestination: false}
+    gateway:    {port: 443, to: [], allowAnyDestination: false}
+    hostApi:    {port: 8080, to: [], allowAnyDestination: false}
+    centrifugo: {port: 8000, to: [], allowAnyDestination: false}
+    # Connector hosts (Microsoft, Google, SharePoint): HTTPS to the internet but not to private ranges.
+    # The connector egress guard in the application does the per-host allow-listing. Besides the
+    # private ranges this excludes carrier-grade NAT and link-local (cloud metadata) addresses;
+    # IPv6 needs its own peer because `except` must lie inside the block's address family.
+    connectors:
+      port: 443
+      allowAnyDestination: false
+      to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16]
+        - ipBlock:
+            cidr: ::/0
+            except: [fc00::/7, fe80::/10]
+
+# Seconds the API pods keep serving after they are marked terminating, so endpoint removal reaches
+# the load balancer before connections are refused.
+apiPreStopSleepS: 5
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  tls: []                 # {hosts: [..], secretName: ..}
+  routes: []              # {host, path, component}; component is an API key under `components`
+
+# Optional ExternalSecret objects (External Secrets Operator) that create the Secrets referenced below.
+externalSecrets:
+  enabled: false
+  refreshInterval: 1h
+  storeKind: ClusterSecretStore
+  storeName: ""
+  items: []               # {secretName, data: {<secret key>: <remote key>}}
+
+autoscaling:              # HPA defaults for API components
+  cpuUtilization: 70
+
+keda:
+  # UNVERIFIED: the temporal trigger fields come from the KEDA docs but were never applied to a
+  # cluster. Needs the KEDA CRDs installed, hence off by default.
+  enabled: false
+  authenticationRef: ""   # name of an existing TriggerAuthentication (mTLS or API key), optional
+
+migrate:
+  enabled: true
+  image: aiplane-migrate
+  embeddingDim: ""        # required when enabled: AIPLANE_EMBEDDING_DIM
+  secretEnv:
+    AIPLANE_PG_MIGRATE_URL: {name: aiplane-owner-db, key: url}
+  serviceAccountAnnotations: {}
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 256Mi}
+
+# One entry per process in docs/DECISIONS.md, section 3. `kind` api gets a Service, an HPA and the
+# HTTP port; worker and bridge get the health port; workers get a KEDA ScaledObject.
+# `mounts` lists the YAML files a component reads. `secretEnv` maps an environment variable to an
+# existing Secret key; each component has its own database Secret so roles can differ.
+components:
+  retrieval-api:
+    enabled: true
+    kind: api
+    image: aiplane-retrieval-api
+    module: aiplane.services.retrieval_api
+    args: []
+    port: 8080
+    replicas: 2
+    terminationGracePeriodSeconds: 30
+    resources:
+      requests: {cpu: 250m, memory: 512Mi}
+      limits: {memory: 1Gi}
+    mounts: [platformConfig, hostPorts]
+    egress: [postgres, gateway, hostApi]
+    secretEnv:
+      AIPLANE_PG_URL: {name: aiplane-retrieval-db, key: url}
+      AIPLANE_GATEWAY_API_KEY: {name: aiplane-gateway, key: api-key, optional: true}
+      AIPLANE_SECRET_HOST_API_TOKEN: {name: aiplane-host-api, key: token}
+    serviceAccountAnnotations: {}
+    autoscaling: {minReplicas: 2, maxReplicas: 6, customMetric: {enabled: false, name: "", averageValue: ""}}
+  job-api:
+    enabled: true
+    kind: api
+    image: aiplane-job-api
+    module: aiplane.services.job_api
+    args: []
+    port: 8080
+    replicas: 2
+    terminationGracePeriodSeconds: 30
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {memory: 512Mi}
+    mounts: [hostPorts]
+    egress: [temporal, redis, hostApi]
+    secretEnv:
+      AIPLANE_REDIS_URL: {name: aiplane-redis, key: url}
+      AIPLANE_SECRET_HOST_API_TOKEN: {name: aiplane-host-api, key: token}
+    serviceAccountAnnotations: {}
+    autoscaling: {minReplicas: 2, maxReplicas: 4, customMetric: {enabled: false, name: "", averageValue: ""}}
+  chat-api:
+    enabled: true
+    kind: api
+    image: aiplane-chat-api
+    module: aiplane.services.chat_api
+    args: []
+    port: 8080
+    replicas: 2
+    terminationGracePeriodSeconds: 60   # streaming answers finish before the pod stops
+    resources:
+      requests: {cpu: 500m, memory: 768Mi}
+      limits: {memory: 1536Mi}
+    mounts: [platformConfig, hostPorts, rateLimits, connectors]
+    egress: [postgres, redis, gateway, hostApi, centrifugo, connectors]
+    secretEnv:
+      AIPLANE_PG_URL: {name: aiplane-chat-db, key: url}
+      AIPLANE_REDIS_URL: {name: aiplane-redis, key: url}
+      AIPLANE_GATEWAY_API_KEY: {name: aiplane-gateway, key: api-key, optional: true}
+      AIPLANE_CENTRIFUGO_API_KEY: {name: aiplane-centrifugo, key: api-key, optional: true}
+      AIPLANE_SECRET_HOST_API_TOKEN: {name: aiplane-host-api, key: token}
+    serviceAccountAnnotations: {}
+    autoscaling: {minReplicas: 2, maxReplicas: 10, customMetric: {enabled: false, name: "", averageValue: ""}}
+  worker-interactive:
+    enabled: true
+    kind: worker
+    image: aiplane-worker
+    module: aiplane.services.worker
+    args: [interactive]
+    port: 8081
+    replicas: 2
+    terminationGracePeriodSeconds: 120
+    resources:
+      requests: {cpu: 500m, memory: 1Gi}
+      limits: {memory: 2Gi}
+    mounts: [platformConfig, hostPorts, rateLimits]
+    egress: [postgres, redis, temporal, nats, gateway, hostApi]
+    secretEnv: &workerSecrets
+      AIPLANE_PG_URL: {name: aiplane-worker-db, key: url}
+      AIPLANE_REDIS_URL: {name: aiplane-redis, key: url}
+      AIPLANE_NATS_URL: {name: aiplane-nats, key: url}
+      AIPLANE_GATEWAY_API_KEY: {name: aiplane-gateway, key: api-key, optional: true}
+      AIPLANE_SECRET_HOST_API_TOKEN: {name: aiplane-host-api, key: token}
+    serviceAccountAnnotations: {}
+    keda: {minReplicaCount: 2, maxReplicaCount: 10, taskQueue: aiplane-interactive, targetQueueSize: 5, activationTargetQueueSize: 0}
+  worker-bulk:
+    enabled: true
+    kind: worker
+    image: aiplane-worker
+    module: aiplane.services.worker
+    args: [bulk]
+    port: 8081
+    replicas: 1
+    terminationGracePeriodSeconds: 600
+    resources:
+      requests: {cpu: 500m, memory: 1Gi}
+      limits: {memory: 2Gi}
+    mounts: [platformConfig, hostPorts, rateLimits]
+    egress: [postgres, redis, temporal, nats, gateway, hostApi]
+    secretEnv: *workerSecrets
+    serviceAccountAnnotations: {}
+    keda: {minReplicaCount: 0, maxReplicaCount: 10, taskQueue: aiplane-bulk, targetQueueSize: 5, activationTargetQueueSize: 0}
+  worker-ingest:
+    enabled: true
+    kind: worker
+    image: aiplane-worker
+    module: aiplane.services.worker
+    args: [ingest]
+    port: 8081
+    replicas: 1
+    terminationGracePeriodSeconds: 600
+    resources:
+      requests: {cpu: "1", memory: 2Gi}
+      limits: {memory: 4Gi}
+    mounts: [platformConfig, hostPorts, rateLimits, connectors]
+    egress: [postgres, redis, temporal, nats, gateway, hostApi, connectors]
+    secretEnv: *workerSecrets
+    serviceAccountAnnotations: {}
+    keda: {minReplicaCount: 1, maxReplicaCount: 8, taskQueue: aiplane-ingest, targetQueueSize: 5, activationTargetQueueSize: 0}
+  bridge:
+    enabled: true
+    kind: bridge
+    image: aiplane-bridge
+    module: aiplane.services.bridge
+    args: []
+    port: 8081
+    replicas: 2             # fixed: NATS queue group aiplane-bridge shares the stream
+    terminationGracePeriodSeconds: 30
+    resources:
+      requests: {cpu: 100m, memory: 128Mi}
+      limits: {memory: 256Mi}
+    mounts: []
+    egress: [nats, redis, centrifugo]
+    secretEnv:
+      AIPLANE_REDIS_URL: {name: aiplane-redis, key: url}
+      AIPLANE_NATS_URL: {name: aiplane-nats, key: url}
+      AIPLANE_CENTRIFUGO_API_KEY: {name: aiplane-centrifugo, key: api-key}
+    serviceAccountAnnotations: {}

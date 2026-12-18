@@ -1,0 +1,13 @@
+{{- range $name, $c := .Values.components }}
+{{- if $c.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $.Release.Name }}-{{ $name }}
+spec:
+  maxUnavailable: {{ $.Values.podDisruptionBudget.maxUnavailable }}
+  selector:
+    matchLabels: {{- include "aiplane.selector" (dict "root" $ "name" $name) | nindent 6 }}
+{{- end }}
+{{- end }}

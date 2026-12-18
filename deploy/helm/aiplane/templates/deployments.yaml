@@ -1,0 +1,166 @@
+{{- range $name, $c := .Values.components }}
+{{- if $c.enabled }}
+{{- $fullname := printf "%s-%s" $.Release.Name $name }}
+{{- $isApi := eq $c.kind "api" }}
+{{- $portName := ternary "http" "health" $isApi }}
+{{- $selector := dict "root" $ "name" $name }}
+{{- include "aiplane.forbidModeOverride" (dict "owner" (printf "components.%s" $name) "secretEnv" $c.secretEnv) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}
+  labels: {{- include "aiplane.selector" $selector | nindent 4 }}
+spec:
+  {{- /* HPA or KEDA owns the replica count when one is attached. */}}
+  {{- if not (or $isApi (and (eq $c.kind "worker") $.Values.keda.enabled)) }}
+  replicas: {{ $c.replicas }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "aiplane.selector" $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "aiplane.selector" $selector | nindent 8 }}
+        {{- with $.Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/env: {{ include (print $.Template.BasePath "/configmaps.yaml") $ | sha256sum }}
+    spec:
+      serviceAccountName: {{ $fullname }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ $c.terminationGracePeriodSeconds }}
+      {{- with $.Values.image.pullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: {{ $.Values.topologySpread.zone }}
+          labelSelector:
+            matchLabels: {{- include "aiplane.selector" $selector | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: {{ $.Values.topologySpread.node }}
+          labelSelector:
+            matchLabels: {{- include "aiplane.selector" $selector | nindent 14 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ printf "%s/%s:%s" (required "image.repository is required" $.Values.image.repository) $c.image (default $.Chart.AppVersion $.Values.image.tag) }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: ["python", "-m", {{ $c.module | quote }}{{ range $c.args }}, {{ . | quote }}{{ end }}]
+          ports:
+            - name: {{ $portName }}
+              containerPort: {{ $c.port }}
+          envFrom:
+            - configMapRef:
+                name: {{ $.Release.Name }}-env
+          env:
+            - name: AIPLANE_MODE
+              value: production
+            - name: {{ ternary "AIPLANE_HTTP_PORT" "AIPLANE_HEALTH_PORT" $isApi }}
+              value: {{ $c.port | quote }}
+            {{- if has "platformConfig" $c.mounts }}
+            - name: AIPLANE_CONFIG_PATH
+              value: /etc/aiplane/files/config.yaml
+            {{- end }}
+            {{- if has "hostPorts" $c.mounts }}
+            - name: AIPLANE_HOST_PORTS_PATH
+              value: /etc/aiplane/files/host-ports.yaml
+            {{- end }}
+            {{- if has "rateLimits" $c.mounts }}
+            - name: AIPLANE_RATE_LIMITS_PATH
+              value: /etc/aiplane/files/rate-limits.yaml
+            {{- end }}
+            {{- if and (has "connectors" $c.mounts) $.Values.files.connectorManifests }}
+            - name: AIPLANE_CONNECTOR_MANIFEST_DIR
+              value: /etc/aiplane/connectors
+            {{- end }}
+            {{- if and $.Values.temporalTlsSecret (has "temporal" $c.egress) }}
+            - name: AIPLANE_TEMPORAL_TLS_CERT_PATH
+              value: /etc/aiplane/temporal-tls/tls.crt
+            - name: AIPLANE_TEMPORAL_TLS_KEY_PATH
+              value: /etc/aiplane/temporal-tls/tls.key
+            {{- end }}
+            {{- range $variable, $ref := $c.secretEnv }}
+            - name: {{ $variable }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $ref.name }}
+                  key: {{ $ref.key }}
+                  {{- if $ref.optional }}
+                  optional: true
+                  {{- end }}
+            {{- end }}
+          startupProbe:
+            httpGet: {path: /healthz, port: {{ $portName }}}
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /healthz, port: {{ $portName }}}
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet: {path: /readyz, port: {{ $portName }}}
+            periodSeconds: 10
+            timeoutSeconds: 4
+          {{- if $isApi }}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", {{ $.Values.apiPreStopSleepS | quote }}]
+          {{- end }}
+          resources: {{- toYaml $c.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            {{- if or (has "platformConfig" $c.mounts) (has "hostPorts" $c.mounts) (has "rateLimits" $c.mounts) }}
+            - {name: files, mountPath: /etc/aiplane/files, readOnly: true}
+            {{- end }}
+            {{- if and (has "connectors" $c.mounts) $.Values.files.connectorManifests }}
+            - {name: connectors, mountPath: /etc/aiplane/connectors, readOnly: true}
+            {{- end }}
+            {{- if and $.Values.temporalTlsSecret (has "temporal" $c.egress) }}
+            - {name: temporal-tls, mountPath: /etc/aiplane/temporal-tls, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if or (has "platformConfig" $c.mounts) (has "hostPorts" $c.mounts) (has "rateLimits" $c.mounts) }}
+        - name: files
+          configMap:
+            name: {{ $.Release.Name }}-files
+            items:
+              {{- if has "platformConfig" $c.mounts }}
+              - {key: config.yaml, path: config.yaml}
+              {{- end }}
+              {{- if has "hostPorts" $c.mounts }}
+              - {key: host-ports.yaml, path: host-ports.yaml}
+              {{- end }}
+              {{- if has "rateLimits" $c.mounts }}
+              - {key: rate-limits.yaml, path: rate-limits.yaml}
+              {{- end }}
+        {{- end }}
+        {{- if and (has "connectors" $c.mounts) $.Values.files.connectorManifests }}
+        - name: connectors
+          configMap:
+            name: {{ $.Release.Name }}-connectors
+        {{- end }}
+        {{- if and $.Values.temporalTlsSecret (has "temporal" $c.egress) }}
+        - name: temporal-tls
+          secret:
+            secretName: {{ $.Values.temporalTlsSecret }}
+        {{- end }}
+{{- end }}
+{{- end }}

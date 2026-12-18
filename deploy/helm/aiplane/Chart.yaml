@@ -1,0 +1,6 @@
+apiVersion: v2
+name: aiplane
+description: aiplane services (retrieval, job and chat APIs, Temporal workers, bus-to-realtime bridge). PostgreSQL, Redis, Temporal, NATS and Centrifugo are not included.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

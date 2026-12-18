@@ -1,0 +1,148 @@
+"""Job API: start, inspect, cancel and retry generation jobs. The caller gets a job id at once.
+
+Why: generation never blocks a request. The workflow id is `{tenant}:{type}:{idempotency_key}`,
+so a repeated key returns the same job, and tenant isolation rests on that prefix plus a
+second check against the tenant recorded in the workflow's own status.
+"""
+import re
+from collections.abc import Awaitable, Callable
+from typing import Annotated, Any
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field, ValidationError
+from temporalio.client import Client, WorkflowHandle
+from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
+from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.service import RPCError, RPCStatusCode
+
+from ..core.models import Identity, JobStatus
+from ..core.ports import TokenVerifier
+from .policies import JOB_ROUTES, event_job_id
+from .types import (
+    AgendaInput,
+    InsightsInput,
+    MinutesInput,
+    PackIngestInput,
+    TranslateInput,
+)
+
+_INPUT_MODELS: dict[str, type[BaseModel]] = {
+    "pack_ingest": PackIngestInput,
+    "agenda": AgendaInput,
+    "insights": InsightsInput,
+    "translation": TranslateInput,
+    "minutes": MinutesInput,
+}
+_KEY = re.compile(r"^[A-Za-z0-9._\-]{1,128}$")
+
+
+class JobCreate(BaseModel):
+    type: str
+    idempotency_key: str
+    session_id: str | None = None
+    inputs: dict[str, Any] = Field(default_factory=dict)
+
+
+class RetryItem(BaseModel):
+    item_id: str
+
+
+def create_app(
+    client: Client,
+    token_verifier: TokenVerifier,
+    on_job_created: Callable[[Identity, str], Awaitable[None]] | None = None,
+) -> FastAPI:
+    """`on_job_created(identity, workflow_id)` runs after every accepted start, repeats included.
+
+    Job events carry no user, so this hook is where a host records who asked. A failure in it
+    fails the request after the job exists; the client's retry with the same key runs it again.
+    """
+    app = FastAPI(title="aiplane genflow jobs")
+
+    async def identity(authorization: str | None = Header(default=None)) -> Identity:
+        if not authorization or not authorization.lower().startswith("bearer "):
+            raise HTTPException(401, "missing bearer token")
+        try:
+            return await token_verifier.verify(authorization[7:].strip())
+        except PermissionError:
+            raise HTTPException(401, "invalid token") from None
+
+    Who = Annotated[Identity, Depends(identity)]
+
+    async def owned_handle(job_id: str, who: Identity) -> tuple[WorkflowHandle, JobStatus]:
+        """Handle for a job of this tenant, or 404. Never reveals that another tenant's job exists."""
+        if not job_id.startswith(f"{who.tenant_id}:"):
+            raise HTTPException(404, "job not found")
+        handle = client.get_workflow_handle(job_id)
+        try:
+            status = await handle.query("status", result_type=JobStatus)
+        except RPCError as exc:
+            if exc.status == RPCStatusCode.NOT_FOUND:
+                raise HTTPException(404, "job not found") from None
+            raise
+        if status.tenant_id != who.tenant_id:
+            raise HTTPException(404, "job not found")
+        return handle, status
+
+    @app.post("/v1/jobs", status_code=202)
+    async def create_job(body: JobCreate, who: Who) -> dict[str, Any]:
+        if body.type not in JOB_ROUTES:
+            raise HTTPException(422, f"unknown job type {body.type!r}; known: {sorted(JOB_ROUTES)}")
+        if not _KEY.match(body.idempotency_key):
+            raise HTTPException(422, "idempotency_key must match [A-Za-z0-9._-]{1,128}")
+        fields = {
+            **body.inputs,
+            "tenant_id": who.tenant_id,  # always from the verified identity, never from the body
+            "user_id": who.user_id,
+            "session_id": body.session_id or who.session_id,
+        }
+        try:
+            arg = _INPUT_MODELS[body.type].model_validate(fields)
+        except ValidationError as exc:
+            raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from None
+        workflow_name, queue = JOB_ROUTES[body.type]
+        job_id = f"{who.tenant_id}:{body.type}:{body.idempotency_key}"
+        try:
+            await client.start_workflow(
+                workflow_name,
+                arg,
+                id=job_id,
+                task_queue=queue,
+                id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+                id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+            )
+        except WorkflowAlreadyStartedError:
+            pass  # same key again: same job
+        if on_job_created is not None:
+            await on_job_created(who, job_id)
+        return {
+            "job_id": job_id,
+            "type": body.type,
+            "events_job_id": event_job_id(job_id),
+            "status_url": f"/v1/jobs/{job_id}",
+        }
+
+    @app.get("/v1/jobs/{job_id}")
+    async def get_job(job_id: str, who: Who) -> dict[str, Any]:
+        _, status = await owned_handle(job_id, who)
+        return {**status.model_dump(mode="json"), "events_job_id": event_job_id(job_id)}
+
+    @app.post("/v1/jobs/{job_id}/cancel", status_code=202)
+    async def cancel_job(job_id: str, who: Who) -> dict[str, Any]:
+        handle, _ = await owned_handle(job_id, who)
+        await handle.signal("cancel")
+        return {"job_id": job_id, "requested": "cancel"}
+
+    @app.post("/v1/jobs/{job_id}/retry-item", status_code=202)
+    async def retry_item(
+        job_id: str, body: RetryItem, who: Who
+    ) -> dict[str, Any]:
+        handle, status = await owned_handle(job_id, who)
+        if status.type != "insights":
+            raise HTTPException(409, "retry-item is supported for insights jobs only")
+        if not any(i.item_id == body.item_id and i.state == "failed" for i in status.items):
+            raise HTTPException(409, "item is not a failed item of this job")
+        await handle.signal("retry_item", body.item_id)
+        return {"job_id": job_id, "requested": "retry", "item_id": body.item_id}
+
+    return app

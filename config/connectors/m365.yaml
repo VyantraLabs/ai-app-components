@@ -1,0 +1,156 @@
+# Microsoft 365 via Microsoft Graph. Delegated access with the on-behalf-of flow: the host
+# passes the user's Entra token (aud = this app registration) and the broker exchanges it.
+# Connection settings: entra_tenant (directory id or domain), optional domain.
+# Connection secrets at {secret_ref}/client_id and {secret_ref}/client_secret.
+name: m365
+version: "1"
+title: Microsoft 365 (Microsoft Graph)
+binding: plugin
+plugin_class: "aiplane.connectors.plugins.m365:M365Plugin"
+base_url: https://graph.microsoft.com/v1.0
+allowed_hosts:
+  - graph.microsoft.com
+  - login.microsoftonline.com
+  - "*.sharepoint.com"   # pre-authenticated download redirects
+auth_mode: delegated_user
+oauth:
+  flow: obo
+  token_url: "https://login.microsoftonline.com/{entra_tenant}/oauth2/v2.0/token"
+  scopes:
+    - https://graph.microsoft.com/Files.Read.All
+    - https://graph.microsoft.com/Sites.Read.All
+data_classification: confidential
+rate_limit_per_minute: 120
+operations:
+  - name: search_files
+    kind: search
+    description: Search files in OneDrive and SharePoint the user can read.
+    timeout_s: 8
+    input_schema:
+      type: object
+      required: [query]
+      additionalProperties: false
+      properties:
+        query: {type: string, minLength: 1, maxLength: 500}
+        size: {type: integer, minimum: 1, maximum: 50}
+    binding_config:
+      method: POST
+      path: /search/query
+      body:
+        requests:
+          - entityTypes: [driveItem]
+            query: {queryString: '"{query|kql}"'}   # phrase search: user text cannot add KQL operators
+            size: "{size}"
+      response:
+        items: "value[*].hitsContainers[*].hits"
+        passage: {text: summary, title: resource.name, url: resource.webUrl, id: resource.id, strip_html: true}
+        file:
+          item_id: resource.id
+          name: resource.name
+          media_type: resource.file.mimeType
+          size: resource.size
+          web_url: resource.webUrl
+          etag: resource.eTag
+          modified_at: resource.lastModifiedDateTime
+          is_folder: "?resource.folder"
+          parent_id: resource.parentReference.id
+          drive_id: resource.parentReference.driveId
+
+  - name: resolve_link
+    kind: fetch
+    description: Resolve a OneDrive or SharePoint sharing link to the file or folder it points at.
+    input_schema:
+      type: object
+      required: [url]
+      additionalProperties: false
+      properties:
+        url: {type: string, minLength: 8, maxLength: 2048}
+    binding_config:
+      handler: resolve_link
+      path: "/shares/{share_id}/driveItem"
+      response:
+        items: "$"
+        file: &file
+          item_id: id
+          name: name
+          media_type: file.mimeType
+          size: size
+          web_url: webUrl
+          etag: eTag
+          modified_at: lastModifiedDateTime
+          is_folder: "?folder"
+          parent_id: parentReference.id
+          drive_id: parentReference.driveId
+
+  - name: list_children
+    kind: list
+    description: List the children of a folder.
+    input_schema:
+      type: object
+      required: [drive_id, item_id]
+      additionalProperties: false
+      properties:
+        drive_id: {type: string, minLength: 1, maxLength: 256}
+        item_id: {type: string, minLength: 1, maxLength: 256}
+        cursor: {type: string, maxLength: 4096}
+    binding_config:
+      path: "/drives/{drive_id}/items/{item_id}/children"
+      url_arg: cursor
+      response:
+        items: value
+        file: *file
+        next_cursor: '["@odata.nextLink"]'
+
+  - name: download
+    kind: fetch
+    description: Download a file's bytes.
+    timeout_s: 60
+    max_response_bytes: 50000000
+    input_schema:
+      type: object
+      required: [drive_id, item_id]
+      additionalProperties: false
+      properties:
+        drive_id: {type: string, minLength: 1, maxLength: 256}
+        item_id: {type: string, minLength: 1, maxLength: 256}
+    binding_config:
+      handler: download
+
+  - name: permissions
+    kind: fetch
+    description: List who can access an item.
+    input_schema:
+      type: object
+      required: [drive_id, item_id]
+      additionalProperties: false
+      properties:
+        drive_id: {type: string, minLength: 1, maxLength: 256}
+        item_id: {type: string, minLength: 1, maxLength: 256}
+    binding_config:
+      handler: permissions
+      path: "/drives/{drive_id}/items/{item_id}/permissions"
+      response:
+        items: value
+
+  - name: delta
+    kind: list
+    description: "Changes since a cursor. A cursor starting with more is a next page; one starting with done is the watermark to store."
+    timeout_s: 20
+    input_schema:
+      type: object
+      required: [drive_id]
+      additionalProperties: false
+      properties:
+        drive_id: {type: string, minLength: 1, maxLength: 256}
+        item_id: {type: string, minLength: 1, maxLength: 256}
+        cursor: {type: string, maxLength: 4096}
+    binding_config:
+      path: "/drives/{drive_id}/root/delta"
+      path_variants:
+        - {when: item_id, path: "/drives/{drive_id}/items/{item_id}/delta"}
+      url_arg: cursor
+      response:
+        items: value
+        file: *file
+        deleted: {when: "?deleted", id: id}
+        next_cursor: {more: '["@odata.nextLink"]', final: '["@odata.deltaLink"]'}

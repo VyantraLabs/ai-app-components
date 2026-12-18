@@ -1,0 +1,313 @@
+# Decisions
+
+Append one entry per decision: date, context, decision, consequences. Written by the `architect` subagent, approved by the user when it changes a fixed contract or a security rule.
+
+## 2026-12-17 Portable core on Kubernetes
+
+Context: Azure first, must also run on AWS and on-premises; one code base.
+Decision: Temporal, PostgreSQL with pgvector, Redis, NATS JetStream, S3-compatible storage; adopt Centrifugo, Docling, LiveKit, WhisperLiveKit and WhisperX instead of building equivalents.
+Consequences: the team operates Temporal and Centrifugo; no cloud-specific service is required.
+
+## 2026-12-18 First connectors and bindings
+
+Context: connector harness needed, starting small.
+Decision: Microsoft 365 and Google Workspace first; declarative REST and plugin bindings built; MCP and A2A bindings designed, not built.
+Consequences: the harness refuses `mcp` and `a2a` manifests until T18 and T19.
+
+## 2026-12-18 Service composition and configuration
+
+Context: T6. Components exist as libraries; the only runnable path (`genflow/worker.py:main`) wires in-memory fakes. Deployment targets are Kubernetes on Azure first, then AWS and on-premises, from one code base. T7 to T11 build on this entry. Constraints: no plugin framework, no dependency-injection library, plain functions and dataclasses; components never import each other; credentials never in YAML, logs, exceptions or readiness output.
+
+Decision: one flat `Settings` model read only from environment variables (infrastructure addresses and secrets), plus YAML files for data that a deployment edits (platform config, host-port spec, rate limits, connector manifests). Each value has exactly one source; nothing in YAML overrides the environment or the reverse. A new package `aiplane.services` is the composition root and holds every entrypoint; `aiplane.wiring` keeps its adapters and is used from there. Production is the default mode; in-memory stand-ins exist only under `AIPLANE_MODE=dev` and are announced at startup and on every health response.
+
+Options rejected:
+- pydantic-settings or a layered config (YAML with env overrides): new dependency, and two sources per value make "where did this come from" a support question. A plain `load_settings(environ)` over an explicit field table is 60 lines.
+- Entrypoints as `aiplane.<component>.main` (as T7 was first worded): an entrypoint composes several components, so placing it inside one component makes that component import the others. Entrypoints live in `aiplane.services` instead.
+- Platform code reading Azure Key Vault, AWS Secrets Manager or Vault for infrastructure secrets: the cluster already projects secrets into pods (External Secrets Operator or the Secrets Store CSI driver on Azure and AWS; Vault Agent or ESO on-premises). The code reads environment variables only and stays cloud-neutral. Vault adapters (T13) are still needed for one thing: writable connector secrets (refresh tokens in the `auth_code` flow).
+
+### 1. Settings
+
+Module `src/aiplane/services/settings.py`.
+
+```python
+Mode = Literal["production", "dev"]
+
+class Settings(BaseModel):            # model_config = ConfigDict(frozen=True)
+    ...fields below...
+    def require(self, *fields: str) -> None: ...   # raises SettingsError naming every missing ENV VAR at once
+
+class SettingsError(ValueError): ...  # message lists env var names only, never values
+
+def load_settings(environ: Mapping[str, str] = os.environ) -> Settings: ...
+```
+
+`load_settings` reads the table below by explicit name (no prefix scanning), converts types, and fails on a malformed value (for example a non-integer port) with the env var name. Secret fields are `pydantic.SecretStr | None`, so `repr(settings)` and validation errors never show them. Unknown `AIPLANE_*` variables are ignored.
+
+| Field | Env var | Type | Default | Read by |
+| --- | --- | --- | --- | --- |
+| mode | `AIPLANE_MODE` | `production` or `dev` | `production` | all |
+| log_level | `AIPLANE_LOG_LEVEL` | str | `INFO` | all |
+| http_port | `AIPLANE_HTTP_PORT` | int | 8080 | the three APIs |
+| health_port | `AIPLANE_HEALTH_PORT` | int | 8081 | workers, bridge |
+| config_path | `AIPLANE_CONFIG_PATH` | path | none; dev: `config/default.yaml` | retrieval, chat, workers |
+| host_ports_path | `AIPLANE_HOST_PORTS_PATH` | path | none; dev: every port `memory` | retrieval, job, chat, workers |
+| rate_limits_path | `AIPLANE_RATE_LIMITS_PATH` | path | none = `RateConfig()` defaults | chat, workers |
+| connector_manifest_dir | `AIPLANE_CONNECTOR_MANIFEST_DIR` | path | none = connectors off | chat, workers |
+| secret_store | `AIPLANE_SECRET_STORE` | `env`, `file` (dev only), `azure_keyvault`, `aws_secrets_manager`, `vault` | `env` | anything resolving a `secret_ref` |
+| secret_file_path | `AIPLANE_SECRET_FILE_PATH` | path | none | `file` store (dev only; key stays in `AIPLANE_SECRET_KEY`) |
+| pg_url | `AIPLANE_PG_URL` | secret | none | retrieval, chat, workers |
+| pg_pool_max | `AIPLANE_PG_POOL_MAX` | int | 10 | same |
+| pg_migrate_url | `AIPLANE_PG_MIGRATE_URL` | secret | none | migrate only |
+| embedding_dim | `AIPLANE_EMBEDDING_DIM` | int | none | migrate only |
+| redis_url | `AIPLANE_REDIS_URL` | secret | none | job, chat, workers, bridge |
+| temporal_address | `AIPLANE_TEMPORAL_ADDRESS` | str | none (required in dev too) | job, workers |
+| temporal_namespace | `AIPLANE_TEMPORAL_NAMESPACE` | str | `default` | job, workers |
+| temporal_tls_cert_path | `AIPLANE_TEMPORAL_TLS_CERT_PATH` | path | none | job, workers (both TLS paths or neither) |
+| temporal_tls_key_path | `AIPLANE_TEMPORAL_TLS_KEY_PATH` | path | none | job, workers |
+| nats_url | `AIPLANE_NATS_URL` | secret | none | workers, bridge |
+| gateway_url | `AIPLANE_GATEWAY_URL` | str | none | retrieval, chat, workers |
+| gateway_api_key | `AIPLANE_GATEWAY_API_KEY` | secret | none (optional: the gateway may authenticate the workload instead) | same |
+| gateway_timeout_s | `AIPLANE_GATEWAY_TIMEOUT_S` | float | 60 | same |
+| reranker_url | `AIPLANE_RERANKER_URL` | str | none = `NoopReranker` | retrieval, chat, workers |
+| centrifugo_api_url | `AIPLANE_CENTRIFUGO_API_URL` | str | none | bridge (required), chat (optional: publish answers) |
+| centrifugo_api_key | `AIPLANE_CENTRIFUGO_API_KEY` | secret | none | same |
+| worker_max_concurrent_activities | `AIPLANE_WORKER_MAX_CONCURRENT_ACTIVITIES` | int | none = Temporal default | workers |
+| worker_graceful_shutdown_interactive_s | `AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INTERACTIVE_S` | int (seconds) | 100 | worker interactive (must stay below its termination grace period) |
+| worker_graceful_shutdown_bulk_s | `AIPLANE_WORKER_GRACEFUL_SHUTDOWN_BULK_S` | int (seconds) | 570 | worker bulk (must stay below its termination grace period) |
+| worker_graceful_shutdown_ingest_s | `AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INGEST_S` | int (seconds) | 570 | worker ingest (must stay below its termination grace period) |
+| connector_approval_ttl_s | `AIPLANE_CONNECTOR_APPROVAL_TTL_S` | float (seconds) | 60 | chat, workers (connectors on): how often approvals are re-read |
+| secret_store_prefix | `AIPLANE_SECRET_STORE_PREFIX` | str | none; required for a vault store | anything resolving a `secret_ref` with a vault store (one prefix per environment) |
+| secret_store_azure_vault_url | `AIPLANE_SECRET_STORE_AZURE_VAULT_URL` | str | none; required for `azure_keyvault` | anything resolving a `secret_ref` |
+| secret_store_aws_region | `AIPLANE_SECRET_STORE_AWS_REGION` | str | none; required for `aws_secrets_manager` | anything resolving a `secret_ref` |
+| secret_store_vault_address | `AIPLANE_SECRET_STORE_VAULT_ADDRESS` | str | none; required for `vault` | anything resolving a `secret_ref` |
+| secret_store_vault_token_file | `AIPLANE_SECRET_STORE_VAULT_TOKEN_FILE` | path | none; for `vault`, set this or the Kubernetes role, not both | anything resolving a `secret_ref` |
+| secret_store_vault_kubernetes_role | `AIPLANE_SECRET_STORE_VAULT_KUBERNETES_ROLE` | str | none; for `vault`, set this or the token file, not both | anything resolving a `secret_ref` |
+
+The existing env names `CONFIG_PATH`, `GATEWAY_URL`, `GATEWAY_API_KEY`, `TEMPORAL_ADDRESS`, `NAMESPACE` in `genflow/worker.py` go away with that function (see section 3).
+
+Naming: `AIPLANE_<THING>_<ATTRIBUTE>`, upper case, URLs end in `_URL`, file paths in `_PATH` or `_DIR`, durations carry the unit (`_S`).
+
+Secrets, two mechanisms, nothing else:
+1. Infrastructure secrets are the secret-typed fields above. In Kubernetes each comes from a `secretKeyRef`; the Secret itself is synced from Key Vault, Secrets Manager or Vault by the cluster. Never in a ConfigMap, never in a values file.
+2. A secret needed inside a YAML file (host-port HTTP auth header, sqlmap DSN, connector client secrets) is written as `{secret_ref: "<ref>"}`. At startup the composition replaces every such mapping, anywhere in the host-port spec, with `await secret_store.get(ref)`; a missing ref is a startup error naming the ref. With `AIPLANE_SECRET_STORE=env` the ref `host-api/token` reads `AIPLANE_SECRET_HOST_API_TOKEN` (existing `EnvSecretStore` rule). Connector secrets keep their existing `{secret_ref}/client_id` layout in the same store.
+
+Guards: in production a plain string where the host-port spec expects a secret (the value half of `auth_header`, `dsn`/`password`/`token`/`api_key` keys) is a startup error; `AIPLANE_SECRET_STORE=file` is refused (single-process, development only per `docs/CONNECTORS.md`).
+
+YAML files (all mounted read-only from ConfigMaps under `/etc/aiplane/` in Kubernetes; none holds a secret):
+
+| File | Env var | Content | Loader |
+| --- | --- | --- | --- |
+| platform config | `AIPLANE_CONFIG_PATH` | models, tiers, artifact types, personas, prompts | existing `core.config.load_config` |
+| host-port spec | `AIPLANE_HOST_PORTS_PATH` | one key per port, same shape as `build_ports` spec, plus `secret_ref` mappings | `services.compose.load_host_port_spec` then `build_ports` |
+| rate limits | `AIPLANE_RATE_LIMITS_PATH` | `RateConfig` fields | `RateConfig.model_validate(yaml)` |
+| connector manifests | `AIPLANE_CONNECTOR_MANIFEST_DIR` | one manifest per file | existing `connectors.manifests.load_manifests` |
+
+Host-port spec example:
+
+```yaml
+token_verifier:     {adapter: http, base_url: "http://host-api.host.svc:8080/ai/auth",
+                     auth_header: ["Authorization", {secret_ref: host-api/token}]}
+principal_resolver: {adapter: http, base_url: "http://host-api.host.svc:8080/ai"}
+document_source:    {adapter: http, base_url: "http://host-api.host.svc:8080/ai"}
+result_sink:        {adapter: http, base_url: "http://host-api.host.svc:8080/ai"}
+notification_sink:  {adapter: http, base_url: "http://host-api.host.svc:8080/ai"}
+```
+
+YAML lists become tuples where `build_ports` expects a tuple (`auth_header`); `load_host_port_spec` does that conversion. In production `adapter: memory` is a startup error for every port, `tool_provider` included.
+
+### 2. Composition root
+
+Package `src/aiplane/services/` (the only place besides `aiplane.wiring` allowed to import more than one component):
+
+```
+services/settings.py      Settings, load_settings, SettingsError
+services/compose.py       Resources and every builder below
+services/health.py        add_health_routes, serve_health, Check
+services/jobwatch.py      requester bookkeeping for the bridge
+services/retrieval_api.py, job_api.py, chat_api.py, worker.py, bridge.py, migrate.py   entrypoints
+```
+
+Import rule: `compose.py` imports only the standard library, `aiplane.core` and `aiplane.services.settings` at module level. Each builder imports the component and third-party package it needs inside the function, so a slim image (T10) that lacks, say, `temporalio` can still import `compose.py`.
+
+```python
+Check = Callable[[], Awaitable[None]]          # raises on failure
+
+@dataclass
+class Resources:
+    """What one process opened: readiness checks, close order, and the dev stand-ins it fell back to."""
+    settings: Settings
+    checks: dict[str, Check] = field(default_factory=dict)
+    in_memory: list[str] = field(default_factory=list)
+    _closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
+    def on_close(self, fn: Callable[[], Awaitable[None]]) -> None: ...
+    def stand_in(self, name: str) -> None: ...      # dev only: records name, logs the warning; raises SettingsError in production
+    async def aclose(self) -> None: ...             # reverse order; logs and continues past a failing closer
+
+# infrastructure clients: each registers its readiness check and closer on `res`
+async def open_pg_pool(res: Resources) -> AsyncConnectionPool | None      # pool opened with wait=False; None only in dev
+def open_redis(res: Resources) -> Redis | None                            # redis.asyncio.from_url; None only in dev
+async def connect_temporal(res: Resources) -> temporalio.client.Client    # lazy=True, pydantic_data_converter, TLS if paths set
+async def connect_bus(res: Resources) -> EventBus                         # NatsBus, or InMemoryBus (dev)
+def build_llm(res: Resources) -> LLMClient                                # GatewayLLMClient, or FakeLLM (dev)
+def build_limiter(res: Resources, redis: Redis | None) -> TokenLimiter    # RedisTokenLimiter with RateConfig from YAML, or InMemoryTokenLimiter (dev)
+def build_publisher(res: Resources) -> Publisher                          # RealtimePublisher, or InMemoryPublisher (dev)
+def build_secret_store(res: Resources) -> SecretStore                     # EnvSecretStore; EncryptedFileSecretStore only in dev
+
+# data loaded from YAML
+def load_platform_config(res: Resources) -> PlatformConfig
+async def load_host_port_spec(res: Resources, secrets: SecretStore) -> dict[str, dict[str, Any]]
+async def build_host_ports(res: Resources, secrets: SecretStore) -> HostPorts   # build_ports(load_host_port_spec(...)); every port memory in dev when no file
+
+# component assemblies
+def build_retrieval(res: Resources, config: PlatformConfig, llm: LLMClient,
+                    pool: AsyncConnectionPool | None, ports: HostPorts) -> RetrievalService
+    # PostgresChunkStore(connection_factory=pool.connection) or InMemoryChunkStore (dev);
+    # CachedEmbedder(llm, config.embed_model); HttpReranker if reranker_url else None
+def build_connectors(res: Resources, secrets: SecretStore, pool: AsyncConnectionPool | None) -> Connectors | None
+    # None when no manifest dir. Otherwise DefaultConnectorHarness(ManifestRegistry, ConnectionStore,
+    # TokenBroker(secrets, client_factory_for()), AuditSink). Persistent ConnectionStore, approvals
+    # and audit sink come from T9; until then production raises NotImplementedError("... T9"), dev uses in-memory.
+async def build_genflow_deps(res: Resources) -> GenflowDeps
+def build_agent_runtime(res: Resources, config: PlatformConfig, llm: LLMClient, limiter: TokenLimiter,
+                        retrieval: RetrievalService, ports: HostPorts,
+                        connectors: Connectors | None, publisher: Publisher | None,
+                        pool: AsyncConnectionPool | None) -> AgentRuntime
+
+@dataclass
+class Connectors:
+    harness: DefaultConnectorHarness
+    manifests: ManifestRegistry
+    connections: ConnectionStore
+    tools: ConnectorToolProvider
+```
+
+Each entrypoint module exposes a build function (tested) and `main()` (not tested beyond import):
+
+```python
+# retrieval_api.py
+REQUIRED = ("config_path", "host_ports_path", "pg_url", "gateway_url")
+async def build_app(settings: Settings) -> tuple[FastAPI, Resources]
+# job_api.py
+REQUIRED = ("host_ports_path", "temporal_address", "redis_url")
+async def build_app(settings: Settings, *, temporal: Client | None = None) -> tuple[FastAPI, Resources]
+# chat_api.py
+REQUIRED = ("config_path", "host_ports_path", "pg_url", "redis_url", "gateway_url")
+async def build_app(settings: Settings) -> tuple[FastAPI, Resources]
+# worker.py
+POOLS = {"interactive": (INTERACTIVE_QUEUE,), "bulk": (BULK_QUEUE,), "ingest": (INGEST_QUEUE,), "all": ALL_QUEUES}
+REQUIRED = ("config_path", "host_ports_path", "pg_url", "redis_url", "temporal_address", "nats_url", "gateway_url")
+async def build(settings: Settings, pool: str, *, temporal: Client | None = None) -> tuple[list[Worker], Resources]
+# bridge.py
+REQUIRED = ("nats_url", "redis_url", "centrifugo_api_url", "centrifugo_api_key")
+async def build(settings: Settings) -> tuple[BusToRealtimeBridge, Resources]
+# migrate.py
+REQUIRED = ("pg_migrate_url", "embedding_dim")
+async def run(settings: Settings) -> None
+```
+
+`main()` in each: `settings = load_settings()`; in production `settings.require(*REQUIRED)` first, so a misconfigured pod fails before opening anything; configure logging; build; serve; on SIGTERM stop serving, then `await resources.aclose()`. The `temporal=` keyword is the one test seam, because Temporal has no in-memory stand-in.
+
+What each service composes:
+
+| Service | Composition |
+| --- | --- |
+| retrieval API | `retrieval.api.create_app(build_retrieval(...), ports.token_verifier)` + health routes |
+| job API | `genflow.api.create_app(temporal, ports.token_verifier, on_job_created=jobwatch.remember(redis))` + health routes |
+| chat API | `agents.api.create_app(build_agent_runtime(...), ports.token_verifier)` + health routes. Retriever = the in-process `RetrievalService`. Tools = `connectors.tools` when connectors are on, else `ports.tool_provider`; both configured is a startup error. `publish = realtime_publish(publisher)` only when Centrifugo is configured. Conversations: PostgreSQL store from T9 (production raises `NotImplementedError` naming T9 until then; dev in-memory). |
+| workers | `GenflowDeps(llm, limiter, config, bus, ports.document_source, ports.result_sink, ports.notification_sink, ingestor=RetrievalIngestor(retrieval), retriever=retrieval, cache=PostgresActivityCache(pool), transcripts=..., trees=...)`. Trees: PostgreSQL store from T9 (same rule as conversations). Transcripts: until the segment store (T9) and speech bindings (T20) exist, production uses a source that raises `NonRetryable("no transcript store configured")` so minutes jobs fail fast and other jobs run; dev uses `FakeTranscriptSource`. Same deps for every pool; the pool only selects queues. |
+| bridge | `BusToRealtimeBridge(bus.subscribe, publisher, jobwatch.lookup(redis))`, NATS queue group `aiplane-bridge` so replicas share the stream instead of duplicating messages |
+
+Cross-component wiring stays in `aiplane.wiring` (adapters such as `RetrievalIngestor`) and `aiplane.services.jobwatch`; components keep their current imports.
+
+Small library changes T7 makes (none touches a fixed contract):
+- `genflow.api.create_app(client, token_verifier, on_job_created: Callable[[Identity, str], Awaitable[None]] | None = None)`: called with the identity and workflow id after a start, including the duplicate-key case.
+- `services.jobwatch`: `remember(redis) -> Callable[[Identity, str], Awaitable[None]]` does `SADD aiplane:jobwatch:{tenant_id}:{job_id} {user_id}` with a 7-day `EXPIRE`; `lookup(redis) -> Callable[[str, str], Awaitable[list[str]]]` returns the members. Reason: `JobEvent` carries no user, and adding one would change a fixed contract; the job API is the one place that knows who asked.
+- `core.bus.NatsBus.subscribe(prefix: str, handler: Handler, queue: str = "") -> None` (async): prefix `ai.` maps to the NATS subject `ai.>`. `BusToRealtimeBridge.start` becomes `async` and awaits the subscribe result when it is awaitable, so `InMemoryBus.subscribe` still works.
+- Bridge: ignore payloads on job subjects that have no `kind` without a warning. Today `fetch_and_parse` publishes `pack.outlined` on `ai.{t}.job.{id}.outlined`, which would log a "malformed" warning per document.
+- `genflow.worker.build_workers` and `run_worker` gain `max_concurrent_activities: int | None = None`. Delete `_fake_deps_from_env`, `_main` and `main` from `genflow/worker.py`; update `docs/GENFLOW.md` accordingly.
+- Remove the `/healthz` routes from `retrieval/api.py` and `agents/api.py`; health is added by the service layer.
+- `pyproject.toml`: add `psycopg-pool>=3.2` to the `retrieval` and `genflow` extras (`psycopg_pool` is not installed today); `nats-py` stays in `bus`.
+
+Retrieval stays in-process in the chat API and the workers. They need PostgreSQL anyway (conversations, activity cache, trees, chunk writes during ingest), so an HTTP hop would add a service-to-service trust path and save no database access. T8 is therefore deferred, not needed for T7 (see "Reverse if"). Database privileges are separated by role instead, one DSN per deployment: `aiplane_retrieval` (read chunks), `aiplane_chat` (read chunks, read/write conversations), `aiplane_worker` (read/write chunks, cache, trees, sources), `aiplane_owner` (migrations only). Row-level security applies to all but the owner.
+
+### 3. Entrypoints
+
+| Process | Module | Command | Extras for its image | Port | Scales on |
+| --- | --- | --- | --- | --- | --- |
+| retrieval API | `aiplane.services.retrieval_api` | `python -m aiplane.services.retrieval_api` | retrieval | 8080 | HPA, CPU |
+| job API | `aiplane.services.job_api` | `python -m aiplane.services.job_api` | genflow, limiter | 8080 | HPA, CPU |
+| chat API | `aiplane.services.chat_api` | `python -m aiplane.services.chat_api` | agents, retrieval, ctxbuild, limiter, realtime, connectors | 8080 | HPA, CPU |
+| interactive worker | `aiplane.services.worker` | `python -m aiplane.services.worker interactive` | genflow, retrieval, ctxbuild, limiter, bus, connectors | 8081 health | KEDA, `aiplane-interactive` backlog |
+| bulk worker | same | `python -m aiplane.services.worker bulk` | same | 8081 | KEDA, `aiplane-bulk` backlog |
+| ingest worker | same | `python -m aiplane.services.worker ingest` | same (+ `parsing` after T16) | 8081 | KEDA, `aiplane-ingest` backlog |
+| bus-to-realtime bridge | `aiplane.services.bridge` | `python -m aiplane.services.bridge` | realtime, bus, limiter | 8081 | fixed 2 replicas |
+| schema migration | `aiplane.services.migrate` | `python -m aiplane.services.migrate` | retrieval, genflow, speech, connectors, agents | none | Helm pre-install/pre-upgrade Job |
+
+`python -m aiplane.services.worker all` runs every queue in one process for small installs. APIs run one uvicorn process per pod (`uvicorn.Server` started from `main()`, no `--workers`); scale by replicas. `migrate` runs `PostgresChunkStore.create_schema(embedding_dim)`, `PostgresActivityCache.ensure_schema()` and, after T9, the store schemas, as the owner role; services never create schema.
+
+Libraries, not processes:
+- Connector harness: inside the chat API (tool calls) and the ingest worker (source adapters). Its calls are request-scoped and its policy needs the caller's identity in the same process. The OAuth `auth_code` callback endpoint, when built, goes on the chat API.
+- Sources (`retrieval.sources`): inside the ingest worker; T12's sync workflow runs on the ingest queue. No registration HTTP API exists or is decided here.
+- ctxbuild and limiter: per-call libraries in every model-calling process. The Redis limiter is shared state already.
+- Realtime token issuer: called by the host's login or join endpoint (`docs/REALTIME.md`), not by aiplane.
+- Speech and live insights: no process until T20. The live pass will be its own process because it holds audio streams.
+
+### 4. Health and readiness
+
+`services/health.py`:
+
+```python
+def add_health_routes(app: FastAPI, res: Resources) -> None
+async def serve_health(res: Resources, alive: Callable[[], bool], port: int, stop: asyncio.Event) -> None   # workers and bridge
+```
+
+- `/healthz` (liveness) checks nothing external: 200 `{"status": "ok", "mode": ..., "in_memory": [...]}` while the process can answer. For workers and the bridge, `alive()` must also be true: every Temporal `Worker.run` task is still running (a crashed worker task means 503 and a restart), or the bridge's NATS connection is not closed. An outage of PostgreSQL or the gateway never restarts pods.
+- `/readyz` runs every check in `res.checks` concurrently, 2 s timeout each. 200 if all pass, else 503. Body `{"status": "ready"|"not_ready", "checks": {"pg": "ok"|"failed"|"timeout"}, "mode", "in_memory"}`. Exception type and message are logged at WARNING, never returned (a DSN can appear in a psycopg error).
+- Checks registered by the builders: `pg` (`SELECT 1` on a pooled connection), `redis` (`PING`), `temporal` (`client.service_client.check_health()` must return true), `nats` (`flush` with a 1 s timeout). Dev stand-ins register no check.
+- Per service: retrieval API `pg`; job API `temporal`, `redis`; chat API `pg`, `redis`; workers `pg`, `redis`, `temporal`, `nats`; bridge `nats`, `redis`.
+- Not readiness checks: the gateway, the host's HTTP ports, Centrifugo and the reranker. They fail per request with their own retries and breakers, and taking every pod out of service for them helps nobody.
+- Startup: configuration errors (missing env, invalid YAML, unknown adapter, unresolved `secret_ref`) exit non-zero before anything listens. Network clients connect without blocking where the library allows (pool `open(wait=False)`, Temporal `lazy=True`, redis-py is lazy), so start order in the cluster does not matter and readiness reports the gap. If nats-py cannot retry its first connection (check the installed version before relying on it), the process exits and Kubernetes restarts it.
+
+### 5. Dev mode
+
+- Only `AIPLANE_MODE=dev` enables it. The default is production, and the Helm charts (T11) set `AIPLANE_MODE=production` in the template without exposing it as a value.
+- Production: a missing required setting, `adapter: memory` in the host-port spec, the file secret store, or a store that only exists in memory is a startup error. No silent fallback anywhere.
+- Dev: every infrastructure setting that is absent gets an in-memory stand-in through `Resources.stand_in(name)`. Each logs one WARNING at startup, `AIPLANE DEV MODE: <name> is in memory; nothing is persisted or shared between processes`, and is listed in `in_memory` on `/healthz` and `/readyz`. A setting that is present is always used for real, so `deploy/compose` plus `AIPLANE_MODE=dev` gives real PostgreSQL, Redis, Temporal, NATS and Centrifugo with only the missing pieces (gateway, T9 stores) in memory.
+- Temporal has no stand-in; job API and workers need `AIPLANE_TEMPORAL_ADDRESS` even in dev (compose runs the dev server).
+- Dev identities come from the host-port spec (`token_verifier: {adapter: memory, tokens: {...}}`), accepted only in dev.
+
+### 6. Tests that prove wiring without external services
+
+New `tests/services/`, offline, using existing fakes and `tests/genflow/fake_temporal.py`:
+1. Settings: env names map to fields; defaults; one `SettingsError` lists every missing env var for a service's `REQUIRED`; `repr(settings)` and error text never contain a secret value.
+2. For each API (`retrieval_api`, `job_api`, `chat_api`): `build_app` in dev mode with no infrastructure env, driven through `httpx.ASGITransport`. `/healthz` is 200 with `mode: dev` and the expected `in_memory` names; `/readyz` is 200; one real route works with a dev token and is 401 without. The job API test uses the fake Temporal client via `temporal=`.
+3. Production refusals, with no network attempted: `main`-equivalent path with an empty environment fails on `require`; `adapter: memory` in the host-port spec, a plain-string `auth_header` value, `AIPLANE_SECRET_STORE=file` and an unresolved `secret_ref` each raise at build time.
+4. Secret resolution: a spec with `{secret_ref: host-api/token}` and `AIPLANE_SECRET_HOST_API_TOKEN` set produces an HTTP adapter carrying that header (asserted with a mock transport); the value does not appear in any log record (caplog).
+5. Readiness: a `Resources` with a failing check and a hanging check returns 503 within the timeout bound, names both checks, and contains no exception message.
+6. Workers: `POOLS` maps each pool to the right queues; `build_genflow_deps` in dev returns deps satisfying every genflow port. Constructing real `Worker`s is an integration test.
+7. Bridge end to end in process: job API creates a job (fake Temporal, fakeredis) so jobwatch records the user; a `JobEvent` published on an `InMemoryBus` reaches `InMemoryPublisher` on that user's channel; a `pack.outlined` payload produces no message and no warning.
+8. Import boundaries: an AST scan asserts no module under `aiplane/<component>/` imports another component or `aiplane.services`, and a subprocess test asserts `import aiplane.services.compose` does not load `temporalio`, `psycopg`, `redis` or `nats`.
+9. Integration (marked, skip when absent): each entrypoint started against `deploy/compose` in dev mode reaches `/readyz` 200 with real PostgreSQL, Redis, Temporal and NATS.
+
+Consequences:
+- T7 builds `aiplane.services` as above. The T7 backlog wording `aiplane.<component>.main` is superseded.
+- T7 can be accepted in dev mode against compose. Production mode for the chat API and workers depends on T9 (conversation and tree stores; connection store, approvals and audit sink when connectors are on). Schedule T9 before production rollout.
+- T8 is deferred.
+- T10 builds one image per process row using the listed extras. T11 builds one Deployment per row, a pre-upgrade Job for `migrate`, ConfigMaps for the four YAML inputs, Secrets for the secret fields, and per-cloud values that differ only in addresses, secret sync and storage classes.
+- Job progress to browsers is best-effort: core NATS, at-most-once. Clients already refetch `GET /v1/jobs/{id}` on reconnect, and completed and failed jobs also go through `NotificationSink`.
+
+Risks, and what would reverse this:
+- If chat or worker connection counts overload PostgreSQL, or the chunk store moves out of PostgreSQL, build T8 (HTTP retriever). It then needs an internal service credential with on-behalf-of tenant and user, which is a security decision for the user.
+- If lost progress events become a product complaint, move the bridge subscription to a JetStream durable consumer. Only `NatsBus.subscribe` and the bridge change.
+- If a customer forbids secrets as environment variables (some on-premises policies), add file-mounted secrets: a `_FILE` suffix convention read by `load_settings`. That is additive.
+
+## 2026-12-18 Four open points settled with the recommended option
+
+Context: four questions were left open after the first build waves. The product owner asked for the recommended approach to be taken on each.
+
+1. **Scheduled sync of SharePoint and Google Drive uses an app-only identity, not a stored user token.** Microsoft 365: an Entra application with `Sites.Selected`, granted read on the specific sites that hold board libraries. Google Workspace: a service account added as a reader to the specific shared drives. The app identity is used only by the scheduled sync on the ingest worker. Interactive actions (registering a link, searching, fetching in chat) keep using the signed-in user's delegated access, so a user can only register a link they can open themselves. Source permissions are still mirrored onto the indexed content, so what each user can find is unchanged. Rejected: stored per-user refresh tokens (sync breaks when that person leaves or their sign-in is revoked, and it puts long-lived user tokens in the vault); no unattended sync (stale packs and late revocations).
+2. **Job progress notifications stay best-effort.** Clients refetch job status on reconnect; the job API is the source of truth. A durable consumer is added only if lost progress updates become a real complaint.
+3. **Sources are registered through an HTTP endpoint, not by the host importing the library.** The components run as separate services, so the host cannot call the library. The endpoints live on the job API service (`POST /v1/sources`, `POST /v1/sources/{id}/sync`, `POST /v1/sources/{id}/freeze`, `GET /v1/sources/{id}`), with identity taken from the verified token as everywhere else. Registration validates the link with the caller's own access, then creates the sync schedule.
+4. **Search stays in-process in the chat and worker pods**, each under its own restricted database role with row-level security. The HTTP search client stays in the repository, unused, for hosts that want pods with no database access later.
+
+Consequences: connector manifests gain an optional app-only credential used for scheduled sync only; the worker registers the sync workflow; the job API gains the source endpoints; T21 is closed and replaced by T22 to T24 in the backlog.

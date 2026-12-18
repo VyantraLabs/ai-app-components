@@ -1,0 +1,216 @@
+import httpx
+import pytest
+
+from aiplane.core.adapters import http as H
+from aiplane.core.adapters import memory as M
+from aiplane.core.adapters import sqlmap as S
+from aiplane.core.models import Artifact, DocumentBlob, Identity, JobEvent
+from aiplane.core.ports import Tool
+
+ID = Identity(tenant_id="t", user_id="u", roles=["admin"])
+
+
+# ---------------------------------------------------------------- memory
+
+async def test_memory_adapters():
+    v = M.InMemoryTokenVerifier({"tok": ID})
+    assert await v.verify("tok") == ID
+    with pytest.raises(PermissionError):
+        await v.verify("bad")
+
+    r = M.InMemoryPrincipalResolver({("t", "u"): {"a", "b"}})
+    assert await r.principals("t", "u") == {"a", "b"}
+    assert await r.principals("t", "x") == set()
+
+    d = M.InMemoryDocumentSource()
+    blob = DocumentBlob(tenant_id="t", doc_id="d", filename="f", media_type="m", data=b"x")
+    d.add(blob)
+    assert await d.fetch("t", "d") == blob
+    with pytest.raises(KeyError):
+        await d.fetch("other", "d")
+
+    sink = M.InMemoryResultSink()
+    art = Artifact(artifact_id="a", tenant_id="t", type="agenda", content={})
+    await sink.store(art)
+    assert sink.artifacts == [art]
+
+    n = M.InMemoryNotificationSink()
+    ev = JobEvent(tenant_id="t", job_id="j", kind="completed")
+    await n.notify(ev)
+    assert n.events == [ev]
+
+    async def run(args):
+        return []
+
+    tp = M.InMemoryToolProvider([Tool("web", "search", run)])
+    assert [t.name for t in await tp.tools(ID)] == ["web"]
+
+
+# ---------------------------------------------------------------- http
+
+def mk(cls, handler, **kw):
+    return cls("http://host/api/", transport=httpx.MockTransport(handler), **kw)
+
+
+async def test_http_token_verifier():
+    def handler(req):
+        assert req.url.path == "/api/verify" and req.headers["x-key"] == "s"
+        import json
+        ok = json.loads(req.content)["token"] == "good"
+        return httpx.Response(200, json=ID.model_dump()) if ok else httpx.Response(401)
+
+    v = mk(H.HttpTokenVerifier, handler, auth_header=("x-key", "s"))
+    assert await v.verify("good") == ID
+    with pytest.raises(PermissionError):
+        await v.verify("bad")
+    await v.aclose()
+
+
+async def test_http_token_verifier_server_error():
+    v = mk(H.HttpTokenVerifier, lambda r: httpx.Response(500))
+    with pytest.raises(httpx.HTTPStatusError):
+        await v.verify("x")
+
+
+async def test_http_principals_quotes_ids():
+    seen = []
+
+    def handler(req):
+        seen.append(req.url.raw_path.decode())
+        return httpx.Response(200, json={"principals": ["p1", "p2"]})
+
+    r = mk(H.HttpPrincipalResolver, handler)
+    assert await r.principals("t/1", "u 2") == {"p1", "p2"}
+    assert seen == ["/api/principals/t%2F1/u%202"]
+
+
+async def test_http_document_source():
+    def handler(req):
+        if req.url.path == "/api/documents/t/d":
+            return httpx.Response(200, json={
+                "filename": "a.pdf", "media_type": "application/pdf", "collection_id": "c",
+                "acl_principals": ["p"], "metadata": {"k": 1}, "download_url": "/files/a",
+            })
+        if req.url.path == "/files/a":
+            return httpx.Response(200, content=b"BYTES")
+        return httpx.Response(404)
+
+    s = mk(H.HttpDocumentSource, handler)
+    blob = await s.fetch("t", "d")
+    assert blob.data == b"BYTES" and blob.collection_id == "c" and blob.acl_principals == ["p"]
+    assert blob.metadata == {"k": 1} and blob.tenant_id == "t"
+    with pytest.raises(KeyError):
+        await s.fetch("t", "missing")
+
+
+async def test_http_sinks_post_json():
+    seen = []
+
+    def handler(req):
+        import json
+        seen.append((req.method, req.url.path, json.loads(req.content)))
+        return httpx.Response(204)
+
+    await mk(H.HttpResultSink, handler).store(Artifact(artifact_id="a", tenant_id="t", type="x", content={"q": 1}))
+    await mk(H.HttpNotificationSink, handler).notify(JobEvent(tenant_id="t", job_id="j", kind="progress", percent=5))
+    assert seen[0][1] == "/api/artifacts" and seen[0][2]["content"] == {"q": 1}
+    assert seen[1][1] == "/api/notifications" and seen[1][2]["percent"] == 5
+    bad = mk(H.HttpResultSink, lambda r: httpx.Response(500))
+    with pytest.raises(httpx.HTTPStatusError):
+        await bad.store(Artifact(artifact_id="a", tenant_id="t", type="x", content={}))
+
+
+# ---------------------------------------------------------------- sqlmap
+
+class FakeCursor:
+    def __init__(self, rows):
+        self._rows = rows
+
+    async def fetchall(self):
+        return self._rows
+
+
+class FakeConn:
+    def __init__(self, rows):
+        self.rows = rows
+        self.executed = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def execute(self, query, params):
+        self.executed.append((query.as_string(None), params))
+        return FakeCursor(self.rows)
+
+
+PMAP = {"table": "user_roles", "tenant_column": "org_id", "user_column": "uid", "principal_column": "role"}
+
+
+async def test_sqlmap_principals_sql_and_result():
+    conn = FakeConn([("admin",), ("editor",), (None,)])
+    r = S.SqlMappedPrincipalResolver(lambda: conn, PMAP)
+    assert await r.principals("t", "u") == {"admin", "editor"}
+    sql_text, params = conn.executed[0]
+    assert sql_text == 'SELECT DISTINCT "role" FROM "user_roles" WHERE "org_id" = %s AND "uid" = %s'
+    assert params == ("t", "u")
+
+
+async def test_sqlmap_awaitable_factory_and_schema_and_quoting():
+    conn = FakeConn([])
+
+    async def factory():
+        return conn
+
+    m = {**PMAP, "schema": "app", "table": 'we"ird'}
+    r = S.SqlMappedPrincipalResolver(factory, m)
+    assert await r.principals("t", "u") == set()
+    assert '"app"."we""ird"' in conn.executed[0][0]
+
+
+def test_sqlmap_missing_keys():
+    with pytest.raises(ValueError, match="principal_column"):
+        S.SqlMappedPrincipalResolver(lambda: None, {k: v for k, v in PMAP.items() if k != "principal_column"})
+
+
+DMAP = {
+    "table": "docs", "tenant_column": "org", "doc_column": "id", "filename_column": "name",
+    "media_type_column": "mime", "storage_key_column": "skey", "collection_column": "folder",
+    "acl_column": "readers", "metadata_columns": ["title"],
+}
+
+
+async def test_sqlmap_documents():
+    conn = FakeConn([("a.pdf", "application/pdf", "s3/key", 7, ["p1", "p2"], "Q3 pack")])
+    got = []
+
+    async def storage(key):
+        got.append(key)
+        return b"DATA"
+
+    d = S.SqlMappedDocumentSource(lambda: conn, DMAP, storage)
+    blob = await d.fetch("t", "d1")
+    assert d.query().as_string(None) == (
+        'SELECT "name", "mime", "skey", "folder", "readers", "title" FROM "docs" '
+        'WHERE "org" = %s AND "id" = %s'
+    )
+    assert conn.executed[0][1] == ("t", "d1")
+    assert got == ["s3/key"] and blob.data == b"DATA"
+    assert blob.collection_id == "7" and blob.acl_principals == ["p1", "p2"]
+    assert blob.metadata == {"title": "Q3 pack"} and blob.filename == "a.pdf"
+
+
+async def test_sqlmap_documents_minimal_and_missing():
+    minimal = {k: v for k, v in DMAP.items() if k not in ("collection_column", "acl_column", "metadata_columns")}
+
+    async def storage(key):
+        return b""
+
+    d = S.SqlMappedDocumentSource(lambda: FakeConn([("n", "m", "k")]), minimal, storage)
+    blob = await d.fetch("t", "d")
+    assert blob.collection_id is None and blob.acl_principals == [] and blob.metadata == {}
+    d = S.SqlMappedDocumentSource(lambda: FakeConn([]), minimal, storage)
+    with pytest.raises(KeyError):
+        await d.fetch("t", "d")

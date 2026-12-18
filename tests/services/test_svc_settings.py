@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from pydantic import SecretStr
+
+from aiplane.services import bridge, chat_api, job_api, migrate, retrieval_api, worker
+from aiplane.services.settings import Settings, SettingsError, load_settings
+
+
+def test_every_env_var_maps_to_its_field():
+    env = {
+        "AIPLANE_MODE": "dev", "AIPLANE_LOG_LEVEL": "DEBUG", "AIPLANE_HTTP_PORT": "9000",
+        "AIPLANE_HEALTH_PORT": "9001", "AIPLANE_CONFIG_PATH": "/etc/aiplane/config.yaml",
+        "AIPLANE_HOST_PORTS_PATH": "/etc/aiplane/ports.yaml", "AIPLANE_RATE_LIMITS_PATH": "/etc/aiplane/rates.yaml",
+        "AIPLANE_CONNECTOR_MANIFEST_DIR": "/etc/aiplane/connectors", "AIPLANE_CONNECTOR_APPROVAL_TTL_S": "5", "AIPLANE_SECRET_STORE": "vault",
+        "AIPLANE_SECRET_FILE_PATH": "/var/secrets.bin", "AIPLANE_SECRET_STORE_PREFIX": "prod-eu",
+        "AIPLANE_SECRET_STORE_AZURE_VAULT_URL": "https://kv", "AIPLANE_SECRET_STORE_AWS_REGION": "eu-west-1",
+        "AIPLANE_SECRET_STORE_VAULT_ADDRESS": "https://vault:8200", "AIPLANE_SECRET_STORE_VAULT_TOKEN_FILE": "/vt",
+        "AIPLANE_SECRET_STORE_VAULT_KUBERNETES_ROLE": "aiplane", "AIPLANE_PG_URL": "postgresql://a", "AIPLANE_PG_POOL_MAX": "3",
+        "AIPLANE_PG_MIGRATE_URL": "postgresql://b", "AIPLANE_EMBEDDING_DIM": "1536",
+        "AIPLANE_REDIS_URL": "redis://c", "AIPLANE_TEMPORAL_ADDRESS": "temporal:7233",
+        "AIPLANE_TEMPORAL_NAMESPACE": "prod", "AIPLANE_TEMPORAL_TLS_CERT_PATH": "/tls/cert",
+        "AIPLANE_TEMPORAL_TLS_KEY_PATH": "/tls/key", "AIPLANE_NATS_URL": "nats://d",
+        "AIPLANE_GATEWAY_URL": "http://gateway", "AIPLANE_GATEWAY_API_KEY": "gw-key",
+        "AIPLANE_GATEWAY_TIMEOUT_S": "12.5", "AIPLANE_RERANKER_URL": "http://rerank",
+        "AIPLANE_CENTRIFUGO_API_URL": "http://centrifugo", "AIPLANE_CENTRIFUGO_API_KEY": "cf-key",
+        "AIPLANE_WORKER_MAX_CONCURRENT_ACTIVITIES": "16", "AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INTERACTIVE_S": "60",
+        "AIPLANE_WORKER_GRACEFUL_SHUTDOWN_BULK_S": "61", "AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INGEST_S": "62",
+    }
+    s = load_settings(env)
+    assert (s.mode, s.log_level, s.http_port, s.health_port) == ("dev", "DEBUG", 9000, 9001)
+    assert s.connector_approval_ttl_s == 5.0
+    assert s.config_path == Path("/etc/aiplane/config.yaml") and s.connector_manifest_dir == Path("/etc/aiplane/connectors")
+    assert (s.secret_store, s.pg_pool_max, s.embedding_dim) == ("vault", 3, 1536)
+    assert (s.secret_store_prefix, s.secret_store_azure_vault_url, s.secret_store_aws_region) == ("prod-eu", "https://kv", "eu-west-1")
+    assert (s.secret_store_vault_address, s.secret_store_vault_token_file, s.secret_store_vault_kubernetes_role) == (
+        "https://vault:8200", Path("/vt"), "aiplane")
+    assert s.temporal_address == "temporal:7233" and s.temporal_namespace == "prod"
+    assert s.temporal_tls_key_path == Path("/tls/key")
+    assert (s.gateway_url, s.gateway_timeout_s, s.reranker_url) == ("http://gateway", 12.5, "http://rerank")
+    assert s.worker_max_concurrent_activities == 16
+    assert (s.worker_graceful_shutdown_interactive_s, s.worker_graceful_shutdown_bulk_s,
+            s.worker_graceful_shutdown_ingest_s) == (60, 61, 62)
+    assert s.pg_url.get_secret_value() == "postgresql://a"
+    assert s.nats_url.get_secret_value() == "nats://d" and s.gateway_api_key.get_secret_value() == "gw-key"
+    assert s.centrifugo_api_key.get_secret_value() == "cf-key" and s.redis_url.get_secret_value() == "redis://c"
+    assert s.pg_migrate_url.get_secret_value() == "postgresql://b"
+
+
+def test_defaults_and_ignored_variables():
+    s = load_settings({"AIPLANE_SOMETHING_NEW": "x", "AIPLANE_PG_URL": ""})
+    assert s == Settings()
+    assert (s.mode, s.http_port, s.health_port, s.pg_pool_max) == ("production", 8080, 8081, 10)
+    assert (s.temporal_namespace, s.gateway_timeout_s, s.secret_store, s.pg_url) == ("default", 60.0, "env", None)
+    assert (s.worker_graceful_shutdown_interactive_s, s.worker_graceful_shutdown_bulk_s,
+            s.worker_graceful_shutdown_ingest_s) == (100, 570, 570)
+    assert s.connector_approval_ttl_s == 60.0
+
+
+@pytest.mark.parametrize(
+    ("env", "value"),
+    [("AIPLANE_HTTP_PORT", "s3cret-eight"), ("AIPLANE_MODE", "s3cret-staging"),
+     ("AIPLANE_GATEWAY_TIMEOUT_S", "s3cret-slow"), ("AIPLANE_SECRET_STORE", "s3cret-vault")],
+)
+def test_malformed_value_names_the_variable_not_the_value(env, value):
+    with pytest.raises(SettingsError) as raised:
+        load_settings({env: value})
+    assert env in str(raised.value) and value not in str(raised.value)
+
+
+def test_tls_paths_come_as_a_pair():
+    with pytest.raises(SettingsError, match="AIPLANE_TEMPORAL_TLS_CERT_PATH.*AIPLANE_TEMPORAL_TLS_KEY_PATH"):
+        load_settings({"AIPLANE_TEMPORAL_TLS_CERT_PATH": "/tls/cert"})
+
+
+def test_require_lists_every_missing_variable_at_once():
+    with pytest.raises(SettingsError) as raised:
+        load_settings({"AIPLANE_GATEWAY_URL": "http://g"}).require(*worker.REQUIRED)
+    message = str(raised.value)
+    for missing in ("AIPLANE_CONFIG_PATH", "AIPLANE_HOST_PORTS_PATH", "AIPLANE_PG_URL", "AIPLANE_REDIS_URL",
+                    "AIPLANE_TEMPORAL_ADDRESS", "AIPLANE_NATS_URL"):
+        assert missing in message
+    assert "AIPLANE_GATEWAY_URL" not in message
+
+
+@pytest.mark.parametrize("module", [retrieval_api, job_api, chat_api, worker, bridge, migrate])
+def test_required_names_are_real_settings_fields(module):
+    assert set(module.REQUIRED) <= set(Settings.model_fields)
+
+
+def test_secrets_stay_out_of_repr_dumps_and_errors():
+    env = {"AIPLANE_PG_URL": "postgresql://u:pw-pg@h/db", "AIPLANE_REDIS_URL": "redis://:pw-redis@h",
+           "AIPLANE_NATS_URL": "nats://u:pw-nats@h", "AIPLANE_GATEWAY_API_KEY": "pw-gateway",
+           "AIPLANE_CENTRIFUGO_API_KEY": "pw-cf", "AIPLANE_PG_MIGRATE_URL": "postgresql://o:pw-owner@h/db"}
+    s = load_settings(env)
+    rendered = " ".join([repr(s), str(s), s.model_dump_json(), str(s.model_dump())])
+    assert "pw-" not in rendered
+    with pytest.raises(SettingsError) as raised:
+        s.require("config_path")
+    assert "pw-" not in str(raised.value)
+
+
+def test_redact_replaces_secret_values_in_text():
+    s = Settings(pg_url=SecretStr("postgresql://u:pw-pg@h/db"), redis_url=None)
+    assert s.redact('connection to "postgresql://u:pw-pg@h/db" failed') == 'connection to "[redacted]" failed'

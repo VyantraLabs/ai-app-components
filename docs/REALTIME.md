@@ -1,0 +1,86 @@
+# Realtime: Centrifugo plus `aiplane.realtime`
+
+We adopt Centrifugo (Redis engine) instead of writing a WebSocket gateway. Clients connect to
+Centrifugo. Our services publish through its server HTTP API. Clients never publish.
+
+## Channels and delivery classes
+
+Names come from `aiplane.core.events`: `{namespace}:{tenant}.{session}[.{suffix}]`.
+
+| class | namespace | history / recovery | used for |
+|---|---|---|---|
+| durable | `durable` | history 2000 messages, 12h, recovery and positioning forced | transcript, chat, slides, insights, per-user job notifications (`durable:{tenant}.user.{user}`) |
+| ephemeral | `ephemeral` | none | interim captions, presence, chat tokens |
+
+Neither namespace allows client publish, and neither allows subscribing without a token
+(`allow_subscribe_for_client` is false). The only way into a channel is a subscription JWT from
+`RealtimeTokenIssuer.subscription_token`, which checks the channel against the identity's tenant and
+the `ChannelPolicy` (role -> suffixes; only roles listing `insights` can read insights).
+
+## Library
+
+- `RealtimeTokenIssuer(secret, ttl_s=900, clock)`: `connection_token(identity)` (HS256, `sub`, `iat`, `exp`),
+  `allowed_channels(identity, session_id)`, `subscription_token(identity, channel, session_id=None)`
+  (claims `sub`, `channel`, `iat`, `exp`; `PermissionError` outside tenant or policy). The host's login or
+  "join meeting" endpoint calls these and returns tokens plus the channel list. Ids containing `. : * > #` or spaces are rejected by `core.events`.
+- `RealtimePublisher(api_url, api_key, transport=None)`: `publish`, `publish_durable`, `publish_ephemeral`,
+  `notify_user`. Each publish wraps the payload in an `Envelope`, sends `POST {api_url}/api/publish` with the
+  `X-API-Key` header and a per-call `idempotency_key` reused on retries. Retries (3 attempts, 0.2s then 0.4s backoff,
+  injectable `sleep`) on HTTP 5xx, transport errors and Centrifugo "temporary" errors. Centrifugo answers API errors
+  with HTTP 200 and an `error` object, which the client checks. Other failures raise `PublishError`.
+  Note: Centrifugo's idempotency window is 5 minutes and is ignored by its NATS broker (we use Redis).
+- `BusToRealtimeBridge(bus_subscribe, publisher, user_lookup)`: subscribes to bus subjects, turns `JobEvent`s on
+  `ai.{tenant}.job.{id}.{kind}` into `job.{kind}` messages on each user's channel. genflow only publishes to the bus.
+- `InMemoryPublisher`: records `Envelope`s in `.messages` for tests.
+
+## Client rules
+
+1. Connect with the connection JWT; refresh before `exp` (the SDK's `getToken` callback). Subscribe with a subscription
+   token per channel (`getToken` on the subscription).
+2. Reconnect with exponential backoff and jitter (the Centrifugo SDKs do this by default; keep it on).
+3. Recovery by stream offset is automatic in Centrifugo SDKs for `durable` channels. When a subscribed event reports
+   `recovered: false` (history expired or too many missed messages), the client MUST refetch state from the host API
+   (transcript so far, slides, chat) and then continue from live messages. Ephemeral channels are never recovered.
+4. De-duplicate by `segment_id` / message id: the same item can arrive from recovery and from the refetch.
+5. Never publish from the client. Presenter commands: client -> host API (authorised, validated) -> host publishes
+   to `durable:{tenant}.{session}.slides` (or relevant suffix) -> all clients, including the presenter, update from the
+   published event.
+
+## Envoy route notes
+
+- Allow the WebSocket upgrade on the Centrifugo route (`upgrade_configs: [{upgrade_type: websocket}]`).
+- Raise or disable the route and stream idle timeout for that route (long-lived connections); Centrifugo pings
+  clients, so idle connections stay alive.
+- Cluster policy `LEAST_REQUEST`. No sticky sessions: with the Redis engine any Centrifugo node can serve any client,
+  and recovery works across nodes.
+- Keep the server API (`/api`) and admin off the public listener; only the host services reach it.
+
+## Configuration and secrets
+
+`deploy/compose/centrifugo/config.json` holds no secrets. Set by environment (Centrifugo reads
+`CENTRIFUGO_<OPTION_PATH>`): `CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY` (must equal the issuer's `secret`),
+`CENTRIFUGO_HTTP_API_KEY` (must equal the publisher's `api_key`), `CENTRIFUGO_ENGINE_REDIS_ADDRESS`.
+History size (2000) and TTL (12h) are starting points: size them from your messages per second and the longest
+outage you want recovery to cover.
+
+## Sources used (read 2026-12-16/17, v6 documentation)
+
+- https://centrifugal.dev/docs/server/configuration (JSON config, `client.token.hmac_secret_key`, `http_api.key`, env naming, `channel.namespaces`)
+- https://centrifugal.dev/docs/server/channels (`history_size`, `history_ttl`, `force_recovery`, `force_positioning`, `allow_*` options)
+- https://centrifugal.dev/docs/server/engines (`engine.type`, `engine.redis.address`)
+- https://centrifugal.dev/docs/server/server_api (`POST /api/publish`, `X-API-Key`, `idempotency_key`, errors with HTTP 200)
+- https://centrifugal.dev/docs/server/authentication (connection JWT claims)
+- https://centrifugal.dev/docs/server/channel_token_auth (subscription JWT claims `sub`, `channel`, `exp`)
+- https://centrifugal.dev/docs/server/channel_permissions (subscription authorisation order)
+- https://centrifugal.dev/docs/getting-started/installation (`centrifugo/centrifugo:v6` image)
+- https://hub.docker.com/r/temporalio/temporal (`server start-dev`)
+
+## Unverified
+
+- Nothing was run: no Centrifugo, Docker or Redis here. The config keys come from the pages above but the file was
+  never loaded by a real Centrifugo (`centrifugo checkconfig -c config.json` should be run first).
+- The token-only namespace behaviour is inferred from the permissions page, not stated there as a mode; test that an
+  untokened subscribe is refused.
+- `force_positioning` is set with history on; confirm it suits your clients.
+- Compose: syntax-checked as YAML only. Temporal and MinIO tags are not pinned (tag lists were unreachable); NATS
+  `-js`/`-m` flags and the `nats:2-alpine` tag come from general knowledge, not a doc page read here.

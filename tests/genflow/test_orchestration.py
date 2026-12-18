@@ -1,0 +1,89 @@
+"""Bounded fan-out, per-item failure capture and status tracking, with plain asyncio."""
+from __future__ import annotations
+
+import asyncio
+
+from temporalio.exceptions import ActivityError, ApplicationError, RetryState
+
+from aiplane.genflow.orchestration import StatusTracker, describe_error, run_bounded
+
+
+async def test_run_bounded_never_exceeds_limit_and_isolates_failures():
+    active = peak = 0
+
+    async def fn(n: int) -> int:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        if n == 3:
+            raise RuntimeError("boom 3")
+        return n * 2
+
+    out = await run_bounded(list(range(10)), fn, limit=3)
+    assert peak == 3
+    assert [o.value for o in out if o.ok] == [n * 2 for n in range(10) if n != 3]
+    assert out[3].error == "boom 3" and not out[3].ok
+
+
+async def test_run_bounded_skips_after_stop_and_reports_callbacks():
+    stop = False
+    started, done = [], []
+
+    async def fn(n: int) -> int:
+        nonlocal stop
+        if n == 1:
+            stop = True
+        return n
+
+    out = await run_bounded(
+        [0, 1, 2, 3], fn, limit=1, should_stop=lambda: stop,
+        on_start=started.append, on_done=lambda i, o: done.append((i, o.skipped)),
+    )
+    assert [o.skipped for o in out] == [False, False, True, True]
+    assert started == [0, 1] and done == [(0, False), (1, False), (2, True), (3, True)]
+
+
+async def test_cancellation_propagates():
+    async def fn(_):
+        await asyncio.sleep(10)
+
+    task = asyncio.ensure_future(run_bounded([1, 2], fn, limit=2))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        return
+    raise AssertionError("CancelledError was swallowed")
+
+
+def test_describe_error_unwraps_activity_error():
+    inner = ApplicationError("schema broke", type="SchemaValidationFailed", non_retryable=True)
+    outer = ActivityError(
+        "Activity task failed", scheduled_event_id=1, started_event_id=2, identity="w",
+        activity_type="x", activity_id="1", retry_state=RetryState.NON_RETRYABLE_FAILURE,
+    )
+    outer.__cause__ = inner
+    assert describe_error(outer) == "SchemaValidationFailed: schema broke"
+
+
+def test_status_tracker_final_states():
+    t = StatusTracker()
+    t.start("insights", "t1", "t1:insights:k")
+    t.item("a", "done")
+    assert t.finish(True) == "completed" and t.percent == 100
+    t.item("b", "failed", "x")
+    assert t.finish(True) == "completed_with_gaps"
+    assert t.finish(False) == "failed" and t.status().state == "failed"
+    t.cancelled = True
+    assert t.finish(True) == "cancelled"
+    s = t.status()
+    assert s.tenant_id == "t1" and s.job_id == "t1:insights:k" and len(s.items) == 2
+
+
+def test_progress_is_monotonic():
+    t = StatusTracker()
+    assert t.progress(10, 40, 1, 2) == 25
+    assert t.progress(10, 40, 0, 2) == 25

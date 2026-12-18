@@ -1,0 +1,32 @@
+{{- range $name, $c := .Values.components }}
+{{- if and $c.enabled (eq $c.kind "api") }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $.Release.Name }}-{{ $name }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ $.Release.Name }}-{{ $name }}
+  minReplicas: {{ $c.autoscaling.minReplicas }}
+  maxReplicas: {{ $c.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ $.Values.autoscaling.cpuUtilization }}
+    {{- if $c.autoscaling.customMetric.enabled }}
+    - type: Pods
+      pods:
+        metric:
+          name: {{ $c.autoscaling.customMetric.name }}
+        target:
+          type: AverageValue
+          averageValue: {{ $c.autoscaling.customMetric.averageValue | quote }}
+    {{- end }}
+{{- end }}
+{{- end }}

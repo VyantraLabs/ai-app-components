@@ -1,0 +1,95 @@
+-- aiplane connectors schema (connections, manifest approvals, audit). Idempotent.
+-- No secrets are stored here: a connection holds `secret_ref`, a reference into the SecretStore.
+--
+-- Run the service as an ordinary role: superusers and roles with BYPASSRLS skip row-level
+-- security. The per-tenant tables use FORCE ROW LEVEL SECURITY so the table owner is bound too.
+-- Each store method sets the transaction-local setting aiplane.tenant_id.
+
+CREATE TABLE IF NOT EXISTS ai_connections (
+    tenant_id     text NOT NULL,
+    connection_id text NOT NULL,
+    connector     text NOT NULL,
+    version       text NOT NULL,
+    enabled       boolean NOT NULL DEFAULT true,
+    allowed_roles text[] NOT NULL DEFAULT '{}',
+    secret_ref    text,
+    settings      jsonb NOT NULL DEFAULT '{}',
+    PRIMARY KEY (tenant_id, connection_id)
+);
+
+-- Manifest approvals are PLATFORM-WIDE, not per tenant: a manifest describes a connector
+-- definition shared by every tenant, so one approval (pinned by fingerprint) covers all of
+-- them. There is deliberately no tenant_id column and no row-level security here. Data-plane
+-- roles are granted SELECT only; INSERT and UPDATE belong to an admin role that approves manifests.
+CREATE TABLE IF NOT EXISTS ai_manifest_approvals (
+    name        text NOT NULL,
+    version     text NOT NULL,
+    fingerprint text NOT NULL,
+    approved_by text NOT NULL,
+    approved_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (name, version)
+);
+
+-- Append-only audit trail, one row per AuditRecord and nothing else (no arguments, no results).
+-- The role the service connects as must be granted INSERT and SELECT only, for example:
+--     GRANT INSERT, SELECT ON ai_connector_audit TO aiplane_service;
+--     GRANT USAGE ON SEQUENCE ai_connector_audit_id_seq TO aiplane_service;
+-- The policies below add a second layer: there is no UPDATE or DELETE policy, so a role bound
+-- by row-level security cannot change or remove a row. That guarantee holds for a service role
+-- granted INSERT and SELECT only, and the service role must never own the table: an owner can
+-- ALTER it, disable the trigger or drop the policies. TRUNCATE and owner-level ALTER are outside
+-- row-level security; the trigger below refuses TRUNCATE for every role that has not disabled it.
+CREATE TABLE IF NOT EXISTS ai_connector_audit (
+    id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    tenant_id     text NOT NULL,
+    ts            double precision NOT NULL,
+    user_id       text NOT NULL,
+    connection_id text,
+    connector     text NOT NULL,
+    operation     text NOT NULL,
+    kind          text,
+    args_hash     text NOT NULL,
+    outcome       text NOT NULL,
+    detail        text NOT NULL DEFAULT '',
+    result_bytes  bigint NOT NULL DEFAULT 0,
+    duration_ms   bigint NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS ai_connector_audit_tenant_idx ON ai_connector_audit (tenant_id, id);
+
+-- After a transaction-local set_config PostgreSQL leaves the setting as '' (not NULL) for the
+-- rest of the session. The policies map '' to NULL, which matches no row, and the CHECK refuses
+-- a stored empty tenant id, so a pooled connection that sets no tenant sees and writes nothing.
+DO $$
+DECLARE t text;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['ai_connections', 'ai_connector_audit'] LOOP
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+        EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass(t) AND conname = t || '_tenant_nonempty') THEN
+            EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (tenant_id <> '''')', t, t || '_tenant_nonempty');
+        END IF;
+    END LOOP;
+END $$;
+
+DROP POLICY IF EXISTS tenant_isolation ON ai_connections;
+CREATE POLICY tenant_isolation ON ai_connections
+    USING (tenant_id = nullif(current_setting('aiplane.tenant_id', true), ''))
+    WITH CHECK (tenant_id = nullif(current_setting('aiplane.tenant_id', true), ''));
+
+DROP POLICY IF EXISTS audit_insert ON ai_connector_audit;
+DROP POLICY IF EXISTS audit_select ON ai_connector_audit;
+CREATE POLICY audit_insert ON ai_connector_audit FOR INSERT
+    WITH CHECK (tenant_id = nullif(current_setting('aiplane.tenant_id', true), ''));
+CREATE POLICY audit_select ON ai_connector_audit FOR SELECT
+    USING (tenant_id = nullif(current_setting('aiplane.tenant_id', true), ''));
+
+CREATE OR REPLACE FUNCTION ai_connector_audit_refuse_truncate() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'ai_connector_audit is append-only';
+END $$;
+
+DROP TRIGGER IF EXISTS ai_connector_audit_no_truncate ON ai_connector_audit;
+CREATE TRIGGER ai_connector_audit_no_truncate BEFORE TRUNCATE ON ai_connector_audit
+    FOR EACH STATEMENT EXECUTE FUNCTION ai_connector_audit_refuse_truncate();

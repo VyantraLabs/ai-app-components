@@ -1,0 +1,36 @@
+"""Who asked for which job, so the bridge can tell the right user.
+
+Why: `JobEvent` carries no user, and adding one would change a fixed contract. The job API is the
+one place that knows who asked, so it records the requester in Redis and the bridge reads it back.
+"""
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from ..core.models import Identity
+
+TTL_S = 7 * 24 * 3600
+
+
+def _key(tenant_id: str, job_id: str) -> str:
+    return f"aiplane:jobwatch:{tenant_id}:{job_id}"
+
+
+def remember(redis: Any) -> Callable[[Identity, str], Awaitable[None]]:
+    async def record(identity: Identity, job_id: str) -> None:
+        key = _key(identity.tenant_id, job_id)
+        async with redis.pipeline(transaction=True) as pipe:  # SADD and EXPIRE together, so no key lacks a TTL
+            pipe.sadd(key, identity.user_id)
+            pipe.expire(key, TTL_S)
+            await pipe.execute()
+
+    return record
+
+
+def lookup(redis: Any) -> Callable[[str, str], Awaitable[list[str]]]:
+    async def users(tenant_id: str, job_id: str) -> list[str]:
+        members = await redis.smembers(_key(tenant_id, job_id))
+        return sorted(m.decode() if isinstance(m, bytes) else m for m in members)
+
+    return users

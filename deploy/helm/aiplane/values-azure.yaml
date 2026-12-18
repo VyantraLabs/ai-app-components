@@ -1,0 +1,24 @@
+# AKS. Differences from values.yaml only. UNVERIFIED: never installed on a cluster.
+podLabels:
+  azure.workload.identity/use: "true"
+# Per component, with that component's managed identity (database or Key Vault access):
+#   components.chat-api.serviceAccountAnnotations: {azure.workload.identity/client-id: <client id>}
+ingress:
+  className: webapprouting.kubernetes.azure.com   # AKS application routing add-on; UNVERIFIED name
+externalSecrets:
+  enabled: true
+  storeKind: ClusterSecretStore
+  storeName: azure-key-vault
+# NetworkPolicy placeholders: every peer below is an example. Replace each with the real
+# destination (an ipBlock for managed services outside the cluster) before production.
+network:
+  apiIngressFrom:
+    - {namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: app-routing-system}}}
+  egress:
+    postgres:   {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]}
+    redis:      {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]}
+    nats:       {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]}
+    temporal:   {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: temporal}}}]}
+    gateway:    {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ai}}}]}
+    hostApi:    {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: host}}}]}
+    centrifugo: {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: realtime}}}]}

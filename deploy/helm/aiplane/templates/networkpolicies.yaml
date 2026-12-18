@@ -1,0 +1,60 @@
+# Every aiplane pod is denied all traffic unless a policy below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-default-deny
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: aiplane
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress, Egress]
+{{- range $name, $c := .Values.components }}
+{{- if $c.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $.Release.Name }}-{{ $name }}
+spec:
+  podSelector:
+    matchLabels: {{- include "aiplane.selector" (dict "root" $ "name" $name) | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- if eq $c.kind "api" }}
+  {{- if not (or $.Values.network.apiIngressFrom $.Values.network.allowAnyIngress) }}
+  {{- fail "network.apiIngressFrom is empty, which allows API ports from any peer. List the ingress controller and callers, or set network.allowAnyIngress: true to accept that." }}
+  {{- end }}
+  ingress:
+    - ports:
+        - {port: {{ $c.port }}, protocol: TCP}
+      {{- with $.Values.network.apiIngressFrom }}
+      from: {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    {{- range $c.egress }}
+    {{- $target := index $.Values.network.egress . }}
+    {{- include "aiplane.requireDestination" (dict "name" . "target" $target) }}
+    - ports:
+        - {port: {{ $target.port }}, protocol: TCP}
+      {{- with $target.to }}
+      to: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
+    {{- with $.Values.network.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

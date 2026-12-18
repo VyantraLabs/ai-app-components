@@ -1,0 +1,151 @@
+import pytest
+
+from aiplane.core.bus import InMemoryBus
+from aiplane.realtime import InMemoryPublisher
+from aiplane.speech import (
+    AssistantSpans,
+    ConsentRequired,
+    EngineResult,
+    FakeSpeechEngine,
+    InMemorySegmentStore,
+    LiveTranscriber,
+    VoiceRegistry,
+    segment_id,
+)
+
+A = [1.0, 0.0, 0.0]
+B = [0.0, 1.0, 0.0]
+
+
+def test_span_overlap_maths():
+    sp = AssistantSpans()
+    sp.add(1000, 2000)
+    assert sp.is_assistant(1000, 2000)
+    assert sp.is_assistant(1200, 2400)       # 800/1200 inside
+    assert not sp.is_assistant(1500, 2500)   # exactly 50%: not more than the fraction
+    assert not sp.is_assistant(3000, 4000)
+    assert sp.is_assistant(1500, 1500)       # zero-length segment inside the span
+
+
+def test_overlapping_spans_are_merged_not_double_counted():
+    sp = AssistantSpans()
+    sp.add(0, 600)
+    sp.add(400, 1000)
+    assert sp.is_assistant(0, 1000)
+    assert not sp.is_assistant(900, 2000)
+
+
+def test_open_ended_span():
+    sp = AssistantSpans(max_open_ms=5000)
+    sp.open(10_000)
+    assert sp.is_assistant(11_000, 13_000)
+    assert not sp.is_assistant(16_000, 18_000)  # past the max duration
+    sp.close(12_000)
+    assert sp.is_assistant(10_500, 11_500)
+    assert not sp.is_assistant(13_000, 14_000)  # closed earlier than the max
+
+
+async def test_voice_match_threshold_and_margin():
+    reg = VoiceRegistry(threshold=0.8, min_margin=0.2)
+    await reg.enroll("t1", "alice", A, consent=True)
+    await reg.enroll("t1", "bob", B, consent=True)
+    assert (await reg.match("t1", [0.99, 0.05, 0.0]))[0] == "alice"
+    assert (await reg.match("t1", [0.0, 0.0, 1.0]))[0] is None            # below threshold
+    assert (await reg.match("t1", [0.7, 0.7, 0.0]))[0] is None           # between two voices
+    assert (await reg.match("t2", A)) == (None, 0.0)                      # other tenant sees nothing
+
+
+async def test_margin_blocks_a_confident_but_ambiguous_match():
+    reg = VoiceRegistry(threshold=0.5, min_margin=0.2)
+    await reg.enroll("t1", "alice", [1.0, 0.1], consent=True)
+    await reg.enroll("t1", "twin", [1.0, 0.12], consent=True)
+    spk, score = await reg.match("t1", [1.0, 0.1])
+    assert spk is None and score > 0.99
+
+
+async def test_enrol_requires_consent_and_forget_deletes():
+    reg = VoiceRegistry()
+    with pytest.raises(ConsentRequired):
+        await reg.enroll("t1", "alice", A, consent=False)
+    assert await reg.store.all("t1") == {}
+    await reg.enroll("t1", "alice", A, consent=True)
+    await reg.forget("t1", "alice")
+    assert (await reg.match("t1", A))[0] is None
+
+
+def make_live(script, spans=None, voices=None):
+    pub, store, bus = InMemoryPublisher(), InMemorySegmentStore(), InMemoryBus()
+    lt = LiveTranscriber(
+        FakeSpeechEngine(script), spans or AssistantSpans(), voices or VoiceRegistry(), store, pub, bus
+    )
+    return lt, pub, store, bus
+
+
+def final(text, start, end, spk="S0", emb=None):
+    return EngineResult(text=text, start_ms=start, end_ms=end, engine_speaker=spk, speaker_embedding=emb)
+
+
+async def test_interim_is_ephemeral_only_and_final_is_stored_and_durable():
+    script = [
+        EngineResult(text="hel", start_ms=0, end_ms=500, is_final=False),
+        final("hello", 0, 1000),
+    ]
+    lt, pub, store, bus = make_live(script)
+    h = await lt.start("s1", "en")
+    await lt.run("t1", "s1", h)
+    assert [m.channel for m in pub.messages] == [
+        "ephemeral:t1.s1.captions", "durable:t1.s1.transcript",
+    ]
+    segs = await store.list("t1", "s1")
+    assert len(segs) == 1 and segs[0].pass_ == "live" and segs[0].voice_group_id == "S0"
+    assert segs[0].speaker_id is None
+    assert bus.published[0][0] == "ai.t1.session.s1.transcript"
+    assert lt.engine.closed == [h.stream_id]
+
+
+async def test_assistant_segments_stored_but_never_published():
+    spans = AssistantSpans()
+    spans.add(0, 2000)
+    script = [
+        EngineResult(text="hey assi", start_ms=0, end_ms=800, is_final=False),
+        final("hey assistant what slide", 0, 2000),
+        final("we continue", 3000, 4000),
+    ]
+    lt, pub, store, bus = make_live(script, spans)
+    await lt.run("t1", "s1", await lt.start("s1"))
+    segs = await store.list("t1", "s1")
+    assert [s.source for s in segs] == ["assistant", "meeting"]
+    assert [m.payload["text"] for m in pub.messages] == ["we continue"]
+    assert all(m.type == "segment" for m in pub.messages)
+    assert len(bus.published) == 1
+
+
+async def test_known_voice_gets_name_unknown_keeps_group_only():
+    voices = VoiceRegistry()
+    await voices.enroll("t1", "alice", A, consent=True)
+    script = [final("one", 0, 1000, "S0", A), final("two", 1000, 2000, "S1", [0, 0, 1.0])]
+    lt, _pub, store, _bus = make_live(script, voices=voices)
+    await lt.run("t1", "s1", await lt.start("s1"))
+    s = await store.list("t1", "s1")
+    assert (s[0].speaker_id, s[1].speaker_id) == ("alice", None)
+    assert s[1].voice_group_id == "S1"
+
+
+async def test_reprocessing_same_offsets_is_idempotent_and_resume_offset():
+    script = [final("a", 0, 1000), final("b", 1000, 2500)]
+    lt, pub, store, _ = make_live(script)
+    assert await lt.resume_offset_ms("t1", "s1") == 0
+    await lt.run("t1", "s1", await lt.start("s1"))
+    await lt.run("t1", "s1", await lt.start("s1"))  # restarted worker re-reads the same audio
+    segs = await store.list("t1", "s1")
+    assert len(segs) == 2
+    assert segs[0].segment_id == segment_id("t1", "s1", "live", 0)
+    assert len(pub.messages) == 2  # no duplicate publishes either
+    assert await lt.resume_offset_ms("t1", "s1") == 2500
+    assert await lt.resume_offset_ms("t1", "other") == 0
+
+
+def test_segment_ids_depend_on_tenant_session_and_offset():
+    ids = {segment_id("t1", "s1", "live", 0), segment_id("t2", "s1", "live", 0),
+           segment_id("t1", "s2", "live", 0), segment_id("t1", "s1", "live", 1)}
+    assert len(ids) == 4

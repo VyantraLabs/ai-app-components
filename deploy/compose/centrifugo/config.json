@@ -1,0 +1,29 @@
+{
+  "client": {
+    "allowed_origins": [
+      "http://localhost:3000"
+    ]
+  },
+  "engine": {
+    "type": "redis"
+  },
+  "channel": {
+    "namespaces": [
+      {
+        "name": "durable",
+        "history_size": 2000,
+        "history_ttl": "12h",
+        "force_recovery": true,
+        "force_positioning": true,
+        "allow_subscribe_for_client": false,
+        "allow_publish_for_client": false,
+        "allow_history_for_subscriber": false
+      },
+      {
+        "name": "ephemeral",
+        "allow_subscribe_for_client": false,
+        "allow_publish_for_client": false
+      }
+    ]
+  }
+}

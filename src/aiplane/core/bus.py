@@ -1,0 +1,79 @@
+"""Event bus implementations: in-memory for tests and single-process use, NATS for production."""
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+Handler = Callable[[str, dict], Awaitable[None]]
+
+
+class InMemoryBus:
+    """Records published events and fans them out to prefix subscribers."""
+
+    def __init__(self) -> None:
+        self.published: list[tuple[str, dict[str, Any]]] = []
+        self._subs: list[tuple[str, Handler]] = []
+
+    def subscribe(self, prefix: str, handler: Handler) -> None:
+        self._subs.append((prefix, handler))
+
+    async def publish(self, subject: str, payload: dict[str, Any]) -> None:
+        self.published.append((subject, payload))
+        for prefix, handler in list(self._subs):
+            if subject.startswith(prefix):
+                await handler(subject, payload)
+
+
+class NatsBus:
+    """EventBus over NATS core. Requires the optional `bus` extra (nats-py)."""
+
+    def __init__(self, client: Any):
+        self._nc = client
+
+    @classmethod
+    async def connect(cls, url: str) -> NatsBus:
+        try:
+            import nats
+        except ImportError as exc:
+            raise ImportError(
+                "NatsBus needs the 'nats-py' package: pip install 'aiplane[bus]'"
+            ) from exc
+        return cls(await nats.connect(url))
+
+    async def publish(self, subject: str, payload: dict[str, Any]) -> None:
+        await self._nc.publish(subject, json.dumps(payload, default=str).encode("utf-8"))
+
+    async def subscribe(self, prefix: str, handler: Handler, queue: str = "") -> None:
+        """Deliver every message under `prefix` (for example `ai.`) to `handler`.
+
+        Replicas that share a non-empty `queue` split the stream between them instead of each
+        receiving every message.
+        """
+        if not prefix.endswith("."):
+            raise ValueError("NATS matches whole tokens: the prefix must end with '.'")
+
+        async def deliver(msg: Any) -> None:
+            try:
+                payload = json.loads(msg.data)
+            except ValueError:
+                payload = None
+            if not isinstance(payload, dict):
+                log.warning("dropping a message on %s that is not a JSON object", msg.subject)
+                return
+            await handler(msg.subject, payload)
+
+        await self._nc.subscribe(f"{prefix}>", queue=queue, cb=deliver)
+
+    async def flush(self, timeout_s: float) -> None:
+        await self._nc.flush(timeout=timeout_s)
+
+    @property
+    def closed(self) -> bool:
+        return bool(self._nc.is_closed)
+
+    async def close(self) -> None:
+        await self._nc.drain()

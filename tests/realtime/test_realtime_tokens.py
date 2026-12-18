@@ -1,0 +1,85 @@
+import json
+from pathlib import Path
+
+import jwt
+import pytest
+
+from aiplane.core.models import Identity
+from aiplane.realtime import ChannelPolicy, RealtimeTokenIssuer
+
+SECRET = "s" * 32
+
+
+def ident(roles, tenant="t1", session="s1"):
+    return Identity(tenant_id=tenant, user_id="u1", session_id=session, roles=roles)
+
+
+def issuer(now=1000.0, **kw):
+    return RealtimeTokenIssuer(SECRET, clock=lambda: now, **kw)
+
+
+def test_connection_token_claims_and_expiry():
+    tok = issuer().connection_token(ident(["member"]))
+    claims = jwt.decode(tok, SECRET, algorithms=["HS256"], options={"verify_exp": False})
+    assert claims["sub"] == "u1" and claims["exp"] == 1900 and claims["iat"] == 1000
+    with pytest.raises(jwt.ExpiredSignatureError):
+        jwt.decode(tok, SECRET, algorithms=["HS256"], leeway=0)  # real clock is far past 1900
+
+
+def test_subscription_token_claims():
+    i = ident(["member"])
+    ch = "durable:t1.s1.transcript"
+    claims = jwt.decode(
+        issuer().subscription_token(i, ch), SECRET, algorithms=["HS256"], options={"verify_exp": False}
+    )
+    assert claims["channel"] == ch and claims["sub"] == "u1" and claims["exp"] == 1900
+
+
+def test_cross_tenant_subscription_refused():
+    with pytest.raises(PermissionError):
+        issuer().subscription_token(ident(["director"]), "durable:other.s1.transcript")
+
+
+def test_role_policy_gates_insights():
+    iss = issuer()
+    assert "durable:t1.s1.insights" not in iss.allowed_channels(ident(["member"]), "s1")
+    assert "durable:t1.s1.insights" in iss.allowed_channels(ident(["director"]), "s1")
+    with pytest.raises(PermissionError):
+        iss.subscription_token(ident(["member"]), "durable:t1.s1.insights")
+    assert iss.subscription_token(ident(["director"]), "durable:t1.s1.insights")
+
+
+def test_unknown_role_gets_only_own_user_channel_and_namespaces_are_right():
+    iss = issuer()
+    assert iss.allowed_channels(ident(["stranger"]), "s1") == ["durable:t1.user.u1"]
+    chans = iss.allowed_channels(ident(["member"]), "s1")
+    assert "ephemeral:t1.s1.captions" in chans and "durable:t1.s1.transcript" in chans
+
+
+def test_custom_policy_and_explicit_session():
+    pol = ChannelPolicy(role_suffixes={"guest": ["slides"]})
+    iss = issuer(policy=pol)
+    i = ident(["guest"], session=None)
+    assert iss.subscription_token(i, "durable:t1.s9.slides", session_id="s9")
+    with pytest.raises(PermissionError):
+        iss.subscription_token(i, "durable:t1.s9.slides")  # no session known
+
+
+def test_config_json_has_both_namespaces_and_no_secrets():
+    path = Path(__file__).parents[2] / "deploy/compose/centrifugo/config.json"
+    cfg = json.loads(path.read_text())
+    ns = {n["name"]: n for n in cfg["channel"]["namespaces"]}
+    assert ns["durable"]["force_recovery"] is True
+    assert ns["durable"]["history_size"] > 0 and ns["durable"]["history_ttl"]
+    assert "history_size" not in ns["ephemeral"]
+    assert cfg["engine"]["type"] == "redis"
+    assert "hmac_secret_key" not in path.read_text()
+
+
+def test_compose_yaml_parses_with_required_services():
+    import yaml
+
+    path = Path(__file__).parents[2] / "deploy/compose/docker-compose.yml"
+    services = yaml.safe_load(path.read_text())["services"]
+    assert {"postgres", "redis", "temporal", "centrifugo", "nats", "minio"} <= set(services)
+    assert services["postgres"]["image"] == "pgvector/pgvector:pg16"

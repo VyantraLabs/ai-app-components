@@ -1,0 +1,16 @@
+{{- range $name, $c := .Values.components }}
+{{- if and $c.enabled (eq $c.kind "api") }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $.Release.Name }}-{{ $name }}
+  labels: {{- include "aiplane.selector" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  selector: {{- include "aiplane.selector" (dict "root" $ "name" $name) | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $c.port }}
+      targetPort: http
+{{- end }}
+{{- end }}

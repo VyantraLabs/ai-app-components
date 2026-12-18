@@ -1,0 +1,124 @@
+import json
+
+import httpx
+import pytest
+
+from aiplane.core.bus import InMemoryBus
+from aiplane.core.models import JobEvent
+from aiplane.realtime import (
+    BusToRealtimeBridge,
+    InMemoryPublisher,
+    PublishError,
+    RealtimePublisher,
+)
+
+
+def make(handler, **kw):
+    sleeps: list[float] = []
+
+    async def sleep(s):
+        sleeps.append(s)
+
+    pub = RealtimePublisher(
+        "http://cf:8000", "key", httpx.MockTransport(handler), sleep=sleep, clock=lambda: 5.0, **kw
+    )
+    return pub, sleeps
+
+
+async def test_envelope_and_auth_header():
+    seen = []
+
+    def handler(req: httpx.Request):
+        seen.append(req)
+        return httpx.Response(200, json={"result": {"offset": 1, "epoch": "e"}})
+
+    pub, _ = make(handler)
+    await pub.publish_durable("t1", "s1", "transcript", "segment", {"text": "hi"})
+    req = seen[0]
+    assert req.url.path == "/api/publish" and req.headers["X-API-Key"] == "key"
+    body = json.loads(req.content)
+    assert body["channel"] == "durable:t1.s1.transcript"
+    assert body["data"] == {
+        "channel": "durable:t1.s1.transcript", "type": "segment", "payload": {"text": "hi"}, "ts": 5.0,
+    }
+
+
+async def test_ephemeral_and_user_channels():
+    pub = InMemoryPublisher()
+    await pub.publish_ephemeral("t1", "s1", "captions", "interim", {"t": "x"})
+    await pub.notify_user("t1", "u1", "job.completed", {})
+    assert [m.channel for m in pub.messages] == ["ephemeral:t1.s1.captions", "durable:t1.user.u1"]
+
+
+async def test_retry_on_5xx_with_same_idempotency_key_and_backoff():
+    keys = []
+
+    def handler(req):
+        keys.append(json.loads(req.content)["idempotency_key"])
+        if len(keys) < 3:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"result": {}})
+
+    pub, sleeps = make(handler)
+    await pub.publish("durable:t1.s1.chat", "m", {})
+    assert len(keys) == 3 and len(set(keys)) == 1
+    assert sleeps == [0.2, 0.4]
+
+
+async def test_gives_up_after_three_attempts():
+    pub, _ = make(lambda r: httpx.Response(500))
+    with pytest.raises(PublishError):
+        await pub.publish("durable:t1.s1.chat", "m", {})
+
+
+async def test_4xx_and_permanent_body_errors_do_not_retry():
+    calls = []
+
+    def h401(req):
+        calls.append(1)
+        return httpx.Response(401)
+
+    pub, _ = make(h401)
+    with pytest.raises(PublishError):
+        await pub.publish("c", "m", {})
+    assert len(calls) == 1
+
+    def h_err(req):
+        calls.append(1)
+        return httpx.Response(200, json={"error": {"code": 102, "message": "unknown channel"}})
+
+    pub, _ = make(h_err)
+    with pytest.raises(PublishError):
+        await pub.publish("c", "m", {})
+    assert len(calls) == 2
+
+
+async def test_temporary_body_error_retries():
+    n = []
+
+    def handler(req):
+        n.append(1)
+        if len(n) == 1:
+            return httpx.Response(200, json={"error": {"code": 100, "message": "x", "temporary": True}})
+        return httpx.Response(200, json={"result": {}})
+
+    pub, _ = make(handler)
+    await pub.publish("c", "m", {})
+    assert len(n) == 2
+
+
+async def test_bridge_maps_job_events_to_user_notifications():
+    bus, pub = InMemoryBus(), InMemoryPublisher()
+
+    async def lookup(tenant, job):
+        return ["u1", "u2"] if job == "j1" else []
+
+    await BusToRealtimeBridge(bus.subscribe, pub, lookup).start()
+    ev = JobEvent(tenant_id="t1", job_id="j1", kind="progress", percent=40, detail={"x": 1})
+    await bus.publish("ai.t1.job.j1.progress", ev.model_dump())
+    await bus.publish("ai.t1.job.j9.progress", ev.model_copy(update={"job_id": "j9"}).model_dump())
+    await bus.publish("ai.t1.session.s1.transcript", {"junk": 1})
+    assert [m.channel for m in pub.messages] == ["durable:t1.user.u1", "durable:t1.user.u2"]
+    first = pub.messages[0]
+    assert first.type == "job.progress"
+    assert first.payload == {"job_id": "j1", "kind": "progress", "percent": 40, "detail": {"x": 1}}

@@ -1,0 +1,161 @@
+"""Settings read from environment variables, and nothing else.
+
+Why: infrastructure addresses and secrets reach a pod as environment variables (projected by the
+cluster), so each value has exactly one source. Secret fields are `SecretStr`, which keeps them
+out of `repr` and out of validation errors. Errors name environment variables, never values.
+"""
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, SecretStr
+
+Mode = Literal["production", "dev"]
+
+
+class SettingsError(ValueError):
+    """Startup misconfiguration. The message names environment variables and config keys, never values."""
+
+
+class StartupError(Exception):
+    """A required dependency could not be reached at startup. The message never carries the library's own text."""
+
+
+def _choice(*options: str) -> Callable[[str], str]:
+    def parse(raw: str) -> str:
+        if raw not in options:
+            raise ValueError(f"one of {', '.join(options)}")
+        return raw
+
+    return parse
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    mode: Mode = "production"
+    log_level: str = "INFO"
+    http_port: int = 8080
+    health_port: int = 8081
+    config_path: Path | None = None
+    host_ports_path: Path | None = None
+    rate_limits_path: Path | None = None
+    connector_manifest_dir: Path | None = None
+    connector_approval_ttl_s: float = 60.0
+    secret_store: Literal["env", "file", "azure_keyvault", "aws_secrets_manager", "vault"] = "env"
+    secret_file_path: Path | None = None
+    secret_store_prefix: str | None = None
+    secret_store_azure_vault_url: str | None = None
+    secret_store_aws_region: str | None = None
+    secret_store_vault_address: str | None = None
+    secret_store_vault_token_file: Path | None = None
+    secret_store_vault_kubernetes_role: str | None = None
+    pg_url: SecretStr | None = None
+    pg_pool_max: int = 10
+    pg_migrate_url: SecretStr | None = None
+    embedding_dim: int | None = None
+    redis_url: SecretStr | None = None
+    temporal_address: str | None = None
+    temporal_namespace: str = "default"
+    temporal_tls_cert_path: Path | None = None
+    temporal_tls_key_path: Path | None = None
+    nats_url: SecretStr | None = None
+    gateway_url: str | None = None
+    gateway_api_key: SecretStr | None = None
+    gateway_timeout_s: float = 60.0
+    reranker_url: str | None = None
+    centrifugo_api_url: str | None = None
+    centrifugo_api_key: SecretStr | None = None
+    worker_max_concurrent_activities: int | None = None
+    # Just under the chart's termination grace periods (120 s interactive, 600 s bulk and ingest).
+    worker_graceful_shutdown_interactive_s: int = 100
+    worker_graceful_shutdown_bulk_s: int = 570
+    worker_graceful_shutdown_ingest_s: int = 570
+
+    def require(self, *fields: str) -> None:
+        missing = [env_name(f) for f in fields if getattr(self, f) is None]
+        if missing:
+            raise SettingsError(f"missing required settings: {', '.join(missing)}")
+
+    def redact(self, text: str) -> str:
+        """`text` with every secret value replaced, for the few log lines that echo library errors."""
+        for value in vars(self).values():
+            if isinstance(value, SecretStr) and value.get_secret_value():
+                text = text.replace(value.get_secret_value(), "[redacted]")
+        return text
+
+
+_TABLE: tuple[tuple[str, str, Callable[[str], Any], str], ...] = (
+    # field, env var, parser, what the parser expects (for the error message)
+    ("mode", "AIPLANE_MODE", _choice("production", "dev"), "production or dev"),
+    ("log_level", "AIPLANE_LOG_LEVEL", str, "text"),
+    ("http_port", "AIPLANE_HTTP_PORT", int, "an integer"),
+    ("health_port", "AIPLANE_HEALTH_PORT", int, "an integer"),
+    ("config_path", "AIPLANE_CONFIG_PATH", Path, "a path"),
+    ("host_ports_path", "AIPLANE_HOST_PORTS_PATH", Path, "a path"),
+    ("rate_limits_path", "AIPLANE_RATE_LIMITS_PATH", Path, "a path"),
+    ("connector_manifest_dir", "AIPLANE_CONNECTOR_MANIFEST_DIR", Path, "a path"),
+    ("connector_approval_ttl_s", "AIPLANE_CONNECTOR_APPROVAL_TTL_S", float, "a number"),
+    (
+        "secret_store", "AIPLANE_SECRET_STORE",
+        _choice("env", "file", "azure_keyvault", "aws_secrets_manager", "vault"),
+        "env, file, azure_keyvault, aws_secrets_manager or vault",
+    ),
+    ("secret_file_path", "AIPLANE_SECRET_FILE_PATH", Path, "a path"),
+    ("secret_store_prefix", "AIPLANE_SECRET_STORE_PREFIX", str, "text"),
+    ("secret_store_azure_vault_url", "AIPLANE_SECRET_STORE_AZURE_VAULT_URL", str, "text"),
+    ("secret_store_aws_region", "AIPLANE_SECRET_STORE_AWS_REGION", str, "text"),
+    ("secret_store_vault_address", "AIPLANE_SECRET_STORE_VAULT_ADDRESS", str, "text"),
+    ("secret_store_vault_token_file", "AIPLANE_SECRET_STORE_VAULT_TOKEN_FILE", Path, "a path"),
+    ("secret_store_vault_kubernetes_role", "AIPLANE_SECRET_STORE_VAULT_KUBERNETES_ROLE", str, "text"),
+    ("pg_url", "AIPLANE_PG_URL", SecretStr, "text"),
+    ("pg_pool_max", "AIPLANE_PG_POOL_MAX", int, "an integer"),
+    ("pg_migrate_url", "AIPLANE_PG_MIGRATE_URL", SecretStr, "text"),
+    ("embedding_dim", "AIPLANE_EMBEDDING_DIM", int, "an integer"),
+    ("redis_url", "AIPLANE_REDIS_URL", SecretStr, "text"),
+    ("temporal_address", "AIPLANE_TEMPORAL_ADDRESS", str, "text"),
+    ("temporal_namespace", "AIPLANE_TEMPORAL_NAMESPACE", str, "text"),
+    ("temporal_tls_cert_path", "AIPLANE_TEMPORAL_TLS_CERT_PATH", Path, "a path"),
+    ("temporal_tls_key_path", "AIPLANE_TEMPORAL_TLS_KEY_PATH", Path, "a path"),
+    ("nats_url", "AIPLANE_NATS_URL", SecretStr, "text"),
+    ("gateway_url", "AIPLANE_GATEWAY_URL", str, "text"),
+    ("gateway_api_key", "AIPLANE_GATEWAY_API_KEY", SecretStr, "text"),
+    ("gateway_timeout_s", "AIPLANE_GATEWAY_TIMEOUT_S", float, "a number"),
+    ("reranker_url", "AIPLANE_RERANKER_URL", str, "text"),
+    ("centrifugo_api_url", "AIPLANE_CENTRIFUGO_API_URL", str, "text"),
+    ("centrifugo_api_key", "AIPLANE_CENTRIFUGO_API_KEY", SecretStr, "text"),
+    (
+        "worker_max_concurrent_activities", "AIPLANE_WORKER_MAX_CONCURRENT_ACTIVITIES", int, "an integer",
+    ),
+    (
+        "worker_graceful_shutdown_interactive_s", "AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INTERACTIVE_S", int,
+        "an integer",
+    ),
+    ("worker_graceful_shutdown_bulk_s", "AIPLANE_WORKER_GRACEFUL_SHUTDOWN_BULK_S", int, "an integer"),
+    ("worker_graceful_shutdown_ingest_s", "AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INGEST_S", int, "an integer"),
+)
+_ENV_BY_FIELD = {field: env for field, env, _, _ in _TABLE}
+
+
+def env_name(field: str) -> str:
+    return _ENV_BY_FIELD[field]
+
+
+def load_settings(environ: Mapping[str, str] = os.environ) -> Settings:
+    values: dict[str, Any] = {}
+    for field, env, parse, expected in _TABLE:
+        raw = environ.get(env)
+        if not raw:
+            continue
+        try:
+            values[field] = parse(raw)
+        except ValueError:
+            raise SettingsError(f"{env} must be {expected}") from None
+    if (values.get("temporal_tls_cert_path") is None) != (values.get("temporal_tls_key_path") is None):
+        raise SettingsError(
+            f"{env_name('temporal_tls_cert_path')} and {env_name('temporal_tls_key_path')} must be set together"
+        )
+    return Settings(**values)

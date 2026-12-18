@@ -1,0 +1,97 @@
+"""Genflow worker process. Run with `python -m aiplane.services.worker interactive|bulk|ingest|all`.
+
+Every pool gets the same dependencies; the pool only selects which task queues it polls.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+from collections.abc import Callable
+from datetime import timedelta
+
+from temporalio.client import Client
+from temporalio.worker import Worker
+
+from ..genflow.policies import ALL_QUEUES, BULK_QUEUE, INGEST_QUEUE, INTERACTIVE_QUEUE
+from ..genflow.worker import build_workers
+from . import compose
+from .compose import Resources
+from .health import serve_health
+from .serve import configure_logging, run_main, stop_on_signal
+from .settings import Settings, SettingsError, load_settings
+
+log = logging.getLogger("aiplane.services.worker")
+
+POOLS = {
+    "interactive": (INTERACTIVE_QUEUE,),
+    "bulk": (BULK_QUEUE,),
+    "ingest": (INGEST_QUEUE,),
+    "all": ALL_QUEUES,
+}
+REQUIRED = ("config_path", "host_ports_path", "pg_url", "redis_url", "temporal_address", "nats_url", "gateway_url")
+
+
+def graceful_shutdown_timeout(settings: Settings, pool: str) -> timedelta:
+    """How long a pool lets running activities finish after SIGTERM. `all` takes the longest of its pools."""
+    seconds = {
+        "interactive": settings.worker_graceful_shutdown_interactive_s,
+        "bulk": settings.worker_graceful_shutdown_bulk_s,
+        "ingest": settings.worker_graceful_shutdown_ingest_s,
+    }
+    return timedelta(seconds=max(seconds.values()) if pool == "all" else seconds[pool])
+
+
+async def build(settings: Settings, pool: str, *, temporal: Client | None = None) -> tuple[list[Worker], Resources]:
+    """`temporal` is the one test seam: Temporal has no in-memory stand-in."""
+    if pool not in POOLS:
+        raise SettingsError(f"unknown worker pool {pool!r}; choose one of {', '.join(POOLS)}")
+    if settings.mode == "production":
+        settings.require(*REQUIRED)
+    res = Resources(settings)
+    async with compose.closes_on_error(res):
+        deps = await compose.build_genflow_deps(res)
+        client = temporal if temporal is not None else await compose.connect_temporal(res, lazy=False)
+        workers = build_workers(
+            client, deps, POOLS[pool], settings.worker_max_concurrent_activities,
+            graceful_shutdown_timeout(settings, pool),
+        )
+    return workers, res
+
+
+def _log_when_stopped(settings: Settings) -> Callable[[asyncio.Task[None]], None]:
+    def report(task: asyncio.Task[None]) -> None:
+        if not task.cancelled() and (exc := task.exception()) is not None:
+            log.error("a worker stopped: %s", settings.redact(f"{type(exc).__name__}: {exc}"))
+
+    return report
+
+
+async def _serve(pool: str) -> None:
+    settings = load_settings()
+    configure_logging(settings)
+    stop = stop_on_signal()
+    workers, res = await build(settings, pool)
+    running = [asyncio.create_task(w.run()) for w in workers]
+    for task in running:
+        task.add_done_callback(_log_when_stopped(settings))
+    res.alive.append(lambda: all(not task.done() for task in running))  # a crashed worker means restart the pod
+    health = asyncio.create_task(serve_health(res, settings.health_port, stop))
+    try:
+        await stop.wait()
+    finally:
+        await asyncio.gather(*(w.shutdown() for w in workers), return_exceptions=True)
+        await asyncio.gather(*running, return_exceptions=True)
+        stop.set()
+        await health
+        await res.aclose()
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        raise SystemExit(f"usage: python -m aiplane.services.worker {'|'.join(POOLS)}")
+    run_main(_serve(sys.argv[1]))
+
+
+if __name__ == "__main__":
+    main()
