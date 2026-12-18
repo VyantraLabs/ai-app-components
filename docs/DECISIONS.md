@@ -311,3 +311,17 @@ Context: four questions were left open after the first build waves. The product 
 4. **Search stays in-process in the chat and worker pods**, each under its own restricted database role with row-level security. The HTTP search client stays in the repository, unused, for hosts that want pods with no database access later.
 
 Consequences: connector manifests gain an optional app-only credential used for scheduled sync only; the worker registers the sync workflow; the job API gains the source endpoints; T21 is closed and replaced by T22 to T24 in the backlog.
+
+## 2026-12-19 Connector search in insight generation (T17) — PROPOSED, awaiting user answers
+
+Context: personas should use approved connector search operations during insight generation, with the same policy and audit as chat. Generation runs in the genflow worker, which receives no roles; the harness needs them. Fixed contracts must not change.
+Decision: `generate_insight` pre-fetches like chat. It runs tools only after document passages are found, when the retrieval profile has `connector_tools: true`, `GenflowDeps.tools` is set, roles and user id are present, and the tool is in `persona.allowed_tools` (empty means none). Roles come from the verified token via `InsightsInput.roles`. Each tool runs in parallel under its own timeout (listing tools: 5 s); failures are recorded in `content["tool_errors"]` as name and exception type only and never fail the item. The worker uses the same harness as chat, so policy and audit are identical. No user token is carried, so on-behalf-of connectors are denied. Tool results are never cached. This amends the 2026-12-18 composition entry: the harness also runs in genflow workers, with identity captured at job creation.
+Rejected:
+- Resolving roles in the worker: needs a new port.
+- A service identity with configured roles: privilege escalation.
+- Caching tool results: skips policy and audit.
+- Enabling tools whenever `allowed_tools` is set: silently changes existing personas.
+Consequences: roles are fixed for the life of a job; retries repeat audited calls; changed tool results give a new artifact id on rerun.
+Open (needs user):
+1. Who may see artifacts built from one user's connector content. No persona enables `connector_tools` until decided.
+2. Confirm running the connector harness in generation workers.

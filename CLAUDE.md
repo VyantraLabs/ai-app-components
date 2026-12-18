@@ -44,7 +44,7 @@ Portable AI platform components (Python package `aiplane`): durable generation, 
 
 ```
 uv venv .venv --python 3.11
-uv pip install -p .venv/bin/python -e ".[ctxbuild,limiter,retrieval,genflow,agents,realtime,speech,connectors,dev]"
+uv pip install -p .venv/bin/python -e ".[ctxbuild,limiter,retrieval,genflow,agents,realtime,speech,connectors,bus,vaults,dev]"
 .venv/bin/pytest tests -q
 .venv/bin/pytest tests/<module> -q
 .venv/bin/ruff check src tests

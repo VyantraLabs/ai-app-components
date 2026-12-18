@@ -50,12 +50,13 @@ Not yet verified, do these first:
 3. **Docker compose file.** Syntax-checked only. Image tags for Temporal and MinIO are not pinned.
 4. **Docling parser mapping.** Written against the documented API; Docling was not installed. The Markdown, PPTX and DOCX parsers are tested.
 5. **Speech engine adapters.** Interfaces and logic are built and tested with fakes. Bindings to WhisperLiveKit, a LiveKit STT plugin and WhisperX are described in `docs/SPEECH.md`, not written.
-6. **Exact token counts.** tiktoken could not download its encoding offline, so tests ran on the conservative estimate.
+6. **Exact token counts.** tiktoken is in the `ctxbuild` extra and is used when its encoding loads. Where the encoding cannot be downloaded (offline), counts fall back to the conservative estimate, so exact counts are not verified here.
 7. **Real gateway, real Redis, NATS bus.** Tested with mock transports and fakes only.
 8. **Microsoft 365 and Google Workspace connectors.** Never run against the real services. Tests use fake servers shaped like the documented responses. Unconfirmed points are listed in `docs/CONNECTORS.md`; the main ones are the Graph search request for files, folder-scoped delta on SharePoint, and whether a reader's token may list permissions.
 9. **MCP and A2A bindings.** Designed, not built. The harness refuses them with a clear error.
 10. **Secret stores.** In-memory, environment and encrypted-file stores exist. The Azure Key Vault, AWS Secrets Manager and HashiCorp Vault adapters now exist, tested against fakes only.
 11. **Source sync scheduling and persistence.** The sync workflow and schedule helpers exist and persistent stores exist, but the shipped worker does not run scheduled syncs because nothing can supply a user token for an unattended sync yet.
 12. **Dockerfile and Helm chart.** Never built, rendered, linted or installed: the build environment had no Docker daemon or Helm. The offline tests in `tests/deploy` check the deploy files against `docs/DECISIONS.md`, `pyproject.toml` and `config/default.yaml`, that each image's entrypoint imports with only that image's extras, and that the template text contains the render guards. They cannot catch Go-template or YAML errors. First step: `helm lint` and `helm template` for `values-azure.yaml`, `values-aws.yaml` and `values-onprem.yaml`, then build every image with `deploy/docker/build.sh` and start each entrypoint in its image. See `deploy/README.md`.
+13. **Connector search in insight generation (T17).** Verified offline with a fake Graph server only; not wired into workflows; not run against Temporal or a real tenant.
 
 Module docs: `docs/CONNECTORS.md`, `docs/SOURCES.md`, `docs/RETRIEVAL.md`, `docs/GENFLOW.md`, `docs/AGENTS.md`, `docs/REALTIME.md`, `docs/SPEECH.md`.
