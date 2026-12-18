@@ -41,11 +41,11 @@ See `docs/HOST-INTEGRATION.md`. Implement or configure six ports: `TokenVerifier
 
 ## Verification status
 
-Verified here by automated tests: all component logic with fakes, the PostgreSQL store including row-level security against a real PostgreSQL 16 with pgvector, the Redis limiter script under fakeredis, an end-to-end path from a pack to an extracted agenda and access-filtered search, and a path from a SharePoint folder link through the connector harness to indexed content whose access follows the source's permissions, including revocation on sync.
+Verified here by automated tests: all component logic with fakes, the PostgreSQL store including row-level security against a real PostgreSQL 16 with pgvector (build workspace, and the developer-machine run of 2026-12-19 in BACKLOG T1), the Redis limiter script under fakeredis, an end-to-end path from a pack to an extracted agenda and access-filtered search, and a path from a SharePoint folder link through the connector harness to indexed content whose access follows the source's permissions, including revocation on sync.
 
 Not yet verified, do these first:
 
-1. **Temporal workflows on a real server.** The test-server download was blocked in the build environment. Workflows were exercised through an in-process shim and sandbox import checks only. Run `pytest tests/genflow/test_workflows_temporal.py` with network access.
+1. **Temporal workflows on a real server.** The test-server download was blocked in the build environment. Workflows were exercised through an in-process shim and sandbox import checks only. On 2026-12-19 `tests/genflow/test_workflows_temporal.py` passed on the Temporal time-skipping test server (2 passed), not on a full Temporal cluster; a cluster run is still open.
 2. **Centrifugo configuration.** Written from the v6 documentation, never loaded. Run `centrifugo checkconfig`, and confirm that a subscribe without a token is refused.
 3. **Docker compose file.** Syntax-checked only. Image tags for Temporal and MinIO are not pinned.
 4. **Docling parser.** XLSX (and DOCX/PPTX through `prefer_docling`) tested on generated samples. PDF tested on one hand-written two-page text PDF. Scanned pages, multi-column layouts and real-world documents are untested. Workbooks are capped (200,000 cells and similar items, 1,000,000 XML elements); PDF, PPTX and DOCX have no element cap.

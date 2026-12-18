@@ -4,10 +4,10 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 
 ## Phase 1: verify what exists
 
-- [ ] **T1 Environment and first full run** (verifier). Create `.venv` on Python 3.11, install all extras, run the full suite and lint. Done: summary line recorded here; every skip listed with its reason.
-  Status: full suite run in the cloud build workspace on Python 3.11: see README verification list; not yet run on the developer machine.
-- [ ] **T2 Temporal workflows on a real server** (implementer). Run `tests/genflow/test_workflows_temporal.py` with network access. Fix what fails: determinism, sandbox imports, retries, signals, child workflows. Done: those tests pass, not skip; README item 1 updated.
-  Status: blocked in the build workspace (no Temporal test-server download, no Docker). Run with Claude Code on the developer machine.
+- [x] **T1 Environment and first full run** (verifier). Create `.venv` on Python 3.11, install all extras, run the full suite and lint. Done: summary line recorded here; every skip listed with its reason.
+  Status: developer machine (macOS, Python 3.11), 2026-12-19, with a throwaway PostgreSQL 16 + pgvector: 1271 passed, 12 skipped (helm not installed 6; Azure/AWS/HashiCorp vault variables unset 3; no redis-server, NATS URL, Temporal server address 3); ruff clean.
+- [x] **T2 Temporal workflows on a real server** (implementer). Run `tests/genflow/test_workflows_temporal.py` with network access. Fix what fails: determinism, sandbox imports, retries, signals, child workflows. Done: those tests pass, not skip; README item 1 updated.
+  Status: tests/genflow/test_workflows_temporal.py passes on the Temporal time-skipping test server (2 passed, 0 skipped), 2026-12-19; no fixes needed.
 - [x] **T3 PostgreSQL integration** (verifier, then implementer for fixes). Run the retrieval store and activity-cache integration tests against PostgreSQL 16 with pgvector via `AIPLANE_TEST_PG_URL`. Done: both pass against a non-superuser role.
   Status: PostgreSQL integration tests for all stores pass against PostgreSQL 16 with pgvector as a non-superuser role in the build workspace.
 - [ ] **T4 Centrifugo config and compose stack** (implementer). Start `deploy/compose`, run `centrifugo checkconfig`, pin the Temporal and MinIO image tags, add a smoke test proving a subscribe without a token is refused and a durable channel recovers after reconnect. Done: `docker compose up` healthy; smoke test passes; README items 2 and 3 updated.
@@ -38,6 +38,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T15 Google Workspace against a real domain** (implementer, needs user-provided OAuth client). Same as T14 for Drive.
 - [x] **T16 Docling parser** (implementer). Install the `parsing` extra, run `DoclingParser` on real PDF, PPTX, DOCX and XLSX samples, fix the mapping, enable PDF and XLSX at intake. Done: parser tests on sample files; README item 4 updated.
 - [ ] **T17 Connector tools in insight generation** (architect first, then implementer). Let a persona use approved connector search operations during insight generation, with the same policy and audit as chat. Done: decision recorded; activity test.
+  Status: built and wired; unticked until the two open questions in DECISIONS (2026-12-19) are answered
 - [ ] **T18 MCP client binding** (architect first, then implementer). Against the current stable MCP revision, with pinned tool lists. Done: conformance kit passes against a local test server.
   Status: built, reviewed, conformance passes against an in-process fake; awaiting user approval of drift handling
 - [x] **T19 A2A client binding** (architect first, then implementer).
