@@ -425,9 +425,10 @@ async def test_workflow_imports_inside_the_temporal_sandbox():
 @pytest.mark.integration
 async def test_schedule_runs_a_sync_on_a_real_server(stack):
     try:
-        env = await WorkflowEnvironment.start_time_skipping(data_converter=pydantic_data_converter)
+        # The time-skipping test server has no Schedule API; the dev server does.
+        env = await WorkflowEnvironment.start_local(data_converter=pydantic_data_converter)
     except Exception as exc:  # noqa: BLE001 - download blocked, no binary, no network
-        pytest.skip(f"Temporal test server unavailable: {exc!s:.120}")
+        pytest.skip(f"Temporal dev server unavailable: {exc!s:.120}")
     outcome = SyncOutcome(counts={"ingested": 1})
     syncer = ScriptedSyncer(outcome)
     acts = [*GenflowActivities(stack.deps).all(), *source_sync_activities(syncer)]

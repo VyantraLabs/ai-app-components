@@ -230,8 +230,10 @@ async def test_old_turns_are_summarised_only_past_the_token_threshold(cfg):
         return "ok [E1]"
 
     llm = FakeLLM(fn)
-    rt, _, deps = make(cfg, llm=llm, recent_token_threshold=300, keep_recent_turns=2)
     long = "word " * 120
+    rt, _, deps = make(cfg, llm=llm, keep_recent_turns=2)
+    # One long turn stays under, two go over, with tiktoken or with the estimate.
+    deps.recent_token_threshold = rt.counter.count(long) * 3 // 2
     a1 = await rt.handle_turn(turn(long, persona_id="risk"), ALICE)
     assert a1.model_calls == 1  # below threshold: no summary call
     a2 = await rt.handle_turn(turn(long + "again", persona_id="risk"), ALICE)
