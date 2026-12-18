@@ -350,7 +350,7 @@ class InsightsWorkflow:
             return await _act(
                 A.generate_insight,
                 [inp.tenant_id, inp.session_id, persona_id, agenda_item, doc_ids,
-                 self._summaries, inp.user_id],
+                 self._summaries, inp.user_id, inp.roles],
                 model_opts(),
             )
 

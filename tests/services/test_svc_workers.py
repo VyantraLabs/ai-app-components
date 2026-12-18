@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -159,10 +160,6 @@ def test_there_is_nothing_to_register_when_connectors_are_off():
     assert worker.source_sync(None, None, None, None, None) == ([], [])
 
 
-@pytest.mark.skip(reason=(
-    "blocked: genflow/worker.build_workers accepts no extra workflows/activities, and services/compose "
-    "does not expose retrieval, the PG pool or connectors to the worker"
-))
 async def test_build_registers_source_sync_on_the_ingest_queue_only(dev_settings, m365_manifests, monkeypatch):
     registered = {}
 
@@ -174,3 +171,51 @@ async def test_build_registers_source_sync_on_the_ingest_queue_only(dev_settings
     _, res = await worker.build(settings, "all", temporal=FakeTemporalClient())
     await res.aclose()
     assert registered == {q: (q == INGEST_QUEUE, q == INGEST_QUEUE) for q in ALL_QUEUES}
+
+
+async def test_insights_and_source_sync_share_one_connectors_instance(dev_settings, m365_manifests, monkeypatch):
+    built, harnesses = [], []
+    real = compose.build_connectors
+
+    async def build_connectors(*args):
+        built.append(await real(*args))
+        return built[-1]
+
+    monkeypatch.setattr(compose, "build_connectors", build_connectors)
+    monkeypatch.setattr(worker, "source_sync", lambda harness, *_: harnesses.append(harness) or ([], []))
+    monkeypatch.setattr(worker, "build_workers", lambda client, deps, *_: [deps])
+    settings = dev_settings(connector_manifest_dir=m365_manifests)
+    [deps], res = await worker.build(settings, "all", temporal=FakeTemporalClient())
+    [connectors] = built
+    assert deps.tools is connectors.tools and harnesses == [connectors.harness]
+    await res.aclose()
+
+
+async def test_insight_tools_are_off_without_connectors_or_a_host_provider(dev_settings):
+    res = Resources(dev_settings())
+    assert (await compose.build_genflow_deps(res)).tools is None
+    await res.aclose()
+
+
+class HostTools:
+    async def tools(self, identity):
+        return []
+
+
+@pytest.mark.parametrize("with_connectors", [False, True])
+async def test_a_host_tool_provider_is_used_alone_and_refused_beside_connectors(
+    dev_settings, m365_manifests, monkeypatch, with_connectors
+):
+    real, host = compose.build_host_ports, HostTools()
+
+    async def with_host_tools(*args):
+        return replace(await real(*args), tool_provider=host)
+
+    monkeypatch.setattr(compose, "build_host_ports", with_host_tools)
+    res = Resources(dev_settings(connector_manifest_dir=m365_manifests if with_connectors else None))
+    if with_connectors:
+        with pytest.raises(SettingsError, match="use one of them"):
+            await compose.build_genflow_deps(res)
+    else:
+        assert (await compose.build_genflow_deps(res)).tools is host
+    await res.aclose()

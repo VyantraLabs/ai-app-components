@@ -50,6 +50,7 @@ class InsightsInput(_Base):
     doc_ids: list[str]
     persona_ids: list[str]
     agenda_items: list[dict[str, Any]]
+    roles: list[str] = Field(default_factory=list)  # from the verified token; connector policy needs them
     languages: list[str] = Field(default_factory=list)
     max_parallel: int = 8
     retry_window_s: int = 900  # how long to keep accepting retry_item after finishing with gaps

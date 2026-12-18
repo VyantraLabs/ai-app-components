@@ -41,6 +41,24 @@ data:
   {{- with .Values.config.workerGracefulShutdownIngestS }}
   AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INGEST_S: {{ . | quote }}
   {{- end }}
+  {{- with .Values.config.secretStore }}
+  AIPLANE_SECRET_STORE: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.secretStorePrefix }}
+  AIPLANE_SECRET_STORE_PREFIX: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.secretStoreAzureVaultUrl }}
+  AIPLANE_SECRET_STORE_AZURE_VAULT_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.secretStoreAwsRegion }}
+  AIPLANE_SECRET_STORE_AWS_REGION: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.secretStoreVaultAddress }}
+  AIPLANE_SECRET_STORE_VAULT_ADDRESS: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.secretStoreVaultKubernetesRole }}
+  AIPLANE_SECRET_STORE_VAULT_KUBERNETES_ROLE: {{ . | quote }}
+  {{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap

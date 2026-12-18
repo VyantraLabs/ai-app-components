@@ -24,6 +24,15 @@ config:
   workerGracefulShutdownInteractiveS: 100   # must stay below components.worker-interactive.terminationGracePeriodSeconds
   workerGracefulShutdownBulkS: 570          # must stay below components.worker-bulk.terminationGracePeriodSeconds
   workerGracefulShutdownIngestS: 570        # must stay below components.worker-ingest.terminationGracePeriodSeconds
+  # Connector secrets. Empty means `env`: add AIPLANE_SECRET_<REF> entries to a component's secretEnv.
+  # Any other store also needs the `vaults` extra in that image. A public vault endpoint is covered by
+  # the `connectors` egress rule; a private or in-cluster one needs a network.extraEgress rule.
+  secretStore: ""         # azure_keyvault, aws_secrets_manager or vault
+  secretStorePrefix: ""
+  secretStoreAzureVaultUrl: ""
+  secretStoreAwsRegion: ""
+  secretStoreVaultAddress: ""
+  secretStoreVaultKubernetesRole: ""
 temporalTlsSecret: ""     # existing Secret with tls.crt and tls.key; sets the two TLS path variables
 
 # Content of the YAML files mounted from ConfigMaps (docs/DECISIONS.md, section 1). No secrets in them:
@@ -161,9 +170,12 @@ components:
     resources:
       requests: {cpu: 100m, memory: 256Mi}
       limits: {memory: 512Mi}
-    mounts: [hostPorts]
-    egress: [temporal, redis, hostApi]
+    # The source routes need the connector manifests, the platform config and postgres.
+    mounts: [platformConfig, hostPorts, connectors]
+    egress: [temporal, redis, hostApi, postgres, connectors]
     secretEnv:
+      # optional: unused while files.connectorManifests is empty; with connectors on, start-up refuses its absence
+      AIPLANE_PG_URL: {name: aiplane-job-db, key: url, optional: true}
       AIPLANE_REDIS_URL: {name: aiplane-redis, key: url}
       AIPLANE_SECRET_HOST_API_TOKEN: {name: aiplane-host-api, key: token}
     serviceAccountAnnotations: {}

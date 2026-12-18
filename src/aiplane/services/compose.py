@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from ..connectors.registry import ApprovalStore, ConnectionStore, ManifestRegistry
     from ..connectors.tools import ConnectorToolProvider
     from ..core.adapters.registry import HostPorts
-    from ..core.ports import EventBus, LLMClient
+    from ..core.ports import EventBus, LLMClient, ToolProvider
     from ..genflow.deps import GenflowDeps
     from ..limiter import TokenLimiter
     from ..realtime import Publisher
@@ -58,6 +58,9 @@ class Resources:
     checks: dict[str, Check] = field(default_factory=dict)
     alive: list[Callable[[], bool]] = field(default_factory=list)
     in_memory: list[str] = field(default_factory=list)
+    # The process's one pool and one set of connectors, for builders that run after the genflow deps.
+    pg_pool: AsyncConnectionPool | None = None
+    connectors: Connectors | None = None
     _closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list, init=False, repr=False)
 
     def on_close(self, fn: Callable[[], Awaitable[None]]) -> None:
@@ -120,6 +123,7 @@ async def open_pg_pool(res: Resources) -> AsyncConnectionPool | None:
 
     res.checks["pg"] = select_one
     res.on_close(pool.close)
+    res.pg_pool = pool
     return pool
 
 
@@ -479,6 +483,18 @@ async def build_connectors(
     return Connectors(harness, manifests, connections, ConnectorToolProvider(harness, manifests, connections))
 
 
+def _tool_provider(ports: HostPorts, connectors: Connectors | None) -> ToolProvider | None:
+    """Connector tools or the host's, never both; None when neither is configured."""
+    from ..core.adapters.memory import InMemoryToolProvider
+
+    host_tools = not isinstance(ports.tool_provider, InMemoryToolProvider)  # the default, empty one is "absent"
+    if connectors is not None and host_tools:
+        raise SettingsError("connector manifests and a host tool_provider are both configured; use one of them")
+    if connectors is not None:
+        return connectors.tools
+    return ports.tool_provider if host_tools else None
+
+
 async def build_genflow_deps(res: Resources) -> GenflowDeps:
     """Everything a worker process needs, opened and assembled from its settings."""
     from ..genflow.cache import (
@@ -500,6 +516,7 @@ async def build_genflow_deps(res: Resources) -> GenflowDeps:
     limiter = build_limiter(res, open_redis(res))
     bus = await connect_bus(res)
     retrieval = build_retrieval(res, config, llm, pool, ports)
+    res.connectors = await build_connectors(res, secrets, pool)
     if pool is None:
         cache, trees, segments = InMemoryActivityCache(), InMemoryTreeStore(), InMemorySegmentStore()
     else:
@@ -510,7 +527,7 @@ async def build_genflow_deps(res: Resources) -> GenflowDeps:
         llm=llm, limiter=limiter, config=config, bus=bus,
         documents=ports.document_source, results=ports.result_sink, notifications=ports.notification_sink,
         ingestor=RetrievalIngestor(retrieval), retriever=retrieval, cache=cache,
-        transcripts=SegmentTranscripts(segments), trees=trees,
+        transcripts=SegmentTranscripts(segments), trees=trees, tools=_tool_provider(ports, res.connectors),
     )
 
 
@@ -522,16 +539,13 @@ def build_agent_runtime(
     from ..agents.pgstore import PostgresConversationStore
     from ..agents.ports import InMemoryConversationStore
     from ..agents.runtime import AgentDeps, AgentRuntime, realtime_publish
-    from ..core.adapters.memory import InMemoryToolProvider
 
-    host_tools = not isinstance(ports.tool_provider, InMemoryToolProvider)  # the default, empty one is "absent"
-    if connectors is not None and host_tools:
-        raise SettingsError("connector manifests and a host tool_provider are both configured; use one of them")
+    tools = _tool_provider(ports, connectors)
     conversations = PostgresConversationStore(connection_factory=pool.connection) if pool else InMemoryConversationStore()
     return AgentRuntime(
         AgentDeps(
             llm=llm, limiter=limiter, config=config, retriever=retrieval, principals=ports.principal_resolver,
-            tools=connectors.tools if connectors else ports.tool_provider, conversations=conversations,
+            tools=tools or ports.tool_provider, conversations=conversations,
             publish=realtime_publish(publisher) if publisher else None,
         )
     )

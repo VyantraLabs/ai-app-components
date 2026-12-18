@@ -7,7 +7,7 @@ build() {
   docker build -f deploy/docker/Dockerfile --build-arg "EXTRAS=$2" -t "aiplane-$1:$tag" .
 }
 build retrieval-api retrieval
-build job-api genflow,limiter
+build job-api genflow,limiter,connectors
 build chat-api agents,retrieval,ctxbuild,limiter,realtime,connectors
 build worker genflow,retrieval,ctxbuild,limiter,bus,connectors
 build bridge realtime,bus,limiter

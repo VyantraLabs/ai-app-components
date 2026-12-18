@@ -210,9 +210,25 @@ def test_component_egress_and_mounts_use_known_names():
         assert set(component["mounts"]) <= {"platformConfig", "hostPorts", "rateLimits", "connectors"}, name
 
 
-def test_connector_hosts_are_reachable_only_from_chat_and_ingest():
+def test_job_api_has_what_the_source_routes_need():
+    job = VALUES["components"]["job-api"]
+    assert {"platformConfig", "connectors"} <= set(job["mounts"])
+    assert {"postgres", "connectors"} <= set(job["egress"])
+    assert job["secretEnv"]["AIPLANE_PG_URL"]["name"] == "aiplane-job-db"
+    assert "connectors" in build_lines()["job-api"]
+
+
+def test_connector_hosts_are_reachable_only_from_chat_ingest_and_the_source_routes():
     allowed = {n for n, c in VALUES["components"].items() if "connectors" in c["egress"]}
-    assert allowed == {"chat-api", "worker-ingest"}
+    assert allowed == {"chat-api", "job-api", "worker-ingest"}
+
+
+def test_connector_only_egress_is_skipped_while_connectors_are_off():
+    policies = (CHART / "templates" / "networkpolicies.yaml").read_text()
+    assert 'or (eq . "connectors") (and (eq $name "job-api") (eq . "postgres"))' in policies
+    # A vault secret store is reached through the connector rule, so it keeps that one open.
+    assert 'or $.Values.files.connectorManifests (and (eq . "connectors") $.Values.config.secretStore)' in policies
+    assert "if or (not $forConnectors) $inUse" in policies
 
 
 def test_secrets_are_references_never_values():
@@ -436,3 +452,26 @@ def test_chart_refuses_open_network_policies_and_mode_overrides():
     assert override.returncode != 0 and "AIPLANE_MODE" in override.stderr
     no_bridge_url = helm("template", "aiplane", *platform, "--set", "config.centrifugoApiUrl=")
     assert no_bridge_url.returncode != 0 and "centrifugoApiUrl" in no_bridge_url.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_connector_egress_is_rendered_only_with_manifests():
+    def job_and_chat_ports(*extra: str) -> list[set[int]]:
+        args = [str(CHART), "-f", str(CHART / "values-onprem.yaml"), *HELM_SETS, *extra]
+        rendered = helm("template", "aiplane", *args)
+        assert rendered.returncode == 0, rendered.stderr
+        policies = {
+            d["metadata"]["name"]: d
+            for d in yaml.safe_load_all(rendered.stdout)
+            if d and d["kind"] == "NetworkPolicy"
+        }
+        return [
+            {p["port"] for rule in policies[f"aiplane-{name}"]["spec"]["egress"] for p in rule["ports"]}
+            for name in ("job-api", "chat-api")
+        ]
+
+    job, chat = job_and_chat_ports()
+    assert not {443, 5432} & job
+    assert 5432 in chat
+    job, _ = job_and_chat_ports("--set-string", "files.connectorManifests.m\\.yaml=name: m")
+    assert {443, 5432} <= job

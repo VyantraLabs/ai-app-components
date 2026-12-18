@@ -26,6 +26,7 @@ from .settings import Settings, SettingsError, load_settings
 if TYPE_CHECKING:
     from ..connectors.harness import DefaultConnectorHarness
     from ..core.ports import DocumentSource
+    from ..genflow.deps import GenflowDeps
     from ..retrieval.service import RetrievalService
     from ..retrieval.sources import IdentityMap, SourceStore
 
@@ -63,6 +64,20 @@ def source_sync(
     return [SourceSyncWorkflow], source_sync_activities(SourceServiceSyncer(service, store))
 
 
+def _build_source_sync(res: Resources, deps: GenflowDeps) -> tuple[list[type], list[Callable[..., Any]]]:
+    connectors = res.connectors
+    if connectors is None:
+        return [], []
+    from ..retrieval.sources import InMemorySourceStore, StaticIdentityMap
+    from ..retrieval.sources.pgstore import PostgresSourceStore
+
+    store = (
+        PostgresSourceStore(connection_factory=res.pg_pool.connection) if res.pg_pool else InMemorySourceStore()
+    )
+    log.warning("no identity map is configured: access mirrored from a source is visible to nobody")
+    return source_sync(connectors.harness, store, deps.retriever, deps.documents, StaticIdentityMap())
+
+
 async def build(settings: Settings, pool: str, *, temporal: Client | None = None) -> tuple[list[Worker], Resources]:
     """`temporal` is the one test seam: Temporal has no in-memory stand-in."""
     if pool not in POOLS:
@@ -73,9 +88,12 @@ async def build(settings: Settings, pool: str, *, temporal: Client | None = None
     async with compose.closes_on_error(res):
         deps = await compose.build_genflow_deps(res)
         client = temporal if temporal is not None else await compose.connect_temporal(res, lazy=False)
+        workflows, activities = [], []
+        if INGEST_QUEUE in POOLS[pool]:
+            workflows, activities = _build_source_sync(res, deps)
         workers = build_workers(
             client, deps, POOLS[pool], settings.worker_max_concurrent_activities,
-            graceful_shutdown_timeout(settings, pool),
+            graceful_shutdown_timeout(settings, pool), workflows, activities,
         )
     return workers, res
 

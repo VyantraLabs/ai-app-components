@@ -29,6 +29,12 @@ ROLE_GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "ai_conversation_turns": ("SELECT", "INSERT"),
         **_CONNECTOR_TABLES,
     },
+    "aiplane_job": {  # the source routes: register, freeze and read; ingest and sync run on the worker
+        "ai_sources": _UPSERT,
+        "ai_connections": _READ,
+        "ai_connector_audit": _CONNECTOR_TABLES["ai_connector_audit"],
+        "ai_manifest_approvals": _READ,
+    },
     "aiplane_worker": {
         **{t: _WRITE for t in _CHUNKS},
         "ai_activity_cache": _UPSERT,

@@ -95,6 +95,7 @@ def create_app(
             "tenant_id": who.tenant_id,  # always from the verified identity, never from the body
             "user_id": who.user_id,
             "session_id": body.session_id or who.session_id,
+            "roles": who.roles,
         }
         try:
             arg = _INPUT_MODELS[body.type].model_validate(fields)

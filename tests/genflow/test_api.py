@@ -154,3 +154,12 @@ async def test_validation_errors(http):
     assert bad_key.status_code == 422
     bad_inputs = await http.post("/v1/jobs", json={**BODY, "inputs": {}}, headers=auth())
     assert bad_inputs.status_code == 422
+
+
+async def test_roles_come_from_the_verified_token_not_the_body(temporal):
+    who = ident("ta").model_copy(update={"roles": ["member"]})
+    app = create_app(temporal, InMemoryTokenVerifier({"tok-a": who}))
+    inputs = {"doc_ids": ["d1"], "persona_ids": ["p"], "agenda_items": [], "roles": ["admin"]}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        r = await c.post("/v1/jobs", json={"type": "insights", "idempotency_key": "r", "inputs": inputs}, headers=auth())
+    assert r.status_code == 202 and temporal.start_calls[0]["arg"].roles == ["member"]

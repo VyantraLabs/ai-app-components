@@ -8,8 +8,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import timedelta
+from typing import Any
 
 from temporalio.client import Client
 from temporalio.contrib.pydantic import pydantic_data_converter
@@ -17,7 +18,7 @@ from temporalio.worker import Worker
 
 from .activities import GenflowActivities
 from .deps import GenflowDeps
-from .policies import ALL_QUEUES, sandbox_runner
+from .policies import ALL_QUEUES, INGEST_QUEUE, sandbox_runner
 from .workflows import ALL_WORKFLOWS
 
 log = logging.getLogger("aiplane.genflow")
@@ -33,11 +34,15 @@ def build_workers(
     queues: Sequence[str] = ALL_QUEUES,
     max_concurrent_activities: int | None = None,
     graceful_shutdown_timeout: timedelta = timedelta(0),
+    ingest_workflows: Sequence[type] = (),
+    ingest_activities: Sequence[Callable[..., Any]] = (),
 ) -> list[Worker]:
     activities = GenflowActivities(deps).all()
     return [
         Worker(
-            client, task_queue=q, workflows=ALL_WORKFLOWS, activities=activities,
+            client, task_queue=q,
+            workflows=[*ALL_WORKFLOWS, *(ingest_workflows if q == INGEST_QUEUE else ())],
+            activities=[*activities, *(ingest_activities if q == INGEST_QUEUE else ())],
             workflow_runner=sandbox_runner(), max_concurrent_activities=max_concurrent_activities,
             graceful_shutdown_timeout=graceful_shutdown_timeout,
         )

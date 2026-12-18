@@ -124,12 +124,23 @@ def test_worker_role_writes_chunks_cache_trees_and_sources_and_reads_segments(da
         assert denied(conn, "SELECT * FROM ai_conversations")
 
 
-@pytest.mark.parametrize("role", ["aiplane_retrieval", "aiplane_chat", "aiplane_worker"])
-def test_row_level_security_still_binds_the_granted_roles(database, role):
+@pytest.mark.parametrize(
+    ("role", "table"),
+    [
+        ("aiplane_retrieval", "ai_chunks"),
+        ("aiplane_chat", "ai_chunks"),
+        ("aiplane_worker", "ai_chunks"),
+        ("aiplane_job", "ai_connector_audit"),  # the job role has no grant on chunks
+    ],
+)
+def test_row_level_security_still_binds_the_granted_roles(database, role, table):
+    count = sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))
+    with connect_as(database, role) as own_tenant:
+        assert own_tenant.execute(count).fetchone()[0] > 0
     with connect_as(database, role, tenant="t2") as other_tenant:
-        assert other_tenant.execute("SELECT count(*) FROM ai_chunks").fetchone()[0] == 0
+        assert other_tenant.execute(count).fetchone()[0] == 0
     with connect_as(database, role, tenant=None) as no_tenant:
-        assert no_tenant.execute("SELECT count(*) FROM ai_chunks").fetchone()[0] == 0
+        assert no_tenant.execute(count).fetchone()[0] == 0
 
 
 def test_rls_refuses_a_write_into_another_tenant_even_with_the_privilege(database):
@@ -144,3 +155,16 @@ async def test_a_role_that_does_not_exist_is_skipped_and_logged(database, monkey
     with caplog.at_level(logging.WARNING, logger="aiplane.services.migrate"):
         await grants.apply_grants(database)
     assert "aiplane_absent_role does not exist" in caplog.text
+
+
+def test_job_role_registers_sources_and_appends_audit_and_nothing_else(database):
+    with connect_as(database, "aiplane_job") as conn:
+        conn.execute("INSERT INTO ai_sources (tenant_id, source_id, ref, registered_by) VALUES ('t1', 'j', '{}', 'u')")
+        conn.execute("UPDATE ai_sources SET frozen_at = 1 WHERE source_id = 'j'")
+        conn.execute("SELECT * FROM ai_connections")
+        conn.execute(AUDIT)
+        assert denied(conn, "DELETE FROM ai_sources")
+        assert denied(conn, "DELETE FROM ai_connections")
+        assert denied(conn, "UPDATE ai_connector_audit SET outcome = 'x'")
+        assert denied(conn, "SELECT * FROM ai_chunks")
+        assert denied(conn, "SELECT * FROM ai_source_items")

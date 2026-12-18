@@ -45,6 +45,10 @@ spec:
         - {port: 53, protocol: UDP}
         - {port: 53, protocol: TCP}
     {{- range $c.egress }}
+    {{- /* Rules that serve only connectors stay closed while they are off; a vault secret store shares the connector rule. */}}
+    {{- $forConnectors := or (eq . "connectors") (and (eq $name "job-api") (eq . "postgres")) }}
+    {{- $inUse := or $.Values.files.connectorManifests (and (eq . "connectors") $.Values.config.secretStore) }}
+    {{- if or (not $forConnectors) $inUse }}
     {{- $target := index $.Values.network.egress . }}
     {{- include "aiplane.requireDestination" (dict "name" . "target" $target) }}
     - ports:
@@ -52,6 +56,7 @@ spec:
       {{- with $target.to }}
       to: {{- toYaml . | nindent 8 }}
       {{- end }}
+    {{- end }}
     {{- end }}
     {{- with $.Values.network.extraEgress }}
     {{- toYaml . | nindent 4 }}

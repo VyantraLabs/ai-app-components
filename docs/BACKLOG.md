@@ -46,9 +46,10 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 
 ## Phase 4: scheduled sync and source registration (decided 2026-12-18, see DECISIONS)
 
-- [ ] **T22 App-only identity for scheduled sync** (implementer). Manifests gain an optional app-only credential (client credentials) used only when the caller is the scheduled sync; Microsoft 365 uses `Sites.Selected`, Google Workspace a service account on named shared drives. The harness refuses the app-only credential for any interactive call. Done: tests prove interactive calls never use it, scheduled sync never uses a user token, and the audit record shows which identity was used.
-- [ ] **T23 Wire scheduled sync into the ingest worker** (implementer). Register `SourceSyncWorkflow` and its activities; build the syncer with the app-only identity; create the schedule on registration, remove it on freeze. Done: worker test; a failed sync leaves the cursor unchanged; README item 11 updated.
-- [ ] **T24 Source endpoints on the job API** (implementer). `POST /v1/sources`, `POST /v1/sources/{id}/sync`, `POST /v1/sources/{id}/freeze`, `GET /v1/sources/{id}`; identity from the verified token; a link the caller cannot open is refused. Done: API tests including tenant isolation.
+- [x] **T22 App-only identity for scheduled sync** (implementer). Manifests gain an optional app-only credential (client credentials) used only when the caller is the scheduled sync; Microsoft 365 uses `Sites.Selected`, Google Workspace a service account on named shared drives. The harness refuses the app-only credential for any interactive call. Done: tests prove interactive calls never use it, scheduled sync never uses a user token, and the audit record shows which identity was used.
+- [x] **T23 Wire scheduled sync into the ingest worker** (implementer). Register `SourceSyncWorkflow` and its activities; build the syncer with the app-only identity; create the schedule on registration, remove it on freeze. Done: worker test; a failed sync leaves the cursor unchanged; README item 11 updated.
+  Status: wired; synced content stays invisible until an identity map is configured
+- [x] **T24 Source endpoints on the job API** (implementer). `POST /v1/sources`, `POST /v1/sources/{id}/sync`, `POST /v1/sources/{id}/freeze`, `GET /v1/sources/{id}`; identity from the verified token; a link the caller cannot open is refused. Done: API tests including tenant isolation.
 
 ## Open decisions that need the user
 

@@ -194,6 +194,14 @@ UNVERIFIED:
 - AWS: the error code for a missing secret on `get_secret_value` (`ResourceNotFoundException`, taken from the DeleteSecret page and botocore, not confirmed for each call); whether `create_secret` right after a forced delete needs retries.
 - Vault: any limit on path length or characters (the KV v2 page states none; the digest paths are 73+ characters of `[A-Za-z0-9_/-]`); that a missing path answers 404 (hvac `InvalidPath`) on read and that deleting a missing path is not an error; the token-expiry retry on 403 against a real Vault.
 
+## App-only connections for scheduled sync
+
+Scheduled sync uses a second manifest per provider, not an app-only field on the delegated one: `m365_app` and `google_workspace_app` (auth_mode `service_account`, flow `client_credentials`, read operations only). A tenant enables it as a connection with `allowed_roles []`, so no interactive caller can use it. The delegated connection names it in `settings.sync_connection_id`; both must agree on `domain` and `entra_tenant`. Google service accounts use the JWT-bearer grant when `{secret_ref}/private_key` exists.
+
+The interactive harness refuses app-only connections. Only `harness.scheduled_view()`, called from `services/worker.py`, uses them.
+
+These manifests fail conformance by design, and the approval path for them is undecided, so they cannot be approved yet. See `docs/DECISIONS.md`, 2026-12-19.
+
 ## Conformance kit
 
 ```python

@@ -235,13 +235,15 @@ Retrieval stays in-process in the chat API and the workers. They need PostgreSQL
 | Process | Module | Command | Extras for its image | Port | Scales on |
 | --- | --- | --- | --- | --- | --- |
 | retrieval API | `aiplane.services.retrieval_api` | `python -m aiplane.services.retrieval_api` | retrieval | 8080 | HPA, CPU |
-| job API | `aiplane.services.job_api` | `python -m aiplane.services.job_api` | genflow, limiter | 8080 | HPA, CPU |
+| job API | `aiplane.services.job_api` | `python -m aiplane.services.job_api` | genflow, limiter, connectors | 8080 | HPA, CPU |
 | chat API | `aiplane.services.chat_api` | `python -m aiplane.services.chat_api` | agents, retrieval, ctxbuild, limiter, realtime, connectors | 8080 | HPA, CPU |
 | interactive worker | `aiplane.services.worker` | `python -m aiplane.services.worker interactive` | genflow, retrieval, ctxbuild, limiter, bus, connectors | 8081 health | KEDA, `aiplane-interactive` backlog |
 | bulk worker | same | `python -m aiplane.services.worker bulk` | same | 8081 | KEDA, `aiplane-bulk` backlog |
 | ingest worker | same | `python -m aiplane.services.worker ingest` | same (+ `parsing` after T16) | 8081 | KEDA, `aiplane-ingest` backlog |
 | bus-to-realtime bridge | `aiplane.services.bridge` | `python -m aiplane.services.bridge` | realtime, bus, limiter | 8081 | fixed 2 replicas |
 | schema migration | `aiplane.services.migrate` | `python -m aiplane.services.migrate` | retrieval, genflow, speech, connectors, agents | none | Helm pre-install/pre-upgrade Job |
+
+2026-12-19: job API gains connector access for source routes; database role aiplane_job; Secret aiplane-job-db.
 
 `python -m aiplane.services.worker all` runs every queue in one process for small installs. APIs run one uvicorn process per pod (`uvicorn.Server` started from `main()`, no `--workers`); scale by replicas. `migrate` runs `PostgresChunkStore.create_schema(embedding_dim)`, `PostgresActivityCache.ensure_schema()` and, after T9, the store schemas, as the owner role; services never create schema.
 
@@ -355,3 +357,11 @@ Decision:
 - Tests (`tests/connectors/test_bindings_a2a.py`, fake agent in `protocol_fakes.py`): `run_conformance` all ok; exact headers and body (ROLE_USER, returnImmediately false, unique messageId, taskId/contextId/tenant only when set); a message result; completed with artifacts; input_required on an action gives passages and next_cursor, and on a search raises with no remote text; a search tool from `ConnectorToolProvider` called with `{"query": ...}` passes validation; failed and working raise without remote text; both task and message raise; -32009 gives the code only with no token in the error or caplog; config-check failures raise before any request.
 
 Consequences: `executor_for("a2a")` returns `A2aExecutor()`. A timed-out call leaves the remote task running (no task id is known, so it is not cancelled). Reverse (add `returnImmediately` plus `GetTask` polling from a workflow, and `CancelTask` on timeout) when agents run longer than an operation timeout. The card can be pinned later the same way as MCP definitions if card drift starts to matter.
+
+## 2026-12-19 App-only identity for scheduled sync, without a contract change
+
+Context: T22 to T24. The 2026-12-18 decision moved scheduled sync to an app-only identity. Its line "manifests gain an optional app-only credential" is not approval to edit connectors/contracts.py, and one OAuthConfig holds only one flow and scope list.
+Decision: each provider gets a second manifest (m365_app, google_workspace_app), auth_mode service_account, flow client_credentials, read operations only. A tenant enables it as a connection with allowed_roles []; the delegated connection names it in settings.sync_connection_id, and both must agree on domain and entra_tenant. The interactive harness refuses app-only connections. Only harness.scheduled_view(), called solely from services/worker.py, uses them: no user token, no actions, no role check, audited as __source_sync__. Google service accounts use the JWT-bearer grant when {ref}/private_key exists. Assigned link and connector sources are refused on a schedule. The job API never ingests or syncs in-process.
+Options rejected: an app-only field on ConnectorManifest (fixed-contract change); a "scheduled" flag or reserved role (any caller could set it).
+Consequences: no contract change. Admins create and pair app connections and approve the new manifests.
+Reverse if: pairings must be enforced by type, or a feature needs app-only access interactively (both need the user).

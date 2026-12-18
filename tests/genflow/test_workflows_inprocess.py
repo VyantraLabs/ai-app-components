@@ -292,3 +292,18 @@ def test_every_workflow_has_status_and_cancel(wf_cls):
     assert wf.status().state == "queued"
     wf.cancel()
     assert wf._t.cancelled
+
+
+async def test_insights_hands_the_job_roles_to_each_insight_activity(monkeypatch, acts, stack):
+    shim = install(monkeypatch, acts, "t1:insights:k")
+    seen = []
+    execute = shim.execute_activity_method
+
+    async def record(method, *a, args=(), **kw):
+        if method.__name__ == "generate_insight":
+            seen.append(args[-2:])
+        return await execute(method, *a, args=args, **kw)
+
+    shim.execute_activity_method = record
+    await InsightsWorkflow().run(insights_input(roles=["member"]))
+    assert seen and all(pair == ["u1", ["member"]] for pair in seen)
