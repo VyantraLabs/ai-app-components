@@ -1,21 +1,234 @@
-"""Job API process: start, inspect and cancel generation jobs. Run with `python -m aiplane.services.job_api`."""
+"""Job API process: generation jobs and source endpoints. Run with `python -m aiplane.services.job_api`.
+
+The source routes only register, schedule, freeze and read: ingest and sync run on the ingest
+worker. They are mounted when connector manifests and a platform config are configured.
+"""
 from __future__ import annotations
 
-from fastapi import FastAPI
-from temporalio.client import Client
+import logging
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from temporalio.client import Client
+from temporalio.service import RPCError, RPCStatusCode
+
+from ..connectors.contracts import (
+    AuthorizationRequired,
+    ConnectorDenied,
+    ConnectorError,
+)
+from ..connectors.errors import InvalidArguments, RateLimitExceeded, UpstreamError
+from ..core.models import Identity
+from ..core.ports import TokenVerifier
 from ..genflow.api import create_app
+from ..genflow.source_sync import ensure_schedule, remove_schedule, schedule_id
 from . import compose, jobwatch
 from .compose import Resources
 from .health import add_health_routes
 from .serve import run_api, run_main
 from .settings import Settings
 
+if TYPE_CHECKING:
+    from ..core.adapters.registry import HostPorts
+    from ..retrieval.sources import RegisteredSource, SourceRef, SourceService
+
+    LinkCheck = Callable[[SourceRef, Identity, str], Awaitable[object]]
+
+log = logging.getLogger("aiplane.services.job_api")
+
 REQUIRED = ("host_ports_path", "temporal_address", "redis_url")
+SYNC_INTERVAL_S = 3600
+T = TypeVar("T")
+
+# Why each of these is refused; the only registration that works end to end is a mirrored link.
+_REFUSED_KINDS = {
+    "connector": "connector items only support assigned access, which scheduled sync refuses",
+    "upload": "uploads cannot be registered here: the host cannot check that the caller may open the document",
+    "storage": "storage sources have no adapter configured",
+}
+_REFUSED_MODES = {
+    "assigned": "assigned access is refused by scheduled sync for links and connector items",
+    "verify_at_query": "verify_at_query is not offered: access is not checked at query time in this deployment",
+}
 
 
-async def build_app(settings: Settings, *, temporal: Client | None = None) -> tuple[FastAPI, Resources]:
-    """`temporal` is the one test seam: Temporal has no in-memory stand-in."""
+class LinkOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recursive: bool = True
+    include_globs: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=20)
+    max_items: int = Field(500, ge=1, le=500)
+
+
+class SourceCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str = "link"
+    uri: str = Field(min_length=1, max_length=2048)
+    connection_id: str | None = None
+    access_mode: str = "mirror"
+    options: LinkOptions = Field(default_factory=LinkOptions)
+
+
+def _view(source: RegisteredSource) -> dict[str, Any]:
+    ref = source.ref
+    return {
+        "source_id": source.source_id, "kind": ref.kind, "uri": ref.uri, "connection_id": ref.connection_id,
+        "access_mode": ref.access_mode, "collection_id": ref.collection_id,
+        # the PostgreSQL store does not keep `status`, so frozen is read from `frozen_at`
+        "status": "frozen" if source.frozen_at is not None else source.status,
+        "frozen_at": source.frozen_at, "last_sync_at": source.last_sync_at,
+    }
+
+
+def source_router(
+    service: SourceService, check: LinkCheck, temporal: Client, token_verifier: TokenVerifier
+) -> APIRouter:
+    """`check` raises unless the caller can open the link with their own token and connection role."""
+    from ..retrieval.sources import SourceRef
+
+    router = APIRouter(prefix="/v1/sources")
+
+    async def caller(authorization: str | None = Header(default=None)) -> tuple[Identity, str]:
+        if not authorization or not authorization.lower().startswith("bearer "):
+            raise HTTPException(401, "missing bearer token")
+        token = authorization[7:].strip()
+        try:
+            return await token_verifier.verify(token), token
+        except PermissionError:
+            raise HTTPException(401, "invalid token") from None
+
+    # A default, not a local Annotated alias: postponed annotations cannot resolve a local name.
+    signed_in = Depends(caller)
+
+    async def owned(source_id: str, who: Identity) -> RegisteredSource:
+        """The caller's own source, or the same 404 whether it is missing or someone else's."""
+        try:
+            source = await service.get(source_id, who)
+        except KeyError:
+            source = None
+        if source is None or source.registered_by != who.user_id:
+            raise HTTPException(404, "source not found")
+        return source
+
+    async def opening(call: Awaitable[T]) -> T:
+        # Exception text from a connector is never echoed: it may describe the upstream response.
+        try:
+            return await call
+        except AuthorizationRequired as exc:
+            raise HTTPException(
+                403, {"error": "authorization_required", "authorize_url": exc.authorize_url}
+            ) from None
+        except (ConnectorDenied, PermissionError):
+            raise HTTPException(403, "the link cannot be opened") from None
+        except UpstreamError as exc:
+            if exc.status in (400, 401, 403, 404, 410):
+                raise HTTPException(403, "the link cannot be opened") from None
+            raise HTTPException(502, "the source system did not answer") from None
+        except RateLimitExceeded:
+            raise HTTPException(429, "too many requests to the source system") from None
+        except InvalidArguments:
+            raise HTTPException(422, "the link is not valid for this connector") from None
+        except ConnectorError:
+            raise HTTPException(502, "the source system did not answer") from None
+        except ValidationError:
+            raise  # a ValueError whose text quotes its input
+        except ValueError as exc:  # the source layer's own fixed messages
+            raise HTTPException(422, str(exc)) from None
+
+    @router.post("", status_code=201)
+    async def create_source(body: SourceCreate, auth: tuple[Identity, str] = signed_in) -> dict[str, Any]:
+        who, token = auth
+        if reason := _REFUSED_KINDS.get(body.kind) or _REFUSED_MODES.get(body.access_mode):
+            raise HTTPException(422, reason)
+        if body.kind != "link" or body.access_mode != "mirror":
+            raise HTTPException(422, "only kind 'link' with access_mode 'mirror' is supported")
+        ref = SourceRef(
+            kind="link", uri=body.uri, connection_id=body.connection_id, access_mode="mirror",
+            options=body.options.model_dump(),
+        )
+        # A repeat (including a retry after the schedule failed below) reuses the stored source.
+        # shortcut: scans the tenant's sources and two concurrent posts can still make two;
+        # a unique key in the store fixes both.
+        source = next(
+            (s for s in await service.list(who)
+             if s.registered_by == who.user_id and s.ref == ref and s.frozen_at is None),
+            None,
+        )
+        if source is None:
+            source = await opening(service.register(ref, who, token))
+        else:  # the caller may have lost access since; do not restart the sync for them
+            await opening(check(ref, who, token))
+        try:
+            await ensure_schedule(temporal, who.tenant_id, source.source_id, SYNC_INTERVAL_S)
+        except (RPCError, RuntimeError) as exc:  # RuntimeError: the lazy client cannot connect
+            log.warning("scheduling source %s failed: %s", source.source_id, type(exc).__name__)
+            raise HTTPException(503, "registered but not scheduled; send the same request again") from None
+        return _view(source)
+
+    @router.get("/{source_id}")
+    async def get_source(source_id: str, auth: tuple[Identity, str] = signed_in) -> dict[str, Any]:
+        return _view(await owned(source_id, auth[0]))
+
+    @router.post("/{source_id}/sync", status_code=202)
+    async def sync_source(source_id: str, auth: tuple[Identity, str] = signed_in) -> dict[str, Any]:
+        who = auth[0]
+        if (await owned(source_id, who)).frozen_at is not None:
+            raise HTTPException(409, "source is frozen")
+        try:
+            await temporal.get_schedule_handle(schedule_id(who.tenant_id, source_id)).trigger()
+        except (RPCError, RuntimeError) as exc:
+            if not (isinstance(exc, RPCError) and exc.status == RPCStatusCode.NOT_FOUND):
+                log.warning("triggering source %s failed: %s", source_id, type(exc).__name__)
+                raise HTTPException(503, "sync not requested; send the same request again") from None
+            raise HTTPException(409, "source has no sync schedule; register the link again") from None
+        return {"source_id": source_id, "requested": "sync"}
+
+    @router.post("/{source_id}/freeze")
+    async def freeze_source(source_id: str, auth: tuple[Identity, str] = signed_in) -> dict[str, Any]:
+        who = auth[0]
+        await owned(source_id, who)
+        source = await service.freeze(source_id, who)
+        try:
+            await remove_schedule(temporal, who.tenant_id, source_id)
+        except (RPCError, RuntimeError) as exc:
+            log.warning("unscheduling source %s failed: %s", source_id, type(exc).__name__)
+            raise HTTPException(503, "frozen but still scheduled; send the same request again") from None
+        return _view(source)
+
+    return router
+
+
+async def _build_sources(res: Resources, ports: HostPorts) -> tuple[SourceService, LinkCheck] | None:
+    if res.settings.connector_manifest_dir is None or res.settings.config_path is None:
+        return None
+    from ..retrieval.sources import (
+        ConnectorLinkAdapter,
+        InMemorySourceStore,
+        StaticIdentityMap,
+    )
+    from ..retrieval.sources.pgstore import PostgresSourceStore
+    from ..wiring import build_source_service
+
+    pool = await compose.open_pg_pool(res)
+    connectors = await compose.build_connectors(res, compose.build_secret_store(res), pool)
+    assert connectors is not None  # the manifest dir is set
+    store = PostgresSourceStore(connection_factory=pool.connection) if pool else InMemorySourceStore()
+    # No retrieval service and an empty identity map: both are used only by ingest and sync, which
+    # run on the worker, so this process needs no gateway and no access to the chunk tables.
+    service = build_source_service(
+        connectors.harness, store, None, ports.document_source, StaticIdentityMap()  # type: ignore[arg-type]
+    )
+    return service, ConnectorLinkAdapter(connectors.harness).resolve
+
+
+async def build_app(
+    settings: Settings, *, temporal: Client | None = None,
+    sources: tuple[SourceService, LinkCheck] | None = None,
+) -> tuple[FastAPI, Resources]:
+    """Test seams: `temporal` (Temporal has no in-memory stand-in) and `sources`."""
     if settings.mode == "production":
         settings.require(*REQUIRED)
     res = Resources(settings)
@@ -26,6 +239,9 @@ async def build_app(settings: Settings, *, temporal: Client | None = None) -> tu
         client = temporal if temporal is not None else await compose.connect_temporal(res)
         on_created = jobwatch.remember(redis) if redis is not None else None
         app = create_app(client, ports.token_verifier, on_job_created=on_created)
+        built = sources if sources is not None else await _build_sources(res, ports)
+        if built is not None:
+            app.include_router(source_router(*built, client, ports.token_verifier))
         add_health_routes(app, res)
     return app, res
 

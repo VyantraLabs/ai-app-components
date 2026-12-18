@@ -25,7 +25,10 @@ from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import Worker
 
 import aiplane.genflow.source_sync as ss
-from aiplane.connectors.contracts import OperationResult
+from aiplane.connectors.contracts import Connection, OperationResult
+from aiplane.connectors.harness import DefaultConnectorHarness, InMemoryAuditSink
+from aiplane.connectors.manifests import load_manifest
+from aiplane.connectors.registry import InMemoryConnectionStore, ManifestRegistry
 from aiplane.genflow.activities import GenflowActivities
 from aiplane.genflow.policies import INGEST_QUEUE, sandbox_runner
 from aiplane.genflow.source_sync import (
@@ -39,13 +42,21 @@ from aiplane.genflow.source_sync import (
     schedule_id,
     source_sync_activities,
 )
-from aiplane.retrieval.sources import SourceRef
+from aiplane.retrieval.sources import (
+    ConnectorLinkAdapter,
+    IntakePolicy,
+    SourceRef,
+    SourceService,
+)
 from aiplane.wiring import SourceServiceSyncer
 
 # The source tests' world builder lives next to them and is not a package.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sources"))
 from src_fakes import md
 from src_world import ALICE, FOLDER_URL, World
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "connectors"))
+from connectors_helpers import StubBroker
 
 TENANT = "t1"
 
@@ -90,11 +101,11 @@ async def test_activity_returns_the_outcome():
 
 
 async def test_activity_turns_a_refusal_into_a_non_retryable_error():
-    acts = SourceSyncActivities(ScriptedSyncer(SyncRefused("no_user_token")))
+    acts = SourceSyncActivities(ScriptedSyncer(SyncRefused("not_authorised")))
     with pytest.raises(ApplicationError) as err:
         await ActivityEnvironment().run(acts.sync_source, TENANT, "s1")
     assert err.value.non_retryable and err.value.type == "SyncRefused"
-    assert "no_user_token" in str(err.value)
+    assert "not_authorised" in str(err.value)
 
 
 async def test_activity_lets_other_errors_through_for_retry():
@@ -192,27 +203,17 @@ def link_ref() -> SourceRef:
     return SourceRef(kind="link", uri=FOLDER_URL, connection_id="c-m365")
 
 
-async def registered_world(tokens: dict[str, str | None]):
+async def registered_world():
     world = World()
     world.folder()
     src = await world.service.register(link_ref(), ALICE)
     await world.service.ingest(src.source_id, ALICE)
-    asked: list[tuple[str, str]] = []
-
-    async def lookup(tenant_id, user_id):
-        asked.append((tenant_id, user_id))
-        return tokens.get(user_id)
-
-    return world, src, SourceServiceSyncer(world.service, world.store, lookup), asked
+    return world, src, SourceServiceSyncer(world.service, world.store)
 
 
-async def test_sync_runs_as_the_registering_user_with_their_token(monkeypatch, stack):
-    world, src, syncer, asked = await registered_world({"alice": "tok-alice", "bob": "tok-bob"})
-    h = world.harness
-    h.update("f1", md("Revenue changed"), "e-f1-2")
-    h.delta_script = [OperationResult(connector="m365", operation="delta",
-                                      files=[h.files["m365"]["f1"]], next_cursor="cur-2")]
-    seen = []
+def spy_on(world) -> list[tuple[str, str | None]]:
+    """Record the identity and user token of every connector call from here on."""
+    seen: list[tuple[str, str | None]] = []
     original = world.harness.invoke
 
     async def spy(identity, *args, user_token=None, **kw):
@@ -220,28 +221,44 @@ async def test_sync_runs_as_the_registering_user_with_their_token(monkeypatch, s
         return await original(identity, *args, user_token=user_token, **kw)
 
     world.harness.invoke = spy
+    return seen
+
+
+async def test_sync_runs_as_the_sync_identity_without_a_user_token(monkeypatch, stack):
+    world, src, syncer = await registered_world()
+    h = world.harness
+    h.update("f1", md("Revenue changed"), "e-f1-2")
+    h.delta_script = [OperationResult(connector="m365", operation="delta",
+                                      files=[h.files["m365"]["f1"]], next_cursor="cur-2")]
+    seen = spy_on(world)
     _, _, run = run_workflow(monkeypatch, stack, syncer, src.source_id)
     res = await run
     assert res.state == "completed" and res.outcome.counts.get("ingested") == 1
-    assert asked == [("t1", "alice")]
-    assert seen and set(seen) == {("alice", "tok-alice")}
+    assert seen and set(seen) == {("__source_sync__", None)}  # never the registering user
     assert await world.has(ALICE, "Revenue changed")
 
 
-async def test_no_user_token_fails_closed_without_touching_the_source(monkeypatch, stack):
-    world, src, syncer, asked = await registered_world({"bob": "tok-bob"})  # no token for alice
-    calls_before = len(world.harness.calls)
-    shim, _, run = run_workflow(monkeypatch, stack, syncer, src.source_id)
+async def test_a_service_on_the_interactive_harness_fails_closed_without_any_token(monkeypatch, stack):
+    """A mis-wired syncer has no roles and no user token, so the real harness refuses it."""
+    world, src, _ = await registered_world()
+    manifest = load_manifest(Path(__file__).parents[2] / "config" / "connectors" / "m365.yaml")
+    registry = ManifestRegistry()
+    registry.approve(manifest, "admin")
+    broker, audit = StubBroker(), InMemoryAuditSink()
+    harness = DefaultConnectorHarness(registry, InMemoryConnectionStore([Connection(
+        connection_id="c-m365", tenant_id=TENANT, connector="m365", version="1", allowed_roles=["member"],
+    )]), broker, audit)
+    service = SourceService(world.retrieval, {"link": ConnectorLinkAdapter(harness)}, world.store, world.map,
+                            IntakePolicy())
+    shim, _, run = run_workflow(monkeypatch, stack, SourceServiceSyncer(service, world.store), src.source_id)
     res = await run
-    assert res.state == "failed" and "no_user_token" in res.error
-    assert shim.attempts["sync_source"] == 1
-    assert asked == [("t1", "alice")]  # never asked for anyone else's token
-    assert len(world.harness.calls) == calls_before  # no connector call was made
+    assert res.state == "failed" and shim.attempts["sync_source"] >= 1
+    assert broker.calls == [] and all(r.outcome == "denied" for r in audit.records)
 
 
 async def test_denied_access_is_refused_not_retried(monkeypatch, stack):
-    world, src, syncer, _ = await registered_world({"alice": "tok-alice"})
-    world.harness.denied_users.add("alice")
+    world, src, syncer = await registered_world()
+    world.harness.denied_users.add("__source_sync__")
     shim, _, run = run_workflow(monkeypatch, stack, syncer, src.source_id)
     res = await run
     assert res.state == "failed" and "not_authorised" in res.error
@@ -249,46 +266,50 @@ async def test_denied_access_is_refused_not_retried(monkeypatch, stack):
 
 
 async def test_unknown_source_is_refused(monkeypatch, stack):
-    _, _, syncer, _ = await registered_world({"alice": "tok-alice"})
+    _, _, syncer = await registered_world()
     _, _, run = run_workflow(monkeypatch, stack, syncer, "nope")
     res = await run
     assert res.state == "failed" and "source_not_found" in res.error
 
 
 async def test_another_tenants_source_id_is_refused_as_not_found(monkeypatch, stack):
-    world, src, syncer, asked = await registered_world({"alice": "tok-alice"})
+    world, src, syncer = await registered_world()
     calls_before = len(world.harness.calls)
     shim, _, run = run_workflow(monkeypatch, stack, syncer, src.source_id, tenant_id="t2")  # src belongs to t1
     res = await run
     assert res.state == "failed" and "source_not_found" in res.error
     assert shim.attempts["sync_source"] == 1
-    assert asked == [] and len(world.harness.calls) == calls_before  # no token asked, no connector called
+    assert len(world.harness.calls) == calls_before  # no connector called
 
 
 async def test_a_source_deleted_mid_run_is_refused_not_retried(monkeypatch, stack):
-    world, src, _, _ = await registered_world({"alice": "tok-alice"})
+    world, src, syncer = await registered_world()
+    calls_before = len(world.harness.calls)
+    original = world.store.get_source
 
-    async def lookup_then_delete(tenant_id, user_id):
-        await world.store.delete_source(tenant_id, src.source_id)  # gone between the first read and SourceService.get
-        return "tok-alice"
+    async def read_then_delete(tenant_id, source_id):
+        found = await original(tenant_id, source_id)
+        await world.store.delete_source(tenant_id, source_id)  # gone before SourceService.get reads it again
+        return found
 
-    syncer = SourceServiceSyncer(world.service, world.store, lookup_then_delete)
+    world.store.get_source = read_then_delete
     shim, _, run = run_workflow(monkeypatch, stack, syncer, src.source_id)
     res = await run
     assert res.state == "failed" and "source_not_found" in res.error
-    assert shim.attempts["sync_source"] == 1
+    assert shim.attempts["sync_source"] == 1 and len(world.harness.calls) == calls_before
 
 
-async def test_frozen_source_needs_no_token(monkeypatch, stack):
-    world, src, syncer, asked = await registered_world({})
+async def test_frozen_source_is_not_read(monkeypatch, stack):
+    world, src, syncer = await registered_world()
     await world.service.freeze(src.source_id, ALICE)
+    calls_before = len(world.harness.calls)
     _, _, run = run_workflow(monkeypatch, stack, syncer, src.source_id)
     res = await run
-    assert res.state == "completed" and res.outcome.frozen and asked == []
+    assert res.state == "completed" and res.outcome.frozen and len(world.harness.calls) == calls_before
 
 
 async def test_failed_sync_keeps_the_cursor_until_a_sync_succeeds(monkeypatch, stack):
-    world, src, syncer, _ = await registered_world({"alice": "tok"})
+    world, src, syncer = await registered_world()
     h = world.harness
     assert (await world.service.get(src.source_id, ALICE)).cursor == "cur-next"
 

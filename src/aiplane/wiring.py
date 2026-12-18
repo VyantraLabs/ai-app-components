@@ -6,16 +6,29 @@ pieces in one place and each piece stays independently replaceable.
 """
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from typing import Any
 
-from .connectors.contracts import AuthorizationRequired, ConnectorDenied
+from .connectors.contracts import (
+    AuthorizationRequired,
+    ConnectorDenied,
+    ConnectorHarness,
+)
+from .connectors.harness import SYNC_USER
 from .core.models import DocumentBlob, DocumentTree, Identity, Segment
+from .core.ports import DocumentSource
 from .genflow.ports import AgendaCandidate, AgendaCandidateItem
 from .genflow.source_sync import SyncOutcome, SyncRefused
 from .retrieval.outline import detect_agenda
 from .retrieval.service import RetrievalService
-from .retrieval.sources import SourceService, SourceStore
+from .retrieval.sources import (
+    ConnectorItemAdapter,
+    ConnectorLinkAdapter,
+    IdentityMap,
+    IntakePolicy,
+    SourceService,
+    SourceStore,
+    UploadSourceAdapter,
+)
 
 
 class RetrievalIngestor:
@@ -42,23 +55,31 @@ class RetrievalIngestor:
         )
 
 
+def build_source_service(
+    harness: ConnectorHarness, store: SourceStore, retrieval: RetrievalService, documents: DocumentSource,
+    identity_map: IdentityMap,
+) -> SourceService:
+    """One SourceService for the job API (interactive harness) and the sync worker (scheduled view).
+    Storage sources have no adapter: nothing configures an object store yet."""
+    adapters = {
+        "link": ConnectorLinkAdapter(harness),
+        "connector": ConnectorItemAdapter(harness),
+        "upload": UploadSourceAdapter(documents),
+    }
+    return SourceService(retrieval, adapters, store, identity_map, IntakePolicy())
+
+
 class SourceServiceSyncer:
     """Adapts SourceService to genflow's SourceSyncer port.
 
-    A scheduled sync has no caller, so it runs as the user who registered the source, with that
-    user's delegated token from `user_token_lookup(tenant_id, user_id)`. No token means the sync
-    is refused: there is deliberately no service-account fallback.
+    A scheduled sync has no caller and holds no user token. `service` must be built on
+    `DefaultConnectorHarness.scheduled_view()`, which uses the app-only identity; a service built
+    on the interactive harness is refused there, because the sync identity has no roles.
     """
 
-    def __init__(
-        self,
-        service: SourceService,
-        store: SourceStore,
-        user_token_lookup: Callable[[str, str], Awaitable[str | None]],
-    ):
+    def __init__(self, service: SourceService, store: SourceStore):
         self._service = service
         self._store = store
-        self._user_token = user_token_lookup
 
     async def sync(self, tenant_id: str, source_id: str) -> SyncOutcome:
         source = await self._store.get_source(tenant_id, source_id)
@@ -66,12 +87,12 @@ class SourceServiceSyncer:
             raise SyncRefused("source_not_found")
         if source.frozen_at is not None:
             return SyncOutcome(frozen=True)
-        token = await self._user_token(tenant_id, source.registered_by)
-        if token is None:
-            raise SyncRefused("no_user_token")
-        identity = Identity(tenant_id=tenant_id, user_id=source.registered_by)
+        # The app may list files the registrar cannot open, and assigned access would expose them.
+        if source.ref.access_mode == "assigned" and source.ref.kind in ("link", "connector"):
+            raise SyncRefused("assigned_source_needs_user")
+        identity = Identity(tenant_id=tenant_id, user_id=SYNC_USER)
         try:
-            report = await self._service.sync(source_id, identity, token)
+            report = await self._service.sync(source_id, identity)
         except (AuthorizationRequired, ConnectorDenied, PermissionError) as exc:
             raise SyncRefused("not_authorised") from exc
         except KeyError as exc:  # SourceService.get: the source was deleted after the lookup above

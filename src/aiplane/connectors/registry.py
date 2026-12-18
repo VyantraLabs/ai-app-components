@@ -98,6 +98,10 @@ class ManifestRegistry:
         entry = self._approved.get((name, version))
         return entry[1] if entry else None
 
+    def registered(self, name: str, version: str) -> ConnectorManifest | None:
+        """The known manifest, approved or not. For refusing things; use `get` to call them."""
+        return self._current.get((name, version))
+
     def get(self, name: str, version: str) -> ConnectorManifest:
         key = (name, version)
         manifest = self._current.get(key)

@@ -1,0 +1,144 @@
+# Google Workspace (Drive v3), app-only. Used by the scheduled source sync only; interactive calls
+# are refused. Add the service account as a reader on each synced shared drive. Secrets at
+# {secret_ref}/client_id (the service account email) and {secret_ref}/private_key (PEM).
+# The delegated connection names this one in settings.sync_connection_id.
+name: google_workspace_app
+version: "1"
+title: Google Workspace (app-only, scheduled sync)
+binding: plugin
+plugin_class: "aiplane.connectors.plugins.google_workspace:GoogleWorkspacePlugin"
+base_url: https://www.googleapis.com/drive/v3
+allowed_hosts:
+  - www.googleapis.com
+  - oauth2.googleapis.com
+  - accounts.google.com
+auth_mode: service_account
+oauth:
+  flow: client_credentials
+  token_url: https://oauth2.googleapis.com/token
+  scopes:
+    - https://www.googleapis.com/auth/drive.readonly
+data_classification: confidential
+rate_limit_per_minute: 120
+operations:
+  - name: resolve_link
+    kind: fetch
+    description: Resolve a docs.google.com or drive.google.com link to the file or folder.
+    input_schema:
+      type: object
+      required: [url]
+      additionalProperties: false
+      properties:
+        url: {type: string, minLength: 8, maxLength: 2048}
+    binding_config:
+      handler: resolve_link
+      path: "/files/{item_id}"
+      query:
+        supportsAllDrives: true
+        fields: "id,name,mimeType,size,webViewLink,md5Checksum,version,modifiedTime,parents"
+      response:
+        items: "$"
+        file: &file
+          item_id: id
+          name: name
+          media_type: mimeType
+          size: size
+          web_url: webViewLink
+          etag: "md5Checksum|version"
+          modified_at: modifiedTime
+          is_folder: "eq:mimeType=application/vnd.google-apps.folder"
+          parent_id: "parents[0]"
+
+  - name: list_children
+    kind: list
+    description: List the children of a folder.
+    input_schema:
+      type: object
+      required: [item_id]
+      additionalProperties: false
+      properties:
+        item_id: {type: string, pattern: "^[A-Za-z0-9_-]{1,128}$"}
+        cursor: {type: string, maxLength: 2048}
+    binding_config:
+      path: /files
+      query:
+        q: "'{item_id|gq}' in parents and trashed = false"
+        pageSize: 100
+        pageToken: "{cursor|bare}"
+        supportsAllDrives: true
+        includeItemsFromAllDrives: true
+        fields: "nextPageToken,files(id,name,mimeType,size,webViewLink,md5Checksum,version,modifiedTime,parents)"
+      response:
+        items: files
+        file: *file
+        next_cursor: nextPageToken
+
+  - name: download
+    kind: fetch
+    description: Download a file. Google Docs, Sheets and Slides are exported to docx, xlsx and pptx.
+    timeout_s: 60
+    max_response_bytes: 50000000
+    input_schema:
+      type: object
+      required: [item_id]
+      additionalProperties: false
+      properties:
+        item_id: {type: string, pattern: "^[A-Za-z0-9_-]{1,128}$"}
+    binding_config:
+      handler: download
+
+  - name: permissions
+    kind: fetch
+    description: List who can access a file.
+    input_schema:
+      type: object
+      required: [item_id]
+      additionalProperties: false
+      properties:
+        item_id: {type: string, pattern: "^[A-Za-z0-9_-]{1,128}$"}
+        cursor: {type: string, maxLength: 2048}
+    binding_config:
+      path: "/files/{item_id}/permissions"
+      query:
+        pageSize: 100
+        pageToken: "{cursor|bare}"
+        supportsAllDrives: true
+        fields: "nextPageToken,permissions(id,type,emailAddress,domain,role)"
+      response:
+        items: permissions
+        access: {principal_type: type, principal_id: "emailAddress|domain|id", role: role}
+        next_cursor: nextPageToken
+
+  - name: delta
+    kind: list
+    description: Changes since a cursor. First call without a cursor returns only the start token.
+    timeout_s: 20
+    input_schema:
+      type: object
+      additionalProperties: false
+      properties:
+        cursor: {type: string, maxLength: 2048}
+    binding_config:
+      handler: delta
+      path: /changes
+      query:
+        pageToken: "{cursor|bare}"
+        pageSize: 100
+        includeRemoved: true
+        supportsAllDrives: true
+        includeItemsFromAllDrives: true
+        fields: "nextPageToken,newStartPageToken,changes(removed,fileId,file(id,name,mimeType,size,webViewLink,md5Checksum,version,modifiedTime,parents,trashed))"
+      response:
+        items: changes
+        file:
+          item_id: "file.id|fileId"
+          name: file.name
+          media_type: file.mimeType
+          size: file.size
+          web_url: file.webViewLink
+          etag: "file.md5Checksum|file.version"
+          modified_at: file.modifiedTime
+          is_folder: "eq:file.mimeType=application/vnd.google-apps.folder"
+          parent_id: "file.parents[0]"
+        deleted: {when: "removed|file.trashed", id: "fileId"}
+        next_cursor: {more: nextPageToken, final: newStartPageToken}

@@ -35,7 +35,7 @@ def base(**kw):
 
 def test_shipped_manifests_load_and_validate():
     ms = load_manifests(CONFIG)
-    assert set(ms) == {("m365", "1"), ("google_workspace", "1")}
+    assert set(ms) == {(n, "1") for n in ("m365", "google_workspace", "m365_app", "google_workspace_app")}
 
 
 def test_base_url_host_must_be_allowed():

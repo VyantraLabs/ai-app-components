@@ -1,6 +1,7 @@
 import httpx
 import pytest
 from connectors_helpers import (
+    CONFIG,
     IDENT,
     Drive,
     Graph,
@@ -19,6 +20,7 @@ from aiplane.connectors.contracts import (
     OperationResult,
     OperationSpec,
 )
+from aiplane.connectors.manifests import load_manifest
 from aiplane.connectors.registry import InMemoryConnectionStore, ManifestRegistry
 from aiplane.connectors.tools import ConnectorToolProvider
 from aiplane.core.models import Identity
@@ -205,6 +207,13 @@ async def test_conformance_m365():
 async def test_conformance_google():
     findings = await run_conformance(google_manifest(), GOOGLE_SAMPLES, httpx.MockTransport(Drive()))
     assert failures(findings) == []
+
+
+async def test_conformance_does_not_pass_app_only_manifests_it_cannot_run():
+    robot = load_manifest(CONFIG / "m365_app.yaml")
+    findings = await run_conformance(robot, M365_SAMPLES, httpx.MockTransport(Graph()))
+    assert [f.check for f in failures(findings)] == ["app_only"]
+    assert {f.check for f in findings} == {"manifest_valid", "app_only"}
 
 
 async def test_conformance_catches_a_bad_connector():
