@@ -1,6 +1,6 @@
 """Offline checks for the Dockerfile and the Helm chart.
 
-No Docker daemon or Helm binary was available when these were written, so most tests compare
+Nothing here needs a Docker daemon: most tests compare
 the deploy files against the service entrypoint table in docs/DECISIONS.md and against
 pyproject.toml. Rendering tests skip themselves when `helm` is missing.
 """
@@ -485,3 +485,14 @@ def test_connector_egress_is_rendered_only_with_manifests():
     assert 5432 in chat
     job, _ = job_and_chat_ports("--set-string", "files.connectorManifests.m\\.yaml=name: m")
     assert {443, 5432} <= job
+
+
+def test_images_install_cpu_torch():
+    # docling depends on torch, and the PyPI Linux wheel brings gigabytes of CUDA libraries.
+    text = (DOCKER / "Dockerfile").read_text()
+    assert re.search(r"uv pip install --torch-backend=cpu ", text)
+
+
+def test_final_stage_removes_the_base_image_pip():
+    final = (DOCKER / "Dockerfile").read_text().rsplit("\nFROM ", 1)[1]
+    assert "/usr/local/bin/python -m pip uninstall -y setuptools wheel pip" in final

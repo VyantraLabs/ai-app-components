@@ -1,7 +1,6 @@
 # One image per service, built from this file with a different EXTRAS value
 # (see deploy/docker/build.sh). Build from the repository root:
 #   docker build -f deploy/docker/Dockerfile --build-arg EXTRAS=retrieval -t aiplane-retrieval-api .
-# UNVERIFIED BY EXECUTION: written without a Docker daemon; never built.
 
 FROM python:3.11-slim-bookworm AS build
 ARG EXTRAS
@@ -15,7 +14,9 @@ RUN pip install "uv==${UV_VERSION}" && uv venv /opt/venv
 COPY pyproject.toml ./
 COPY src ./src
 # Non-editable install: the final stage gets site-packages only, not the source tree.
-RUN test -n "${EXTRAS}" && uv pip install --python /opt/venv/bin/python ".[${EXTRAS}]"
+# CPU torch: docling (parsing) pulls torch, whose PyPI Linux wheel adds gigabytes of CUDA
+# libraries, and the chart schedules no GPU.
+RUN test -n "${EXTRAS}" && uv pip install --torch-backend=cpu --python /opt/venv/bin/python ".[${EXTRAS}]"
 # tiktoken names cached files after the sha1 of the download URL, so the cache is filled by
 # tiktoken itself rather than by copying files by name.
 RUN mkdir /opt/tiktoken-cache \
@@ -35,7 +36,9 @@ ENV PATH=/opt/venv/bin:$PATH \
 COPY --from=build /opt/venv /opt/venv
 COPY --from=build /opt/tiktoken-cache /opt/tiktoken-cache
 # Fixed UID so Kubernetes runAsNonRoot checks and volume ownership are predictable.
-RUN groupadd --gid 10001 aiplane \
+# Nothing installs packages at run time, so the base image's installers go.
+RUN /usr/local/bin/python -m pip uninstall -y setuptools wheel pip \
+ && groupadd --gid 10001 aiplane \
  && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin aiplane
 USER 10001:10001
 WORKDIR /tmp
