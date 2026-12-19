@@ -93,6 +93,10 @@ spec:
               value: production
             - name: AIPLANE_LOG_LEVEL
               value: {{ .Values.config.logLevel | quote }}
+            {{- with .Values.config.packs }}
+            - name: AIPLANE_PACKS
+              value: {{ . | quote }}
+            {{- end }}
             - name: AIPLANE_EMBEDDING_DIM
               value: {{ required "migrate.embeddingDim is required" .Values.migrate.embeddingDim | quote }}
             {{- range $variable, $ref := .Values.migrate.secretEnv }}

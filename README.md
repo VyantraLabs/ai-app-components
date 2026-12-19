@@ -7,8 +7,8 @@ Six components that replace the failing AI services of a meeting-governance appl
 | Contracts and ports | `aiplane.core` | Data models, host ports, adapters (in-memory, HTTP, SQL mapping, plugin), gateway LLM client, config |
 | Context builder | `aiplane.ctxbuild` | Builds prompts that always fit the model budget; evidence labelling and citation checks |
 | Limiter | `aiplane.limiter` | Per-tenant, per-model token bucket (Redis or in-memory); callers wait instead of failing |
-| Retrieval | `aiplane.retrieval` | Structure-aware ingestion, agenda detection, hybrid search with access rules inside the query |
-| Generation | `aiplane.genflow` | Temporal workflows: pack ingest, agenda, insights, translation, minutes; idempotent activities |
+| Retrieval | `aiplane.retrieval` | Structure-aware ingestion, hybrid search with access rules inside the query |
+| Generation | `aiplane.genflow` | Temporal workflows: pack ingest and four configurable recipes (extract-or-generate, map-reduce, per-item, translate); idempotent activities |
 | Agents | `aiplane.agents` | Chat turns, personas, live insights, session budgets |
 | Real-time | `aiplane.realtime` | Centrifugo configuration, token issuer, publisher, bus bridge |
 | Speech | `aiplane.speech` | Transcript logic around adopted engines: assistant spans, voice matching, corrected pass |
@@ -37,7 +37,7 @@ Integration tests skip themselves when PostgreSQL with pgvector or a Temporal se
 
 ## Plugging in a host application
 
-See `docs/HOST-INTEGRATION.md`. Implement or configure six ports: `TokenVerifier`, `PrincipalResolver`, `DocumentSource`, `ResultSink`, `NotificationSink`, `ToolProvider`. Domain outputs (agenda, insights, minutes) are artifact types in `config/default.yaml`.
+See `docs/HOST-INTEGRATION.md`. Implement or configure six ports: `TokenVerifier`, `PrincipalResolver`, `DocumentSource`, `ResultSink`, `NotificationSink`, `ToolProvider`. Domain outputs are artifact types in a domain pack (`src/aiplane_packs/meetings` is the reference one), loaded with `AIPLANE_PACKS`.
 
 ## Verification status
 

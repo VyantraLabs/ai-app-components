@@ -8,6 +8,7 @@ import signal
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import TYPE_CHECKING, Any
 
+from ..core.correlation import CorrelationFilter
 from .compose import Resources
 from .settings import Settings, SettingsError, StartupError, env_name, load_settings
 
@@ -19,7 +20,9 @@ def configure_logging(settings: Settings) -> None:
     level = settings.log_level.upper()
     if level not in logging.getLevelNamesMapping():
         raise SettingsError(f"{env_name('log_level')} must be a logging level such as INFO or DEBUG")
-    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s [%(correlation_id)s] %(message)s")
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(CorrelationFilter())
 
 
 def stop_on_signal() -> asyncio.Event:

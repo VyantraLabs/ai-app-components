@@ -15,23 +15,26 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from ..core import correlation
+from ..core.config import PlatformConfig
 from ..core.models import Identity, JobStatus
 from ..core.ports import TokenVerifier
-from .policies import JOB_ROUTES, event_job_id
+from .policies import event_job_id
+from .recipes import job_routes, recipes
 from .types import (
-    AgendaInput,
-    InsightsInput,
-    MinutesInput,
+    ExtractOrGenerateInput,
+    MapReduceInput,
     PackIngestInput,
+    PerItemInput,
     TranslateInput,
 )
 
 _INPUT_MODELS: dict[str, type[BaseModel]] = {
-    "pack_ingest": PackIngestInput,
-    "agenda": AgendaInput,
-    "insights": InsightsInput,
-    "translation": TranslateInput,
-    "minutes": MinutesInput,
+    "PackIngestWorkflow": PackIngestInput,
+    "ExtractOrGenerateWorkflow": ExtractOrGenerateInput,
+    "MapReduceWorkflow": MapReduceInput,
+    "PerItemWorkflow": PerItemInput,
+    "TranslateWorkflow": TranslateInput,
 }
 _KEY = re.compile(r"^[A-Za-z0-9._\-]{1,128}$")
 
@@ -50,6 +53,7 @@ class RetryItem(BaseModel):
 def create_app(
     client: Client,
     token_verifier: TokenVerifier,
+    config: PlatformConfig,
     on_job_created: Callable[[Identity, str], Awaitable[None]] | None = None,
 ) -> FastAPI:
     """`on_job_created(identity, workflow_id)` runs after every accepted start, repeats included.
@@ -57,6 +61,7 @@ def create_app(
     Job events carry no user, so this hook is where a host records who asked. A failure in it
     fails the request after the job exists; the client's retry with the same key runs it again.
     """
+    routes, specs = job_routes(config), recipes(config)
     app = FastAPI(title="aiplane genflow jobs")
 
     async def identity(authorization: str | None = Header(default=None)) -> Identity:
@@ -86,8 +91,8 @@ def create_app(
 
     @app.post("/v1/jobs", status_code=202)
     async def create_job(body: JobCreate, who: Who) -> dict[str, Any]:
-        if body.type not in JOB_ROUTES:
-            raise HTTPException(422, f"unknown job type {body.type!r}; known: {sorted(JOB_ROUTES)}")
+        if body.type not in routes:
+            raise HTTPException(422, f"unknown job type {body.type!r}; known: {sorted(routes)}")
         if not _KEY.match(body.idempotency_key):
             raise HTTPException(422, "idempotency_key must match [A-Za-z0-9._-]{1,128}")
         fields = {
@@ -96,12 +101,15 @@ def create_app(
             "user_id": who.user_id,
             "session_id": body.session_id or who.session_id,
             "roles": who.roles,
+            "correlation_id": correlation.current.get(),  # the header, never the body
+            "artifact_type": body.type,  # and from configuration, likewise
+            "spec": specs.get(body.type),
         }
+        workflow_name, queue = routes[body.type]
         try:
-            arg = _INPUT_MODELS[body.type].model_validate(fields)
+            arg = _INPUT_MODELS[workflow_name].model_validate(fields)
         except ValidationError as exc:
-            raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from None
-        workflow_name, queue = JOB_ROUTES[body.type]
+            raise HTTPException(422, exc.errors(include_url=False, include_context=False, include_input=False)) from None
         job_id = f"{who.tenant_id}:{body.type}:{body.idempotency_key}"
         try:
             await client.start_workflow(
@@ -139,8 +147,8 @@ def create_app(
         job_id: str, body: RetryItem, who: Who
     ) -> dict[str, Any]:
         handle, status = await owned_handle(job_id, who)
-        if status.type != "insights":
-            raise HTTPException(409, "retry-item is supported for insights jobs only")
+        if routes.get(status.type, ("",))[0] != "MapReduceWorkflow":
+            raise HTTPException(409, "retry-item is supported for map_reduce jobs only")
         if not any(i.item_id == body.item_id and i.state == "failed" for i in status.items):
             raise HTTPException(409, "item is not a failed item of this job")
         await handle.signal("retry_item", body.item_id)

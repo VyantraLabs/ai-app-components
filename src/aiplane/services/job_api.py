@@ -26,6 +26,7 @@ from ..genflow.api import create_app
 from ..genflow.source_sync import ensure_schedule, remove_schedule, schedule_id
 from . import compose, jobwatch
 from .compose import Resources
+from .correlation import add_correlation
 from .health import add_health_routes
 from .serve import run_api, run_main
 from .settings import Settings
@@ -38,7 +39,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("aiplane.services.job_api")
 
-REQUIRED = ("host_ports_path", "temporal_address", "redis_url")
+REQUIRED = ("config_path", "host_ports_path", "temporal_address", "redis_url")
 SYNC_INTERVAL_S = 3600
 T = TypeVar("T")
 
@@ -234,15 +235,18 @@ async def build_app(
     res = Resources(settings)
     async with compose.closes_on_error(res):
         secrets = compose.build_secret_store(res)
+        config = compose.load_platform_config(res)
+        compose.check_recipes(config, compose.load_packs(settings))
         ports = await compose.build_host_ports(res, secrets)
         redis = compose.open_redis(res)
         client = temporal if temporal is not None else await compose.connect_temporal(res)
         on_created = jobwatch.remember(redis) if redis is not None else None
-        app = create_app(client, ports.token_verifier, on_job_created=on_created)
+        app = create_app(client, ports.token_verifier, config, on_job_created=on_created)
         built = sources if sources is not None else await _build_sources(res, ports)
         if built is not None:
             app.include_router(source_router(*built, client, ports.token_verifier))
         add_health_routes(app, res)
+        add_correlation(app)
     return app, res
 
 

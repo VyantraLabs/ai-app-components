@@ -15,11 +15,11 @@ from aiplane.genflow.cache import (
     InMemoryTreeStore,
     PostgresActivityCache,
 )
-from aiplane.genflow.policies import ALL_QUEUES, JOB_ROUTES, queue_for
-from aiplane.genflow.ports import AgendaCandidate, AgendaCandidateItem
+from aiplane.genflow.ports import StructureItem
+from aiplane.genflow.recipes import RecipeSpec
 from aiplane.genflow.types import (
-    InsightsInput,
-    InsightsResult,
+    MapReduceInput,
+    MapReduceResult,
     ParsedRef,
     SectionSummaryRef,
     TranslateInput,
@@ -117,28 +117,20 @@ async def roundtrip(value, hint):
 async def test_models_survive_the_pydantic_data_converter():
     art = Artifact(artifact_id="a", tenant_id=TENANT, type="insights", content={"x": [1, "y"]},
                    citations=[Citation(doc_id="d", page=2)])
-    cand = AgendaCandidate(items=[AgendaCandidateItem(title="t", citation=Citation(doc_id="d"))])
+    found = [StructureItem(title="t", fields={"by": "x"}, citation=Citation(doc_id="d"))]
     assert await roundtrip(art, Artifact) == art
-    assert await roundtrip(cand, AgendaCandidate | None) == cand
+    assert await roundtrip(found, list[StructureItem] | None) == found
     assert await roundtrip(None, Artifact | None) is None
     ref = ParsedRef(doc_id="d", section_ids=["s1"], sizes={"s1": 3}, outline=[{"a": 1}])
     assert await roundtrip(ref, ParsedRef) == ref
     sref = SectionSummaryRef(doc_id="d", section_id="s", key="k")
     assert await roundtrip([sref], list[SectionSummaryRef]) == [sref]
-    inp = InsightsInput(tenant_id="t", doc_ids=["d"], persona_ids=["p"], agenda_items=[{"a": 1}])
-    assert await roundtrip(inp, InsightsInput) == inp
+    inp = MapReduceInput(tenant_id="t", doc_ids=["d"], persona_ids=["p"], items=[{"a": 1}],
+                         artifact_type="x", spec=RecipeSpec(extractor="e", text_fields=["note"]))
+    assert await roundtrip(inp, MapReduceInput) == inp
     assert await roundtrip(TranslateInput(tenant_id="t", artifacts=[art], language="fr"), TranslateInput)
     assert await roundtrip(JobEvent(tenant_id="t", job_id="j", kind="progress"), JobEvent)
-    assert await roundtrip(InsightsResult(state="completed"), InsightsResult)
-
-
-def test_job_routes_and_queues():
-    assert queue_for("agenda") == "aiplane-interactive"
-    assert queue_for("pack_ingest") == "aiplane-ingest"
-    assert {queue_for(t) for t in ("insights", "translation", "minutes")} == {"aiplane-bulk"}
-    assert set(ALL_QUEUES) == {q for _, q in JOB_ROUTES.values()}
-    with pytest.raises(KeyError):
-        queue_for("nope")
+    assert await roundtrip(MapReduceResult(state="completed"), MapReduceResult)
 
 
 def test_workflow_and_activity_definitions_are_valid(stack):
@@ -152,9 +144,9 @@ def test_workflow_and_activity_definitions_are_valid(stack):
     Replayer(workflows=ALL_WORKFLOWS, data_converter=pydantic_data_converter)
     bound = GenflowActivities(stack.deps).all()
     names = {activity._Definition.must_from_callable(fn).name for fn in bound}
-    assert {"fetch_and_parse", "summarise_section", "generate_insight", "publish_progress",
-            "minutes_for_item", "translate_artifact"} <= names
-    assert len(names) == len(bound) == 13
+    assert {"fetch_and_parse", "summarise_section", "map_item", "publish_progress",
+            "process_item", "translate_artifact"} <= names
+    assert len(names) == len(bound) == 14
 
 
 async def test_workflows_import_inside_the_temporal_sandbox():

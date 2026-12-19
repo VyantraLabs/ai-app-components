@@ -11,6 +11,7 @@ from aiplane.agents import (
     SessionBudget,
     StaticMeetingState,
 )
+from aiplane.core import correlation
 from aiplane.core.adapters.memory import InMemoryPrincipalResolver, InMemoryToolProvider
 from aiplane.core.llm import FakeLLM
 from aiplane.core.models import Identity, Persona, SearchScope
@@ -257,3 +258,13 @@ async def test_budget_records_usage(cfg):
     rt, _, _ = make(cfg, budget=budget)
     await rt.handle_turn(turn(persona_id="risk"), ALICE)
     assert budget.used("t1", "s1") > 0
+
+
+async def test_long_task_job_request_passes_the_correlation_id_through(cfg):
+    rt, _, _ = make(cfg)
+    token = correlation.current.set("req-3")
+    try:
+        ans = await rt.handle_turn(turn("regenerate insights please"), ALICE)
+    finally:
+        correlation.current.reset(token)
+    assert ans.job_request.correlation_id == "req-3"

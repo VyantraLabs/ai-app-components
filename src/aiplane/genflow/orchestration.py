@@ -74,14 +74,16 @@ class StatusTracker:
         self.job_type = job_type
         self.tenant_id = tenant_id
         self.job_id = job_id
+        self.correlation_id: str | None = None
         self.state: JobState = "queued"
         self.percent = 0
         self.result_refs: list[str] = []
         self._items: dict[str, ItemStatus] = {}
         self.cancelled = False
 
-    def start(self, job_type: str, tenant_id: str, job_id: str) -> None:
+    def start(self, job_type: str, tenant_id: str, job_id: str, correlation_id: str | None = None) -> None:
         self.job_type, self.tenant_id, self.job_id = job_type, tenant_id, job_id
+        self.correlation_id = correlation_id
         self.state = "running"
 
     def item(self, item_id: str, state: str, error: str | None = None) -> None:

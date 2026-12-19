@@ -3,13 +3,14 @@ from pathlib import Path
 import pytest
 import yaml
 
-from aiplane.core.config import load_config
+from aiplane.core.config import _merge, _read, load_config
+from aiplane_packs.meetings import CONFIG_PATH
 
 DEFAULT = Path(__file__).parents[2] / "config" / "default.yaml"
 
 
 def test_default_config_loads():
-    cfg = load_config(DEFAULT)
+    cfg = load_config(DEFAULT, CONFIG_PATH)
     assert cfg.model_for("small").name == "gpt-4o-mini"
     assert cfg.model_for("large").tokenizer == "o200k_base"
     assert cfg.embed_model == "text-embedding-3-small"
@@ -22,8 +23,14 @@ def test_default_config_loads():
     assert {p.persona_id for p in cfg.personas} == {"risk", "strategy", "compliance"}
 
 
-def test_lookup_errors_are_helpful():
+def test_the_base_config_carries_no_application_types():
     cfg = load_config(DEFAULT)
+    assert set(cfg.artifact_types) == {"section_summary", "translation"} and cfg.personas == []
+    assert set(cfg.recipe_config) == {"translation"}
+
+
+def test_lookup_errors_are_helpful():
+    cfg = load_config(DEFAULT, CONFIG_PATH)
     with pytest.raises(KeyError, match="agenda"):
         cfg.artifact_type("nope")
     with pytest.raises(KeyError, match="nope"):
@@ -33,7 +40,9 @@ def test_lookup_errors_are_helpful():
 
 
 def raw():
-    return yaml.safe_load(DEFAULT.read_text())
+    merged = _read(DEFAULT)
+    _merge(merged, _read(CONFIG_PATH))
+    return merged
 
 
 def write(tmp_path, data):

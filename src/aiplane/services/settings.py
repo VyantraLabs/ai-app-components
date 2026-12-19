@@ -41,6 +41,7 @@ class Settings(BaseModel):
     http_port: int = 8080
     health_port: int = 8081
     config_path: Path | None = None
+    packs: str = ""  # comma-separated module names of domain packs
     host_ports_path: Path | None = None
     rate_limits_path: Path | None = None
     connector_manifest_dir: Path | None = None
@@ -95,6 +96,7 @@ _TABLE: tuple[tuple[str, str, Callable[[str], Any], str], ...] = (
     ("http_port", "AIPLANE_HTTP_PORT", int, "an integer"),
     ("health_port", "AIPLANE_HEALTH_PORT", int, "an integer"),
     ("config_path", "AIPLANE_CONFIG_PATH", Path, "a path"),
+    ("packs", "AIPLANE_PACKS", str, "a comma-separated list of module names"),
     ("host_ports_path", "AIPLANE_HOST_PORTS_PATH", Path, "a path"),
     ("rate_limits_path", "AIPLANE_RATE_LIMITS_PATH", Path, "a path"),
     ("connector_manifest_dir", "AIPLANE_CONNECTOR_MANIFEST_DIR", Path, "a path"),

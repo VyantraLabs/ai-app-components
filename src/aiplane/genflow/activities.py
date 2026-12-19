@@ -14,6 +14,7 @@ import logging
 import re
 from typing import Any
 
+from pydantic import ValidationError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
@@ -25,17 +26,17 @@ from ..core.models import (
     Identity,
     JobEvent,
     Passage,
-    SearchRequest,
-    SearchScope,
     Section,
     content_hash,
 )
 from ..core.ports import Tool
 from ..ctxbuild import Slot, TokenCounter, evidence_slot
 from .deps import GenflowDeps
+from .evidence import RetrievalEvidence, TranscriptEvidence
 from .modelcall import CallResult, resolve_item, structured_call, union_citations
 from .policies import HEARTBEAT_INTERVAL_S, event_job_id
-from .ports import AgendaCandidate
+from .ports import EvidenceRequest, EvidenceSource, StructureItem, WorkItem
+from .recipes import RecipeSpec
 from .types import ParsedRef, SectionSummaryRef
 
 log = logging.getLogger(__name__)
@@ -43,8 +44,7 @@ log = logging.getLogger(__name__)
 SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2}
 # Keys whose values are identifiers or enums, never prose: translation must leave them alone.
 NON_TRANSLATABLE_KEYS = frozenset(
-    {"citation_ids", "citations", "severity", "page", "due", "owner", "agenda_item_id",
-     "item_id", "persona_id", "source", "id", "tool_errors"}
+    {"citation_ids", "citations", "severity", "page", "due", "owner", "item_id", "persona_id", "source", "id", "tool_errors"}
 )
 TRANSLATE_BATCH_CHARS = 12_000
 TOOL_LISTING_TIMEOUT_S = 5.0
@@ -87,11 +87,6 @@ def _section_citation(tree: DocumentTree, section: Section) -> Citation:
     )
 
 
-def _mmss(ms: int) -> str:
-    s = ms // 1000
-    return f"{s // 60:02d}:{s % 60:02d}"
-
-
 def _leaves(node: Any, path: tuple, out: list[tuple[tuple, str]]) -> None:
     if isinstance(node, dict):
         for k, v in node.items():
@@ -108,6 +103,14 @@ def _set_path(root: Any, path: tuple, value: str) -> None:
     for p in path[:-1]:
         root = root[p]
     root[path[-1]] = value
+
+
+def _task(template: str, item: WorkItem) -> str:
+    return template.replace("{title}", item.title).replace("{description}", item.description).strip()
+
+
+def _query(profile: dict[str, Any], item: WorkItem) -> str:
+    return " ".join(f"{profile.get('query_prefix', '')} {item.title} {item.description}".split())
 
 
 def _batches(texts: list[str]) -> list[list[int]]:
@@ -136,10 +139,10 @@ class GenflowActivities:
     def all(self) -> list[Any]:
         """Bound activity methods, ready for Worker(activities=...)."""
         return [
-            self.fetch_and_parse, self.index_document, self.detect_agenda, self.summarise_section,
-            self.generate_agenda, self.agenda_from_candidate, self.generate_insight,
-            self.merge_insights, self.translate_artifact, self.minutes_for_item,
-            self.assemble_minutes, self.store_artifact, self.publish_progress,
+            self.fetch_and_parse, self.index_document, self.extract_structure, self.summarise_section,
+            self.generate_artifact, self.artifact_from_structure, self.resolve_items, self.map_item,
+            self.merge_items, self.translate_artifact, self.process_item, self.assemble_items,
+            self.store_artifact, self.publish_progress,
         ]
 
     # ------------------------------------------------------------ helpers
@@ -173,13 +176,13 @@ class GenflowActivities:
         errors: list[str] = []
 
         def failed(name: str, exc: Exception) -> None:
-            log.warning("insight tool failed tool=%s type=%s", name, type(exc).__name__)
+            log.warning("connector tool failed tool=%s type=%s", name, type(exc).__name__)
             errors.append(f"{name}: {type(exc).__name__}")
 
         async def run(tool: Tool) -> list[Passage]:
             try:
                 found = await asyncio.wait_for(tool.run({"query": query}), tool.timeout_s)
-            except Exception as exc:  # noqa: BLE001  a failing tool must not fail the insight
+            except Exception as exc:  # noqa: BLE001  a failing tool must not fail the item
                 failed(tool.name, exc)
                 return []
             return [
@@ -253,15 +256,19 @@ class GenflowActivities:
         return task.result()
 
     @activity.defn
-    async def detect_agenda(self, tenant_id: str, doc_ids: list[str]) -> AgendaCandidate | None:
+    async def extract_structure(
+        self, tenant_id: str, extractor: str, doc_ids: list[str]
+    ) -> list[StructureItem] | None:
+        found = self.deps.extractors.get(extractor)
+        if found is None:
+            raise _non_retryable(f"unknown extractor {extractor!r}", "UnknownConfiguration")
         for doc_id in doc_ids:
-            tree = await self._tree(tenant_id, doc_id)
-            candidate = self.deps.ingestor.detect_agenda(tree)
-            if candidate is not None and candidate.items:
-                return candidate
+            items = found.extract(await self._tree(tenant_id, doc_id))
+            if items:
+                return items
         return None
 
-    # ------------------------------------------------------------ summaries and agenda
+    # ------------------------------------------------------------ summaries, extract or generate
 
     @activity.defn
     async def summarise_section(
@@ -297,15 +304,17 @@ class GenflowActivities:
         )
 
     @activity.defn
-    async def generate_agenda(
+    async def generate_artifact(
         self,
         tenant_id: str,
         session_id: str | None,
+        artifact_type: str,
+        spec: RecipeSpec,
         doc_ids: list[str],
         summaries: list[SectionSummaryRef] | None = None,
     ) -> Artifact:
         cfg = self.deps.config
-        atype = self._config_lookup(cfg.artifact_type, "agenda")
+        atype = self._config_lookup(cfg.artifact_type, artifact_type)
         shorts = await self._short_summaries(summaries or [])
         passages: list[Passage] = []
         outline: list[str] = []
@@ -315,7 +324,9 @@ class GenflowActivities:
                 page = f" (p.{s.page_start})" if s.page_start is not None else ""
                 outline.append(f"{'  ' * max(s.level - 1, 0)}- {s.title}{page} [doc {doc_id}]")
                 short = shorts.get(f"{doc_id}/{s.section_id}")
-                if short:
+                if not spec.summarise:
+                    passages.extend(_section_passages(tree, s))
+                elif short:
                     passages.append(
                         Passage(
                             chunk_id=f"{doc_id}/{s.section_id}",
@@ -334,19 +345,19 @@ class GenflowActivities:
             persona=None,
             language="en",
             system=self._config_lookup(cfg.prompt, atype.prompt_ref),
-            task="Produce the meeting agenda.",
+            task=spec.task,
             slots=[ev_slot, outline_slot],
         )
         items, uncited, invalid = self._cited_items(
-            result.parsed.get("items", []), id_map, result, text_fields=("title",)
+            result.parsed.get(spec.items_key, []), id_map, result, tuple(spec.text_fields)
         )
         return Artifact(
-            artifact_id=_artifact_id(tenant_id, "agenda", session_id, result.key),
+            artifact_id=_artifact_id(tenant_id, artifact_type, session_id, result.key),
             tenant_id=tenant_id,
             session_id=session_id,
-            type="agenda",
+            type=artifact_type,
             content={
-                "items": items,
+                spec.items_key: items,
                 "source": "generated",
                 "uncited_dropped": uncited,
                 "invalid_citation_ids_dropped": invalid,
@@ -378,58 +389,73 @@ class GenflowActivities:
         return kept_items, uncited, invalid_total
 
     @activity.defn
-    async def agenda_from_candidate(
-        self, tenant_id: str, session_id: str | None, candidate: AgendaCandidate
+    async def artifact_from_structure(
+        self,
+        tenant_id: str,
+        session_id: str | None,
+        artifact_type: str,
+        spec: RecipeSpec,
+        found: list[StructureItem],
     ) -> Artifact:
         items = [
             {
                 "title": i.title,
                 "page": i.page,
-                "presenter": i.presenter,
+                **i.fields,
                 "citation_ids": [],
                 "citations": [i.citation.model_dump(mode="json")],
             }
-            for i in candidate.items
+            for i in found
         ]
+        dumped = [i.model_dump() for i in found]
         return Artifact(
-            artifact_id=_artifact_id(tenant_id, "agenda", session_id, candidate.model_dump()),
+            artifact_id=_artifact_id(tenant_id, artifact_type, session_id, dumped),
             tenant_id=tenant_id,
             session_id=session_id,
-            type="agenda",
-            content={"items": items, "source": "extracted", "uncited_dropped": 0},
+            type=artifact_type,
+            content={spec.items_key: items, "source": "extracted", "uncited_dropped": 0},
             citations=union_citations(items),
             status="draft",
-            input_hash=content_hash(candidate.model_dump()),
+            input_hash=content_hash(dumped),
         )
 
-    # ------------------------------------------------------------ insights
+    # ------------------------------------------------------------ map and reduce
 
     @activity.defn
-    async def generate_insight(
+    async def resolve_items(
+        self, tenant_id: str, source: str, session_id: str | None, request_items: list[dict[str, Any]]
+    ) -> list[WorkItem]:
+        found = self.deps.item_sources.get(source)
+        if found is None:
+            raise _non_retryable(f"unknown item source {source!r}", "UnknownConfiguration")
+        try:
+            return await found.items(tenant_id, session_id, request_items)
+        except ValidationError:  # its text quotes the input
+            raise _non_retryable("a work item is not valid", "NonRetryable") from None
+
+    @activity.defn
+    async def map_item(
         self,
         tenant_id: str,
         session_id: str | None,
-        persona_id: str,
-        agenda_item: dict[str, Any],
+        artifact_type: str,
+        spec: RecipeSpec,
+        persona_id: str | None,
+        item: WorkItem,
         doc_ids: list[str],
         summaries: list[SectionSummaryRef] | None = None,
         user_id: str = "",
         roles: list[str] | None = None,
     ) -> Artifact | None:
         cfg = self.deps.config
-        atype = self._config_lookup(cfg.artifact_type, "insights")
-        persona = self._config_lookup(cfg.persona, persona_id, tenant_id)
-        title = str(agenda_item.get("title", ""))
-        profile = {**atype.retrieval_profile, **persona.retrieval_profile}
-        query = f"{profile.get('query_prefix', '')} {title} {agenda_item.get('description', '')}"
-        query = " ".join(query.split())
-        passages = await self.deps.retriever.search(
-            SearchRequest(
-                tenant_id=tenant_id,
-                user_id=user_id,
-                query=query,
-                scope=SearchScope(doc_ids=doc_ids, session_id=session_id),
-                k=int(profile.get("k", 8)),
+        atype = self._config_lookup(cfg.artifact_type, artifact_type)
+        persona = self._config_lookup(cfg.persona, persona_id, tenant_id) if persona_id else None
+        profile = {**atype.retrieval_profile, **(persona.retrieval_profile if persona else {})}
+        query = _query(profile, item)
+        passages = await RetrievalEvidence(self.deps.retriever).evidence(
+            EvidenceRequest(
+                tenant_id=tenant_id, user_id=user_id, session_id=session_id, doc_ids=doc_ids,
+                query=query, k=int(profile.get("k", 8)), item=item,
             )
         )
         if not passages:
@@ -440,6 +466,7 @@ class GenflowActivities:
             and self.deps.tools is not None
             and roles
             and user_id
+            and persona is not None
             and persona.allowed_tools
         ):
             identity = Identity(
@@ -459,7 +486,9 @@ class GenflowActivities:
             "summaries", 3, [f"{k}: {v}" for k, v in sorted(shorts.items())],
             trim="drop_last", header="Document summaries:",
         )
-        system = f"{persona.system_prompt}\n\n{self._config_lookup(cfg.prompt, atype.prompt_ref)}"
+        system = self._config_lookup(cfg.prompt, atype.prompt_ref)
+        if persona is not None:
+            system = f"{persona.system_prompt}\n\n{system}"
         result = await structured_call(
             self.deps,
             tenant_id=tenant_id,
@@ -468,28 +497,28 @@ class GenflowActivities:
             persona=persona,
             language="en",
             system=system,
-            task=f"Agenda item: {title}\n{agenda_item.get('description', '')}".strip(),
+            task=_task(spec.task, item),
             slots=[ev_slot, sum_slot],
         )
-        insights, uncited, invalid = self._cited_items(
-            result.parsed.get("insights", []), id_map, result, text_fields=("title", "body")
+        items, uncited, invalid = self._cited_items(
+            result.parsed.get(spec.items_key, []), id_map, result, tuple(spec.text_fields)
         )
-        for ins in insights:
-            ins["agenda_item"] = title
+        for entry in items:
+            entry["item_title"] = item.title
         return Artifact(
-            artifact_id=_artifact_id(tenant_id, "insights", session_id, persona_id, result.key),
+            artifact_id=_artifact_id(tenant_id, artifact_type, session_id, persona_id, result.key),
             tenant_id=tenant_id,
             session_id=session_id,
-            type="insights",
+            type=artifact_type,
             content={
-                "agenda_item": title,
-                "agenda_item_id": agenda_item.get("id"),
-                "insights": insights,
+                "item_title": item.title,
+                "item_id": item.id,
+                spec.items_key: items,
                 "tool_errors": tool_errors,
                 "uncited_dropped": uncited,
                 "invalid_citation_ids_dropped": invalid,
             },
-            citations=union_citations(insights),
+            citations=union_citations(items),
             status="draft",
             input_hash=result.key,
             prompt_version=atype.prompt_version,
@@ -498,42 +527,46 @@ class GenflowActivities:
         )
 
     @activity.defn
-    async def merge_insights(
+    async def merge_items(
         self,
         tenant_id: str,
         session_id: str | None,
+        artifact_type: str,
+        spec: RecipeSpec,
         artifact_dicts: list[dict[str, Any]],
         gaps: int = 0,
+        user_id: str = "",
     ) -> Artifact:
-        """Deterministic: dedupe by normalised title, keep the highest severity. No model call."""
+        """Deterministic, no model call. `dedupe` merges equal titles and keeps the highest severity."""
         arts = [Artifact.model_validate(a) for a in artifact_dicts]
-        best: dict[str, dict[str, Any]] = {}
-        order: list[str] = []
+        merged: list[dict[str, Any]] = []
+        position: dict[str, int] = {}
         uncited = invalid = 0
         for art in arts:
             if art.tenant_id != tenant_id:
                 raise _non_retryable("artifact belongs to another tenant", "TenantMismatch")
             uncited += int(art.content.get("uncited_dropped", 0))
             invalid += int(art.content.get("invalid_citation_ids_dropped", 0))
-            for ins in art.content.get("insights", []):
-                norm = _norm_title(str(ins.get("title", "")))
-                cur = best.get(norm)
-                if cur is None:
-                    best[norm] = copy.deepcopy(ins)
-                    order.append(norm)
-                elif SEVERITY_RANK.get(ins.get("severity"), -1) > SEVERITY_RANK.get(
-                    cur.get("severity"), -1
+            for entry in art.content.get(spec.items_key, []):
+                norm = _norm_title(str(entry.get("title", ""))) if spec.reduce == "dedupe" else ""
+                at = position.get(norm) if norm else None
+                if at is None:
+                    if norm:
+                        position[norm] = len(merged)
+                    merged.append(copy.deepcopy(entry))
+                elif SEVERITY_RANK.get(entry.get("severity"), -1) > SEVERITY_RANK.get(
+                    merged[at].get("severity"), -1
                 ):
-                    best[norm] = copy.deepcopy(ins)
-        merged = [best[n] for n in order]
+                    merged[at] = copy.deepcopy(entry)
         persona_ids = sorted({a.persona_id for a in arts if a.persona_id})
         return Artifact(
-            artifact_id=_artifact_id(tenant_id, "insights", session_id, persona_ids, "merged"),
+            # the content follows what this user may see, so users never overwrite each other's
+            artifact_id=_artifact_id(tenant_id, artifact_type, session_id, user_id, persona_ids, "merged"),
             tenant_id=tenant_id,
             session_id=session_id,
-            type="insights",
+            type=artifact_type,
             content={
-                "insights": merged,
+                spec.items_key: merged,
                 "tool_errors": sorted({e for a in arts for e in a.content.get("tool_errors", [])}),
                 "uncited_dropped": uncited,
                 "invalid_citation_ids_dropped": invalid,
@@ -551,14 +584,14 @@ class GenflowActivities:
 
     @activity.defn
     async def translate_artifact(
-        self, tenant_id: str, artifact: Artifact, language: str
+        self, tenant_id: str, artifact: Artifact, language: str, artifact_type: str = "translation"
     ) -> Artifact:
         if artifact.tenant_id != tenant_id:
             raise _non_retryable("artifact belongs to another tenant", "TenantMismatch")
         if language == artifact.language:
             return artifact
         cfg = self.deps.config
-        atype = self._config_lookup(cfg.artifact_type, "translation")
+        atype = self._config_lookup(cfg.artifact_type, artifact_type)
         content = copy.deepcopy(artifact.content)
         leaves: list[tuple[tuple, str]] = []
         _leaves(content, (), leaves)
@@ -614,52 +647,41 @@ class GenflowActivities:
             persona_id=artifact.persona_id,
         )
 
-    # ------------------------------------------------------------ minutes
+    # ------------------------------------------------------------ per item
 
     @activity.defn
-    async def minutes_for_item(
+    async def process_item(
         self,
         tenant_id: str,
-        session_id: str,
-        agenda_item: dict[str, Any],
-        segment_window: dict[str, Any] | None = None,
+        session_id: str | None,
+        artifact_type: str,
+        spec: RecipeSpec,
+        item: WorkItem,
+        doc_ids: list[str] | None = None,
+        user_id: str = "",
     ) -> dict:
-        segments = await self.deps.transcripts.corrected_segments(tenant_id, session_id)
-        segments = [s for s in segments if s.source != "excluded"]  # excluded speech is never minuted
-        corrected = [
-            s for s in segments
-            if s.pass_ == "corrected" and s.is_final
-            and s.tenant_id == tenant_id and s.session_id == session_id
-        ]
-        if not corrected:
-            raise ApplicationError(
-                "corrected transcript is not available yet", type="TranscriptNotReady"
-            )
-        window = segment_window or {}
-        lo, hi = window.get("start_ms"), window.get("end_ms")
-        chosen = sorted(
-            (s for s in corrected
-             if (hi is None or s.start_ms <= hi) and (lo is None or s.end_ms >= lo)),
-            key=lambda s: s.start_ms,
-        )
-        title = str(agenda_item.get("title", ""))
-        base = {"agenda_item": title, "agenda_item_id": agenda_item.get("id")}
-        if not chosen:
-            return {**base, "summary": "", "decisions": [], "action_items": [],
-                    "citation_ids": [], "citations": [], "no_transcript": True}
-        passages = [
-            Passage(
-                chunk_id=s.segment_id,
-                text=f"[{_mmss(s.start_ms)}] {s.speaker_id or 'Speaker'}: {s.text}",
-                score=1.0,
-                citation=Citation(
-                    doc_id=session_id, block_id=s.segment_id, external_source="transcript"
-                ),
-            )
-            for s in chosen
-        ]
         cfg = self.deps.config
-        atype = self._config_lookup(cfg.artifact_type, "minutes")
+        atype = self._config_lookup(cfg.artifact_type, artifact_type)
+        transcript = spec.evidence == "transcript"
+        source: EvidenceSource = (
+            TranscriptEvidence(self.deps.transcripts) if transcript
+            else RetrievalEvidence(self.deps.retriever)
+        )
+        profile = atype.retrieval_profile
+        passages = await source.evidence(
+            EvidenceRequest(
+                tenant_id=tenant_id, user_id=user_id, session_id=session_id, doc_ids=doc_ids or [],
+                query=_query(profile, item), k=int(profile.get("k", 8)), item=item,
+            )
+        )
+        base = {"item_title": item.title, "item_id": item.id}
+        if not passages:
+            empty = {
+                key: [] if field.get("type") == "array" else ""
+                for key, field in atype.output_schema.get("properties", {}).items()
+            }
+            missing = "no_transcript" if transcript else "no_evidence"
+            return {**base, **empty, "citation_ids": [], "citations": [], missing: True}
         ev_slot, id_map = evidence_slot(passages, priority=1)
         result = await structured_call(
             self.deps,
@@ -669,33 +691,41 @@ class GenflowActivities:
             persona=None,
             language="en",
             system=self._config_lookup(cfg.prompt, atype.prompt_ref),
-            task=f"Write the minutes for agenda item: {title}",
+            task=_task(spec.task, item),
             slots=[ev_slot],
         )
-        item, invalid = resolve_item(result.parsed, id_map, result.kept_evidence, ("summary",))
-        dropped = result.dropped.get("evidence", 0)
-        return {**base, **item, "invalid_citation_ids_dropped": invalid,
-                "truncated_segments": dropped, "cache_key": result.key}
+        resolved, invalid = resolve_item(
+            result.parsed, id_map, result.kept_evidence, tuple(spec.text_fields)
+        )
+        truncated = "truncated_segments" if transcript else "truncated_evidence"
+        return {**base, **resolved, "invalid_citation_ids_dropped": invalid,
+                truncated: result.dropped.get("evidence", 0), "cache_key": result.key}
 
     @activity.defn
-    async def assemble_minutes(
+    async def assemble_items(
         self,
         tenant_id: str,
-        session_id: str,
+        session_id: str | None,
+        artifact_type: str,
+        spec: RecipeSpec,
         items: list[dict[str, Any]],
         missing: list[str] | None = None,
+        user_id: str = "",
     ) -> Artifact:
-        """Minutes are always a draft: a human reviews them before they become final."""
+        """Always a draft: a human reviews it before it becomes final."""
+        atype = self._config_lookup(self.deps.config.artifact_type, artifact_type)
+        # retrieval depends on the user's access; a transcript is the same for the whole session
+        owner = (user_id,) if spec.evidence == "retrieval" else ()
         return Artifact(
-            artifact_id=_artifact_id(tenant_id, "minutes", session_id),
+            artifact_id=_artifact_id(tenant_id, artifact_type, session_id, *owner),
             tenant_id=tenant_id,
             session_id=session_id,
-            type="minutes",
-            content={"items": items, "missing_items": list(missing or [])},
+            type=artifact_type,
+            content={spec.items_key: items, "missing_items": list(missing or [])},
             citations=union_citations(items),
             status="draft",
             input_hash=content_hash([i.get("cache_key") for i in items]),
-            prompt_version=self.deps.config.artifact_type("minutes").prompt_version,
+            prompt_version=atype.prompt_version,
         )
 
     # ------------------------------------------------------------ outputs

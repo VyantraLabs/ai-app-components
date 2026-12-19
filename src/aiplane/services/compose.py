@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
 import importlib.util
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -18,9 +19,10 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import yaml
+from pydantic import ValidationError
 
 from ..core.bus import InMemoryBus, NatsBus
-from ..core.config import PlatformConfig, load_config
+from ..core.config import DuplicateName, PlatformConfig, load_config
 from ..core.llm import FakeLLM, GatewayLLMClient
 from .settings import Settings, SettingsError, StartupError, env_name
 
@@ -37,6 +39,7 @@ if TYPE_CHECKING:
     from ..core.adapters.registry import HostPorts
     from ..core.ports import EventBus, LLMClient, ToolProvider
     from ..genflow.deps import GenflowDeps
+    from ..genflow.ports import ItemSource, StructureExtractor
     from ..limiter import TokenLimiter
     from ..realtime import Publisher
     from ..retrieval.service import RetrievalService
@@ -288,14 +291,77 @@ def _construct(s: Settings, adapter: Any, address: Any, **options: Any) -> Secre
 
 # ------------------------------------------------------------------ data loaded from YAML
 
+@dataclass
+class Packs:
+    config_paths: list[Path]
+    extractors: dict[str, StructureExtractor]
+    item_sources: dict[str, ItemSource]
+
+
+def load_packs(settings: Settings) -> Packs:
+    """Import the modules in AIPLANE_PACKS. A pack exposes CONFIG_PATH and optionally
+    STRUCTURE_EXTRACTORS and ITEM_SOURCES, both by name."""
+    from ..genflow.ports import RequestItems
+
+    packs = Packs([], {}, {"request": RequestItems()})
+    for name in filter(None, (n.strip() for n in settings.packs.split(","))):
+        try:
+            module = importlib.import_module(name)
+        except ImportError as exc:
+            raise SettingsError(f"{env_name('packs')}: cannot import {name!r} (missing: {exc.name})") from None
+        where = f"{env_name('packs')}: pack {name!r}"
+        packs.config_paths.append(_pack_config(module, where))
+        for attribute, into in (("STRUCTURE_EXTRACTORS", packs.extractors), ("ITEM_SOURCES", packs.item_sources)):
+            found = getattr(module, attribute, {})
+            if not isinstance(found, dict):
+                raise SettingsError(f"{where}: {attribute} must be a mapping of name to plug-in")
+            if clash := sorted(into.keys() & found.keys()):
+                raise SettingsError(f"{env_name('packs')}: duplicate {attribute} names: {', '.join(clash)}")
+            into.update(found)
+    return packs
+
+
+def _pack_config(module: Any, where: str) -> Path:
+    """The pack's fragment, read once here so that a broken one is reported against its pack."""
+    try:
+        path = Path(module.CONFIG_PATH)
+        content = yaml.safe_load(path.read_text("utf-8"))
+    except (AttributeError, TypeError):
+        raise SettingsError(f"{where} has no CONFIG_PATH naming its configuration file") from None
+    except (OSError, UnicodeDecodeError):
+        raise SettingsError(f"{where}: its configuration file cannot be read") from None
+    except yaml.YAMLError:  # the parser's text echoes file content
+        raise SettingsError(f"{where}: its configuration file is not valid YAML") from None
+    if not isinstance(content, dict):
+        raise SettingsError(f"{where}: its configuration file must hold a mapping")
+    return path
+
+
 def load_platform_config(res: Resources) -> PlatformConfig:
     path = res.settings.config_path
     if path is None:
         if res.settings.mode == "production":
             res.settings.require("config_path")
         path = DEV_CONFIG_PATH
+    fragments = load_packs(res.settings).config_paths
     with yaml_input("config_path"):
-        return load_config(path)
+        try:
+            return load_config(path, *fragments)
+        except DuplicateName as exc:  # names only, never values
+            raise SettingsError(f"{env_name('packs')}: {exc}") from None
+
+
+def check_recipes(config: PlatformConfig, packs: Packs) -> None:
+    """Refuse to start on a recipe that is invalid or names a plug-in no loaded pack provides."""
+    from ..genflow.recipes import check_plugins
+
+    try:
+        check_plugins(config, packs.extractors, packs.item_sources)
+    except ValidationError as exc:  # its text quotes the configured values
+        fields_ = sorted({".".join(map(str, e["loc"])) for e in exc.errors()})
+        raise SettingsError(f"invalid recipe_config fields: {', '.join(fields_)}") from None
+    except ValueError as exc:
+        raise SettingsError(str(exc)) from None
 
 
 def _is_secret_ref(value: Any) -> bool:
@@ -510,6 +576,8 @@ async def build_genflow_deps(res: Resources) -> GenflowDeps:
 
     secrets = build_secret_store(res)
     config = load_platform_config(res)
+    packs = load_packs(res.settings)
+    check_recipes(config, packs)
     ports = await build_host_ports(res, secrets)  # local files first: a bad spec fails before any connection opens
     pool = await open_pg_pool(res)
     llm = build_llm(res)
@@ -528,6 +596,7 @@ async def build_genflow_deps(res: Resources) -> GenflowDeps:
         documents=ports.document_source, results=ports.result_sink, notifications=ports.notification_sink,
         ingestor=RetrievalIngestor(retrieval), retriever=retrieval, cache=cache,
         transcripts=SegmentTranscripts(segments), trees=trees, tools=_tool_provider(ports, res.connectors),
+        extractors=packs.extractors, item_sources=packs.item_sources,
     )
 
 

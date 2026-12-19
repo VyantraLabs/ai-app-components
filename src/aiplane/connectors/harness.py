@@ -25,6 +25,7 @@ from typing import Any
 
 import httpx
 
+from ..core import correlation
 from ..core.models import Identity
 from ..core.ports import EventBus
 from .bindings import executor_for
@@ -380,6 +381,7 @@ class DefaultConnectorHarness:
     ) -> None:
         now = self._clock()
         record = AuditRecord(
+            correlation_id=correlation.current.get(),
             ts=now, tenant_id=identity.tenant_id, user_id=identity.user_id,
             connection_id=state.get("connection_id", connection_id),
             connector=state.get("connector", ""), operation=operation, kind=state.get("kind"),

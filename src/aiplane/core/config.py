@@ -6,6 +6,7 @@ lives in data, validated once at load time rather than failing mid-job.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import yaml
 from pydantic import BaseModel, Field
@@ -20,6 +21,7 @@ class PlatformConfig(BaseModel):
     artifact_types: dict[str, ArtifactType] = Field(default_factory=dict)
     personas: list[Persona] = Field(default_factory=list)
     prompts: dict[str, str] = Field(default_factory=dict)
+    recipe_config: dict[str, dict[str, Any]] = Field(default_factory=dict)  # validated by genflow.recipes
 
     def model_for(self, tier: str) -> ModelSpec:
         try:
@@ -67,8 +69,37 @@ def _validate(cfg: PlatformConfig) -> None:
             raise ValueError(f"artifact type {name!r} references missing prompt {art.prompt_ref!r}")
 
 
-def load_config(path: str | Path) -> PlatformConfig:
-    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+class DuplicateName(ValueError):
+    """Two configuration files define the same name; neither silently wins."""
+
+
+def _read(path: str | Path) -> dict[str, Any]:
+    return yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+
+
+def _merge(base: dict[str, Any], extra: dict[str, Any]) -> None:
+    for key, value in extra.items():
+        if base.get(key) is None:
+            base[key] = value
+            continue
+        if key == "personas":
+            taken = {(p.get("persona_id"), p.get("tenant_id")) for p in base[key]}
+            clash = [p.get("persona_id") for p in value if (p.get("persona_id"), p.get("tenant_id")) in taken]
+            base[key] = [*base[key], *value]
+        elif isinstance(value, dict):
+            clash = sorted(base[key].keys() & value.keys())
+            base[key] = {**base[key], **value}
+        else:
+            clash = [key]
+        if clash:
+            raise DuplicateName(f"duplicate names in {key!r}: {', '.join(map(str, clash))}")
+
+
+def load_config(path: str | Path, *fragments: str | Path) -> PlatformConfig:
+    """The base configuration with each pack's fragment merged into it."""
+    raw = _read(path)
+    for fragment in fragments:
+        _merge(raw, _read(fragment))
     cfg = PlatformConfig.model_validate(raw)
     _validate(cfg)
     return cfg

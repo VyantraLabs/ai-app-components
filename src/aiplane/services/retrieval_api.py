@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from ..retrieval.api import create_app
 from . import compose
 from .compose import Resources
+from .correlation import add_correlation
 from .health import add_health_routes
 from .serve import run_api, run_main
 from .settings import Settings
@@ -25,6 +26,7 @@ async def build_app(settings: Settings) -> tuple[FastAPI, Resources]:
         llm = compose.build_llm(res)
         app = create_app(compose.build_retrieval(res, config, llm, pool, ports), ports.token_verifier)
         add_health_routes(app, res)
+        add_correlation(app)
     return app, res
 
 

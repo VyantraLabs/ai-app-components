@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core import correlation
 from ..core.config import PlatformConfig
 from ..core.models import (
     Identity,
@@ -147,6 +148,7 @@ class AgentRuntime:
             type=artifact,
             tenant_id=identity.tenant_id,
             session_id=turn.session_id,
+            correlation_id=correlation.current.get(),
             inputs={"requested_by": identity.user_id, "conversation_id": turn.conversation_id},
             idempotency_key=content_hash(
                 identity.tenant_id, turn.session_id, artifact, turn.conversation_id, len(state.turns)

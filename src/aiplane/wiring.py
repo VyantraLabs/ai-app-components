@@ -16,9 +16,7 @@ from .connectors.contracts import (
 from .connectors.harness import SYNC_USER
 from .core.models import DocumentBlob, DocumentTree, Identity, Segment
 from .core.ports import DocumentSource
-from .genflow.ports import AgendaCandidate, AgendaCandidateItem
 from .genflow.source_sync import SyncOutcome, SyncRefused
-from .retrieval.outline import detect_agenda
 from .retrieval.service import RetrievalService
 from .retrieval.sources import (
     ConnectorItemAdapter,
@@ -45,14 +43,6 @@ class RetrievalIngestor:
             tree, collection_id=blob.collection_id, acl_principals=blob.acl_principals
         )
         return stats.model_dump()
-
-    def detect_agenda(self, tree: DocumentTree) -> AgendaCandidate | None:
-        found = detect_agenda(tree)
-        if found is None:
-            return None
-        return AgendaCandidate(
-            items=[AgendaCandidateItem(**item.model_dump()) for item in found.items]
-        )
 
 
 def build_source_service(

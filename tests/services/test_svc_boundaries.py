@@ -76,6 +76,15 @@ def test_retrieval_imports_nothing_from_connectors_but_the_fixed_contracts():
     assert modules == {"aiplane.connectors.contracts"}
 
 
+def test_the_portable_package_never_imports_a_pack():
+    found = {
+        str(path.relative_to(SRC))
+        for path in SRC.rglob("*.py")
+        if any(name.split(".")[0] == "aiplane_packs" for name in imported_modules(path, SRC))
+    }
+    assert found == set()
+
+
 def test_the_scan_catches_absolute_and_relative_imports(tmp_path):
     root = tmp_path / "aiplane"
     module = root / "genflow" / "bad.py"

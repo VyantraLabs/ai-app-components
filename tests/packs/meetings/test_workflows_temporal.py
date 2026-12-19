@@ -10,7 +10,6 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from conftest import SESSION, TENANT, default_responder, override
 from temporalio.client import WorkflowFailureError
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.testing import WorkflowEnvironment
@@ -19,8 +18,14 @@ from temporalio.worker import Worker
 from aiplane.core.ports import NonRetryable
 from aiplane.genflow.activities import GenflowActivities
 from aiplane.genflow.policies import BULK_QUEUE, INTERACTIVE_QUEUE, sandbox_runner
-from aiplane.genflow.types import AgendaInput, InsightsInput
-from aiplane.genflow.workflows import ALL_WORKFLOWS, AgendaWorkflow, InsightsWorkflow
+from aiplane.genflow.types import ExtractOrGenerateInput, MapReduceInput
+from aiplane.genflow.workflows import (
+    ALL_WORKFLOWS,
+    ExtractOrGenerateWorkflow,
+    MapReduceWorkflow,
+)
+
+from .conftest import AGENDA, INSIGHTS, SESSION, TENANT, default_responder, override
 
 pytestmark = pytest.mark.integration
 
@@ -49,8 +54,9 @@ def workers(env, stack):
 async def test_agenda_extracted_end_to_end(env, stack):
     async with workers(env, stack)[0]:
         result = await env.client.execute_workflow(
-            AgendaWorkflow.run,
-            AgendaInput(tenant_id=TENANT, session_id=SESSION, doc_ids=["docA"]),
+            ExtractOrGenerateWorkflow.run,
+            ExtractOrGenerateInput(
+                tenant_id=TENANT, session_id=SESSION, doc_ids=["docA"], artifact_type="agenda", spec=AGENDA),
             id=f"{TENANT}:agenda:{uuid.uuid4()}", task_queue=INTERACTIVE_QUEUE,
         )
     assert result.source == "extracted" and stack.llm.calls == []
@@ -65,26 +71,27 @@ async def test_insights_with_failing_persona_and_retry_item(env, stack):
         return default_responder(messages, "m", {"required": ["insights"]})
 
     override(stack, "insights", reply)
-    inp = InsightsInput(
+    inp = MapReduceInput(
+        artifact_type="insights", spec=INSIGHTS,
         tenant_id=TENANT, session_id=SESSION, user_id="u", doc_ids=["docA", "docB"],
         persona_ids=["risk", "strategy"],
-        agenda_items=[{"id": "a1", "title": "Budget capex increase"}], retry_window_s=3600,
+        items=[{"id": "a1", "title": "Budget capex increase"}], retry_window_s=3600,
     )
     ws = workers(env, stack)
     async with ws[0], ws[1]:
         handle = await env.client.start_workflow(
-            InsightsWorkflow.run, inp, id=f"{TENANT}:insights:{uuid.uuid4()}",
+            MapReduceWorkflow.run, inp, id=f"{TENANT}:insights:{uuid.uuid4()}",
             task_queue=BULK_QUEUE,
         )
         status = None
         for _ in range(200):
-            status = await handle.query(InsightsWorkflow.status)
+            status = await handle.query(MapReduceWorkflow.status)
             if status.state == "completed_with_gaps":
                 break
             await env.sleep(1)
         assert status.state == "completed_with_gaps"
         broken["on"] = False
-        await handle.signal(InsightsWorkflow.retry_item, "risk:a1")
+        await handle.signal(MapReduceWorkflow.retry_item, "risk:a1")
         try:
             result = await handle.result()
         except WorkflowFailureError as exc:  # pragma: no cover

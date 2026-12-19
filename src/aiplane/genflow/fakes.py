@@ -4,7 +4,6 @@ FakeIngestor parses a tiny Markdown-like dialect (not a real parser):
     # Heading / ## Subheading     starts a section (level = number of #)
     [page N]                      sets the page for the blocks that follow
     any other non-empty line      a paragraph block
-An agenda is a section titled "Agenda" whose lines read "- Title | Presenter | page".
 """
 from __future__ import annotations
 
@@ -33,7 +32,6 @@ from ..core.models import (
 from ..limiter import InMemoryTokenLimiter
 from .cache import InMemoryActivityCache, InMemoryTreeStore
 from .deps import GenflowDeps
-from .ports import AgendaCandidate, AgendaCandidateItem
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 _PAGE = re.compile(r"^\[page\s+(\d+)\]\s*$", re.IGNORECASE)
@@ -99,31 +97,6 @@ class FakeIngestor:
             raise RuntimeError(f"index failed for {blob.doc_id}")
         self.indexed.append(blob.doc_id)
         return {"chunks": sum(len(s.blocks) for s in tree.sections)}
-
-    def detect_agenda(self, tree: DocumentTree) -> AgendaCandidate | None:
-        for s in tree.sections:
-            if "agenda" not in s.title.lower():
-                continue
-            items: list[AgendaCandidateItem] = []
-            for b in s.blocks:
-                if not b.text.startswith("-"):
-                    continue
-                parts = [p.strip() for p in b.text.lstrip("- ").split("|")]
-                page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else b.page
-                items.append(
-                    AgendaCandidateItem(
-                        title=parts[0],
-                        page=page,
-                        presenter=parts[1] if len(parts) > 1 and parts[1] else None,
-                        citation=Citation(
-                            doc_id=tree.doc_id, page=b.page, block_id=b.block_id,
-                            section_id=s.section_id, heading_path=s.heading_path,
-                        ),
-                    )
-                )
-            if items:
-                return AgendaCandidate(items=items)
-        return None
 
 
 class FakeRetriever:

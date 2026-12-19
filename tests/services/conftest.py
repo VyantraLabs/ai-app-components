@@ -41,6 +41,7 @@ def dev_settings(ports_file: Path):
     def make(**overrides) -> Settings:
         values = {
             "mode": "dev", "config_path": ROOT / "config" / "default.yaml", "host_ports_path": ports_file,
+            "packs": "aiplane_packs.meetings",
             "temporal_address": "temporal.invalid:7233",
         }
         return Settings(**{**values, **overrides})

@@ -21,19 +21,6 @@ EXEMPT = {
 # Still dirty, by the task that cleans each file. Only ever shrinks.
 PENDING = {
     **dict.fromkeys((
-        "config/default.yaml",
-        "src/aiplane/genflow/activities.py",
-        "src/aiplane/genflow/api.py",
-        "src/aiplane/genflow/fakes.py",
-        "src/aiplane/genflow/policies.py",
-        "src/aiplane/genflow/ports.py",
-        "src/aiplane/genflow/types.py",
-        "src/aiplane/genflow/workflows.py",
-        "src/aiplane/retrieval/__init__.py",
-        "src/aiplane/retrieval/outline.py",
-        "src/aiplane/wiring.py",
-    ), "T34"),
-    **dict.fromkeys((
         "src/aiplane/agents/__init__.py",
         "src/aiplane/agents/live_insights.py",
         "src/aiplane/agents/models.py",
