@@ -37,8 +37,8 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T14 Microsoft 365 against a real tenant** (implementer, needs user-provided app registration). Settle the three unknowns in `docs/CONNECTORS.md`: search request body for files, folder-scoped delta on SharePoint, permissions with a reader's token. Done: recorded results; fixes with tests; README item 8 updated.
 - [ ] **T15 Google Workspace against a real domain** (implementer, needs user-provided OAuth client). Same as T14 for Drive.
 - [x] **T16 Docling parser** (implementer). Install the `parsing` extra, run `DoclingParser` on real PDF, PPTX, DOCX and XLSX samples, fix the mapping, enable PDF and XLSX at intake. Done: parser tests on sample files; README item 4 updated.
-- [ ] **T17 Connector tools in insight generation** (architect first, then implementer). Let a persona use approved connector search operations during insight generation, with the same policy and audit as chat. Done: decision recorded; activity test.
-  Status: built and wired; unticked until the two open questions in DECISIONS (2026-12-19) are answered
+- [x] **T17 Connector tools in insight generation** (architect first, then implementer). Let a persona use approved connector search operations during insight generation, with the same policy and audit as chat. Done: decision recorded; activity test.
+  Status: done via T25
 - [ ] **T18 MCP client binding** (architect first, then implementer). Against the current stable MCP revision, with pinned tool lists. Done: conformance kit passes against a local test server.
   Status: built, reviewed, conformance passes against an in-process fake; awaiting user approval of drift handling
 - [x] **T19 A2A client binding** (architect first, then implementer).
@@ -65,7 +65,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 
 ## Phase 5: follow-ups from the first squad run (decided 2026-12-19, see DECISIONS)
 
-- [ ] **T25 Shared connections only in insights** (implementer). Enforce decision point 1 in the harness path used by generation; finish T17 by enabling `connector_tools` for one example persona. Done: tests prove a delegated connection and an unflagged shared connection are both refused in insight generation and allowed in chat; then tick T17.
+- [x] **T25 Shared connections only in insights** (implementer). Enforce decision point 1 in the harness path used by generation; finish T17 by enabling `connector_tools` for one example persona. Done: tests prove a delegated connection and an unflagged shared connection are both refused in insight generation and allowed in chat; then tick T17.
 - [ ] **T26 Scheduled MCP drift check that blocks** (implementer). Decision point 3. Done: a drifted manifest is denied on the next call after the check; re-approval clears it; docs reworded; then tick T18.
 - [ ] **T27 Pass-through identity** (implementer). Identity provider ids for users and groups are used as issued, with only a provider prefix added; no mapping table (see the generic-building-blocks decision, point 7). Includes `AIPLANE_SOURCE_ADMIN_ROLES`. Done: end-to-end test from a synced SharePoint folder to a search by a user whose principals come from the documented convention; `docs/HOST-INTEGRATION.md` states exactly what the host's principal resolver must return.
 - [ ] **T28 Conformance profile for app-only manifests** (implementer). Decision point 5. Done: both shipped app-only manifests pass the `scheduled` profile; docs updated.

@@ -414,3 +414,7 @@ Rejected: a recipe field on `ArtifactType` (unapproved contract change; reading 
 Consequences: no table or column is renamed. Stored `ai_segments.source` values and Temporal workflow types change without a migration, because the docs show nothing is deployed; dev databases and the dev Temporal namespace are recreated. Host callers and readers must use the new input and content keys.
 
 Reverse if: a pack needs its own evidence source (security review), or an output cannot be expressed through `RecipeSpec` (extend the spec, not the workflows).
+
+## 2026-12-19 Shared connections in generation (T25)
+
+Organisation identity means manifest `auth_mode` `api_key`, or `service_account` with the `client_credentials` flow. Generation runs `search` operations only, through `harness.generation_view()`. Host-supplied tool providers are used in chat only. No shipped manifest has an organisation-identity search operation; a deployment adds one (the example persona names `knowledge_base.search`).
