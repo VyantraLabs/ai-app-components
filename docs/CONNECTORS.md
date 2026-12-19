@@ -65,7 +65,7 @@ tools = ConnectorToolProvider(harness, registry, connections, user_token_lookup=
 
 ### Approving and revoking in a deployment
 
-A fresh install approves nothing, so every connector call is denied with `manifest_not_approved` until someone approves. Approval is an admin act: the data-plane roles (`aiplane_chat`, `aiplane_worker`) can only read `ai_manifest_approvals`, and the command connects with the owner/admin DSN (`AIPLANE_PG_MIGRATE_URL`). Run it from an image with the `connectors` extra (the migrate image):
+A fresh install approves nothing, so every connector call is denied with `manifest_not_approved` until someone approves. Approval is an admin act: the data-plane roles can only read `ai_manifest_approvals` (except that `aiplane_worker` may set its `blocked_at` column, see "MCP and A2A bindings"), and the command connects with the owner/admin DSN (`AIPLANE_PG_MIGRATE_URL`). Run it from an image with the `connectors` extra (the migrate image):
 
     python -m aiplane.services.approve config/connectors/m365.yaml --approved-by alice
     python -m aiplane.services.approve --revoke m365 1
@@ -125,9 +125,13 @@ A plugin subclasses `ConnectorPlugin` and implements `async execute(op, args, ct
 
 ### MCP and A2A bindings
 
-`binding: mcp` speaks revision 2026-07-28 over Streamable HTTP. Each operation pins one tool definition in the manifest, and only pinned definitions are ever used. `python -m aiplane.connectors.bindings.mcp pin <url>` produces them; `... check <manifest.yaml>` reports server-side changes, and the operator then revokes approval or re-pins. `binding: a2a` sends one blocking `SendMessage`; the agent card is not fetched or pinned.
+`binding: mcp` speaks revision 2026-07-28 over Streamable HTTP. Each operation pins one tool definition in the manifest. Only reviewed definitions are ever used; a changed server is blocked within the check interval. `python -m aiplane.connectors.bindings.mcp pin <url>` produces the definitions and `... check <manifest.yaml>` reports server-side changes on demand. `binding: a2a` sends one blocking `SendMessage`; the agent card is not fetched or pinned.
 
-Pending user approval: the rule above that a changed definition must be re-approved before any tool is called is not enforced per call.
+The ingest worker (`ingest` and `all` pools) runs that check for every approved MCP manifest at startup and then every `AIPLANE_CONNECTOR_MCP_CHECK_INTERVAL_S` seconds (default 3600; it must be above 0, there is no off switch). A pinned tool that changed or disappeared blocks the approval: the worker denies every call with `manifest_not_approved` at once, and other processes deny it within the approval reload interval (`AIPLANE_CONNECTOR_APPROVAL_TTL_S`, default 60 s). Extra tools on the server are not drift; a pinned tool listed twice is. The ingest worker must mount the same manifest directory as the processes that call the connectors, or the check does not cover them (it logs a warning for an approval it cannot check). Re-pin and run `aiplane.services.approve` again to clear the block; approving the unchanged manifest also clears it, and the next check blocks it again if the server still differs.
+
+The check never uses a tenant connection's credential or `AIPLANE_MCP_BEARER_TOKEN`. If `tools/list` needs a token, store one in the SecretStore under `mcp-check/<manifest name>/bearer`; without that secret no `Authorization` header is sent. A check that fails (server unreachable, timeout, HTTP error, invalid or oversized reply, secret store error, or no result within 5 minutes) blocks nothing: it logs a warning and runs again next interval. A server that makes the check itself fail is therefore never blocked (calls still use only the pinned definitions), so watch for that warning.
+
+Upgrading to a release with the check: run `migrate` first (it adds the `blocked_at` column and the worker's grant). Processes of the older release ignore that column and keep allowing a blocked manifest until they are replaced.
 
 ## Security controls
 

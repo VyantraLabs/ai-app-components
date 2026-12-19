@@ -9,6 +9,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
 
+from aiplane.connectors.pgstores import PostgresApprovalStore
 from aiplane.services import grants, migrate
 from aiplane.services.settings import Settings
 
@@ -84,6 +85,18 @@ def test_data_plane_roles_read_approvals_and_cannot_write_them(database, role):
             "DELETE FROM ai_manifest_approvals",
         ):
             assert denied(conn, write)
+
+
+async def test_only_the_worker_role_can_block_an_approval_and_it_changes_nothing_else(database):
+    with connect_as(database, "aiplane_chat", tenant=None) as chat, connect_as(database, "aiplane_job", tenant=None) as job:
+        for conn in (chat, job):
+            assert denied(conn, "UPDATE ai_manifest_approvals SET blocked_at = now()")
+    store = PostgresApprovalStore(make_conninfo(database, user="aiplane_worker"))
+    assert await store.block("m", "1", "f")
+    assert await store.load() == {}
+    with connect_as(database, "aiplane_worker", tenant=None) as conn:
+        assert denied(conn, "UPDATE ai_manifest_approvals SET blocked_at = NULL, fingerprint = 'evil'")
+        assert denied(conn, "UPDATE ai_manifest_approvals SET approved_by = 'evil'")
 
 
 def test_retrieval_role_reads_chunks_and_nothing_else(database):

@@ -42,9 +42,8 @@ async def run(settings: Settings, args: argparse.Namespace) -> str:
     try:
         if args.revoke:
             name, version = args.revoke
-            if (name, version) not in await store.load():
+            if not await store.delete(name, version):  # not `load`: that leaves out blocked rows
                 raise SettingsError(f"no approval for {name} {version}")
-            await store.delete(name, version)
             return f"revoked {name} {version}"
         try:
             manifest = load_manifest(args.manifest)

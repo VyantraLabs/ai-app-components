@@ -78,6 +78,17 @@ def _build_source_sync(res: Resources, deps: GenflowDeps) -> tuple[list[type], l
     return source_sync(connectors.harness, store, deps.retriever, deps.documents, StaticIdentityMap())
 
 
+async def _check_mcp(connectors: compose.Connectors, settings: Settings) -> None:
+    from ..connectors.bindings import mcp
+
+    while True:
+        try:
+            await mcp.sweep(connectors.manifests, connectors.approvals, connectors.secrets)
+        except Exception as exc:  # noqa: BLE001 - a failed pass is retried next interval
+            log.warning("checking MCP manifests failed: %s", settings.redact(f"{type(exc).__name__}: {exc}"))
+        await asyncio.sleep(settings.connector_mcp_check_interval_s)
+
+
 async def build(settings: Settings, pool: str, *, temporal: Client | None = None) -> tuple[list[Worker], Resources]:
     """`temporal` is the one test seam: Temporal has no in-memory stand-in."""
     if pool not in POOLS:
@@ -95,6 +106,12 @@ async def build(settings: Settings, pool: str, *, temporal: Client | None = None
             client, deps, POOLS[pool], settings.worker_max_concurrent_activities,
             graceful_shutdown_timeout(settings, pool), workflows, activities,
         )
+        if INGEST_QUEUE in POOLS[pool]:
+            if res.connectors is None:
+                log.warning("no connectors are configured: MCP manifests are not checked for drift")
+            else:
+                checker = asyncio.create_task(_check_mcp(res.connectors, settings))
+                res.on_close(lambda: compose._cancel(checker))
     return workers, res
 
 

@@ -43,6 +43,8 @@ ROLE_GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "ai_source_items": _WRITE,
         "ai_segments": _READ,
         **_CONNECTOR_TABLES,
+        # the scheduled MCP drift check blocks an approval; it cannot create or re-pin one
+        "ai_manifest_approvals": ("SELECT", "UPDATE (blocked_at)"),
     },
 }
 

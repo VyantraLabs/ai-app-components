@@ -1,9 +1,9 @@
 """Connection storage and the approved-manifest registry.
 
 ManifestRegistry pins each approved manifest by fingerprint. A manifest whose definition
-changes after approval is refused until someone approves it again. The same pinning
-mechanism will guard MCP tool lists later: a server that changes its tool definitions
-must be re-approved before any tool of it is callable.
+changes after approval is refused until someone approves it again. An approval can also be
+blocked (bindings/mcp.py does so when a server no longer matches its pinned tools), which
+refuses the manifest in the same way until it is approved again.
 """
 from __future__ import annotations
 
@@ -41,25 +41,40 @@ class InMemoryConnectionStore:
 
 
 class ApprovalStore(Protocol):
-    """Where approvals survive restarts. Keys are (name, version); values (fingerprint, approved_by)."""
+    """Where approvals survive restarts. Keys are (name, version); values (fingerprint, approved_by).
+
+    `load` leaves out blocked rows. `block` marks a row only while it still holds that fingerprint, so a
+    newer approval is never blocked; `save` clears the mark."""
 
     async def load(self) -> dict[tuple[str, str], tuple[str, str]]: ...
     async def save(self, name: str, version: str, fingerprint: str, approved_by: str) -> None: ...
-    async def delete(self, name: str, version: str) -> None: ...
+    async def block(self, name: str, version: str, fingerprint: str) -> bool: ...
+    async def delete(self, name: str, version: str) -> bool: ...
 
 
 class InMemoryApprovalStore:
     def __init__(self) -> None:
         self._rows: dict[tuple[str, str], tuple[str, str]] = {}
+        self._blocked: set[tuple[str, str]] = set()
 
     async def load(self) -> dict[tuple[str, str], tuple[str, str]]:
-        return dict(self._rows)
+        return {k: v for k, v in self._rows.items() if k not in self._blocked}
 
     async def save(self, name: str, version: str, fingerprint: str, approved_by: str) -> None:
         self._rows[(name, version)] = (fingerprint, approved_by)
+        self._blocked.discard((name, version))
 
-    async def delete(self, name: str, version: str) -> None:
-        self._rows.pop((name, version), None)
+    async def block(self, name: str, version: str, fingerprint: str) -> bool:
+        key = (name, version)
+        row = self._rows.get(key)
+        if row is None or row[0] != fingerprint or key in self._blocked:
+            return False
+        self._blocked.add(key)
+        return True
+
+    async def delete(self, name: str, version: str) -> bool:
+        self._blocked.discard((name, version))
+        return self._rows.pop((name, version), None) is not None
 
 
 class ManifestRegistry:

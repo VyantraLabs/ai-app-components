@@ -500,6 +500,8 @@ class Connectors:
     manifests: ManifestRegistry
     connections: ConnectionStore
     tools: ConnectorToolProvider
+    approvals: ApprovalStore
+    secrets: SecretStore
 
 
 async def build_connectors(
@@ -546,7 +548,8 @@ async def build_connectors(
     res.on_close(lambda: _cancel(refresher))
     harness = DefaultConnectorHarness(manifests, connections, TokenBroker(secrets, client_factory_for()), audit)
     res.on_close(harness.aclose)
-    return Connectors(harness, manifests, connections, ConnectorToolProvider(harness, manifests, connections))
+    tools = ConnectorToolProvider(harness, manifests, connections)
+    return Connectors(harness, manifests, connections, tools, approvals, secrets)
 
 
 def _tool_provider(ports: HostPorts, connectors: Connectors | None) -> ToolProvider | None:
