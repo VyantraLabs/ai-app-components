@@ -69,12 +69,14 @@ def pg_admin_conninfo() -> Iterator[str]:
 def pg_app_conninfo(pg_admin_conninfo: str) -> Iterator[str]:
     import psycopg
     from psycopg import sql
-    from psycopg.conninfo import make_conninfo
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
     db = f"aiplane_t_{uuid.uuid4().hex[:10]}"
     with psycopg.connect(pg_admin_conninfo, autocommit=True) as admin:
         if not admin.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (APP_ROLE,)).fetchone():
-            admin.execute(sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(APP_ROLE)))
+            # A server that asks for passwords gets the admin's test password; trust setups ignore it.
+            password = conninfo_to_dict(pg_admin_conninfo).get("password")
+            admin.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(APP_ROLE), sql.Literal(password)))
         admin.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(sql.Identifier(db), sql.Identifier(APP_ROLE)))
     with psycopg.connect(make_conninfo(pg_admin_conninfo, dbname=db), autocommit=True) as admin:
         admin.execute("CREATE EXTENSION IF NOT EXISTS vector")

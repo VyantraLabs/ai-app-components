@@ -2,7 +2,8 @@
 
 The only fakes are one local HTTP server standing in for the LLM gateway and the host's ports.
 A throwaway database is migrated as a non-superuser owner and each service connects as its own role
-(deploy/README.md). Skips when the stack is absent. Addresses: AIPLANE_TEST_PG_URL (superuser),
+(deploy/README.md). Opt-in: skips unless AIPLANE_TEST_STACK=1, because it alters cluster-wide roles and
+consumes from the shared Temporal and NATS; skips too when the stack is absent. Addresses: AIPLANE_TEST_PG_URL (superuser),
 AIPLANE_TEST_REDIS_URL, AIPLANE_TEST_TEMPORAL_ADDRESS, AIPLANE_TEST_NATS_URL and the
 AIPLANE_TEST_CENTRIFUGO_* variables of test_compose_stack.py.
 
@@ -247,6 +248,8 @@ class Stack:
 
 @pytest.fixture(scope="module")
 def database():
+    if os.environ.get("AIPLANE_TEST_STACK") != "1":
+        pytest.skip("set AIPLANE_TEST_STACK=1 to run: it alters cluster-wide roles and uses the shared stack")
     psycopg = pytest.importorskip("psycopg")
     if urlsplit(PG_URL).hostname not in LOOPBACK:
         pytest.skip("the stack test changes role passwords and only runs against a loopback PostgreSQL")
@@ -262,7 +265,11 @@ def database():
         for role in ROLES:
             if not admin.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (f"aiplane_{role}",)).fetchone():
                 admin.execute(f"CREATE ROLE aiplane_{role}")
-            admin.execute(f"ALTER ROLE aiplane_{role} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{ROLE_PASSWORD}'")
+            admin.execute(
+                psycopg.sql.SQL("ALTER ROLE {} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD {}").format(
+                    psycopg.sql.Identifier(f"aiplane_{role}"), psycopg.sql.Literal(ROLE_PASSWORD)
+                )
+            )
         admin.execute(f"CREATE DATABASE {name} OWNER aiplane_owner")
         try:
             # pgvector is not a trusted extension: an administrator creates it, the owner cannot.

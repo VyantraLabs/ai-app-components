@@ -96,3 +96,11 @@ def test_compose_yaml_parses_with_required_services():
     services = yaml.safe_load(path.read_text())["services"]
     assert {"postgres", "redis", "temporal", "centrifugo", "nats", "minio"} <= set(services)
     assert services["postgres"]["image"] == "pgvector/pgvector:pg16"
+
+
+def test_user_id_that_cannot_name_a_channel_is_refused_its_user_channel_not_errored():
+    who = Identity(tenant_id="t1", user_id="u@x.com", roles=["member"])
+    channels = issuer().allowed_channels(who, "s1")
+    assert channels and not any(".user." in c for c in channels)
+    with pytest.raises(PermissionError):
+        issuer().subscription_token(who, "durable:t1.user.u@x.com", session_id=None)
