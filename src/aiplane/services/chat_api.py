@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from ..agents.api import create_app
 from . import compose
 from .compose import Resources
+from .correlation import add_correlation
 from .health import add_health_routes
 from .serve import run_api, run_main
 from .settings import Settings
@@ -30,6 +31,7 @@ async def build_app(settings: Settings) -> tuple[FastAPI, Resources]:
         runtime = compose.build_agent_runtime(res, config, llm, limiter, retrieval, ports, connectors, publisher, pool)
         app = create_app(runtime, ports.token_verifier)
         add_health_routes(app, res)
+        add_correlation(app)
     return app, res
 
 

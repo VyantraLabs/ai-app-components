@@ -16,9 +16,12 @@ from temporalio.client import Client
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.worker import Worker
 
+from ..core.config import PlatformConfig
 from .activities import GenflowActivities
+from .correlation import CorrelationInterceptor
 from .deps import GenflowDeps
 from .policies import ALL_QUEUES, INGEST_QUEUE, sandbox_runner
+from .recipes import job_routes
 from .workflows import ALL_WORKFLOWS
 
 log = logging.getLogger("aiplane.genflow")
@@ -26,6 +29,14 @@ log = logging.getLogger("aiplane.genflow")
 
 async def connect(address: str, namespace: str = "default") -> Client:
     return await Client.connect(address, namespace=namespace, data_converter=pydantic_data_converter)
+
+
+def workflows_for(config: PlatformConfig) -> list[type]:
+    """The workflows the configured job types need."""
+    names = {workflow for workflow, _ in job_routes(config).values()}
+    if "MapReduceWorkflow" in names:
+        names.add("TranslateWorkflow")  # its child
+    return [w for w in ALL_WORKFLOWS if w.__name__ in names]
 
 
 def build_workers(
@@ -38,12 +49,13 @@ def build_workers(
     ingest_activities: Sequence[Callable[..., Any]] = (),
 ) -> list[Worker]:
     activities = GenflowActivities(deps).all()
+    workflows = workflows_for(deps.config)
     return [
         Worker(
             client, task_queue=q,
-            workflows=[*ALL_WORKFLOWS, *(ingest_workflows if q == INGEST_QUEUE else ())],
+            workflows=[*workflows, *(ingest_workflows if q == INGEST_QUEUE else ())],
             activities=[*activities, *(ingest_activities if q == INGEST_QUEUE else ())],
-            workflow_runner=sandbox_runner(), max_concurrent_activities=max_concurrent_activities,
+            workflow_runner=sandbox_runner(), interceptors=[CorrelationInterceptor()], max_concurrent_activities=max_concurrent_activities,
             graceful_shutdown_timeout=graceful_shutdown_timeout,
         )
         for q in queues

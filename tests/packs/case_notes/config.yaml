@@ -1,0 +1,31 @@
+artifact_types:
+  case_notes:
+    name: case_notes
+    recipe: per_item
+    prompt_ref: case_notes
+    model_tier: small
+    output_schema:
+      type: object
+      additionalProperties: false
+      required: [note, citation_ids]
+      properties:
+        note: {type: string}
+        citation_ids: {type: array, items: {type: string}}
+  case_flags:
+    name: case_flags
+    recipe: map_reduce
+    prompt_ref: case_flags
+    model_tier: small
+    output_schema:
+      type: object
+      required: [flags]
+      properties:
+        flags: {type: array}
+
+recipe_config:
+  case_notes: {queue: interactive, task: "Note the case question: {title}", items_key: notes, text_fields: [note]}
+  case_flags: {queue: bulk, task: "Flag: {title}", items_key: flags, reduce: concat}
+
+prompts:
+  case_notes: Answer from the evidence only and cite it as [E1].
+  case_flags: List flags from the evidence only and cite it as [E1].

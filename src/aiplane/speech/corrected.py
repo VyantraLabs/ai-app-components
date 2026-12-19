@@ -1,7 +1,7 @@
 """Corrected pass: a slower, better transcript of the whole recording, with voice groups.
 
-Why: live captions favour latency. After the meeting a batch engine re-transcribes the audio;
-this module drops assistant speech, clusters speakers into voice groups, names the groups it
+Why: live captions favour latency. After the session a batch engine re-transcribes the audio;
+this module drops excluded speech, clusters speakers into voice groups, names the groups it
 can match to enrolled voices, and lets the secretary name the rest once per group.
 """
 from __future__ import annotations
@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from ..core.models import Segment
 from .engine import BatchSpeechEngine, EngineResult
-from .spans import AssistantSpans
+from .spans import ExcludedSpans
 from .store import SegmentStore, segment_id
 from .voices import VoiceRegistry
 
@@ -33,7 +33,7 @@ class CorrectedPass:
         batch_engine: BatchSpeechEngine,
         voices: VoiceRegistry,
         segment_store: SegmentStore,
-        spans: AssistantSpans,
+        spans: ExcludedSpans,
     ):
         self.engine = batch_engine
         self.voices = voices
@@ -46,7 +46,7 @@ class CorrectedPass:
         results = [
             r
             for r in await self.engine.transcribe(audio_uri, language_hint)
-            if r.is_final and not self.spans.is_assistant(r.start_ms, r.end_ms)
+            if r.is_final and self.spans.excluded(r.start_ms, r.end_ms) is None
         ]
         by_group: dict[str, list[EngineResult]] = defaultdict(list)
         for r in results:
@@ -98,4 +98,4 @@ class CorrectedPass:
 
     async def corrected_segments(self, tenant_id: str, session_id: str) -> list[Segment]:
         segs = await self.store.list(tenant_id, session_id, "corrected")
-        return [s for s in segs if s.source != "assistant"]
+        return [s for s in segs if s.source != "excluded"]

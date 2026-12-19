@@ -1,28 +1,78 @@
-"""Ports owned by genflow: what the workflows need from ingestion, caching, transcripts and tree storage.
+"""Ports owned by genflow: what the workflows need from ingestion, caching, transcripts, tree storage and packs.
 
 Why: the retrieval engine and the host application plug in behind these small protocols,
 so genflow never imports either. Adapters are wired in worker.py.
 """
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from ..core.models import Citation, DocumentBlob, DocumentTree, Segment
+from ..core.models import (
+    Citation,
+    DocumentBlob,
+    DocumentTree,
+    Passage,
+    Segment,
+)
 
 
-class AgendaCandidateItem(BaseModel):
+class StructureItem(BaseModel):
+    """One entry of a structure found verbatim in a document: mapped without any model call."""
+
     title: str
     page: int | None = None
-    presenter: str | None = None
+    fields: dict[str, Any] = Field(default_factory=dict)  # copied into the artifact item as they are
     citation: Citation
 
 
-class AgendaCandidate(BaseModel):
-    """An agenda found verbatim in a document: mapped without any model call."""
+class WorkItem(BaseModel):
+    """One thing a recipe iterates over. The time window bounds transcript evidence."""
 
-    items: list[AgendaCandidateItem] = Field(default_factory=list)
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
+    id: str | None = None
+    title: str = ""
+    description: str = ""
+    start_ms: int | None = None
+    end_ms: int | None = None
+
+
+class EvidenceRequest(BaseModel):
+    tenant_id: str
+    user_id: str = ""  # access filtering happens inside the search query
+    session_id: str | None = None
+    doc_ids: list[str] = Field(default_factory=list)
+    query: str = ""
+    k: int = 8
+    item: WorkItem
+
+
+@runtime_checkable
+class StructureExtractor(Protocol):
+    def extract(self, tree: DocumentTree) -> list[StructureItem] | None: ...
+
+
+@runtime_checkable
+class ItemSource(Protocol):
+    async def items(
+        self, tenant_id: str, session_id: str | None, request_items: list[dict[str, Any]]
+    ) -> list[WorkItem]: ...
+
+
+class RequestItems:
+    """The built-in item source `request`: the items are the ones sent with the job."""
+
+    async def items(
+        self, tenant_id: str, session_id: str | None, request_items: list[dict[str, Any]]
+    ) -> list[WorkItem]:
+        return [WorkItem.model_validate(i) for i in request_items]
+
+
+@runtime_checkable
+class EvidenceSource(Protocol):
+    async def evidence(self, request: EvidenceRequest) -> list[Passage]: ...
 
 
 @runtime_checkable
@@ -30,8 +80,6 @@ class Ingestor(Protocol):
     async def parse_and_outline(self, blob: DocumentBlob) -> tuple[DocumentTree, list[dict]]: ...
 
     async def index_tree(self, blob: DocumentBlob, tree: DocumentTree) -> dict: ...
-
-    def detect_agenda(self, tree: DocumentTree) -> AgendaCandidate | None: ...
 
 
 @runtime_checkable

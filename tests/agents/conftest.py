@@ -4,11 +4,12 @@ import pytest
 
 from aiplane.core.config import load_config
 from aiplane.core.models import Citation, Passage, SearchRequest
+from aiplane_packs.meetings import CONFIG_PATH
 
 
 @pytest.fixture(scope="session")
 def cfg():
-    return load_config(Path(__file__).parents[2] / "config/default.yaml")
+    return load_config(Path(__file__).parents[2] / "config/default.yaml", CONFIG_PATH)
 
 
 def passage(n=1, score=0.9, doc="d1"):

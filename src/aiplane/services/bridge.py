@@ -28,6 +28,7 @@ async def build(settings: Settings) -> tuple[BusToRealtimeBridge, Resources]:
     if settings.mode == "production":
         settings.require(*REQUIRED)
     res = Resources(settings)
+    compose.load_packs(settings)
     async with compose.closes_on_error(res):
         redis = compose.open_redis(res)
         bus = await compose.connect_bus(res)

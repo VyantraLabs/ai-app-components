@@ -133,6 +133,14 @@ def test_migrate_needs_more_than_retrieval_and_genflow():
     assert "ModuleNotFoundError" in result.stderr
 
 
+def test_the_shipped_deployment_loads_the_meetings_pack_everywhere():
+    assert VALUES["config"]["packs"] == "aiplane_packs.meetings"
+    for template in ("configmaps.yaml", "migrate.yaml"):
+        text = (CHART / "templates" / template).read_text()
+        assert "AIPLANE_PACKS" in text and ".Values.config.packs" in text, template
+    assert "src/aiplane_packs" in (ROOT / "pyproject.toml").read_text()
+
+
 def python_m_commands(text: str) -> set[str]:
     return set(re.findall(r"python -m (aiplane[\w.]*)", text))
 

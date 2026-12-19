@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -12,12 +13,14 @@ from genflow.fake_temporal import FakeTemporalClient
 from aiplane.agents import api as agents_api
 from aiplane.core.adapters.memory import InMemoryTokenVerifier
 from aiplane.core.bus import InMemoryBus, NatsBus
+from aiplane.core.config import load_config
 from aiplane.core.models import Identity, JobEvent
 from aiplane.genflow import api as genflow_api
 from aiplane.genflow.policies import ALL_QUEUES, BULK_QUEUE
 from aiplane.genflow.worker import build_workers
 from aiplane.realtime import BusToRealtimeBridge, InMemoryPublisher
 from aiplane.retrieval import api as retrieval_api
+from aiplane_packs.meetings import CONFIG_PATH
 
 
 class FakeNats:
@@ -98,11 +101,14 @@ async def test_bridge_start_awaits_an_async_subscribe_and_still_accepts_a_sync_o
     assert len(publisher.messages) == 1
 
 
+CONFIG = load_config(Path(__file__).parents[2] / "config" / "default.yaml", CONFIG_PATH)
+
+
 # ------------------------------------------------------------------ job API hook
 
 def job_client(hook):
     verifier = InMemoryTokenVerifier({"tok": Identity(tenant_id="t1", user_id="u1")})
-    app = genflow_api.create_app(FakeTemporalClient(), verifier, on_job_created=hook)
+    app = genflow_api.create_app(FakeTemporalClient(), verifier, CONFIG, on_job_created=hook)
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://svc")
 
 
@@ -138,8 +144,8 @@ def test_build_workers_passes_the_activity_cap_to_each_worker(monkeypatch):
     monkeypatch.setattr("aiplane.genflow.worker.Worker", lambda client, **kw: created.append(kw) or kw)
     monkeypatch.setattr("aiplane.genflow.worker.sandbox_runner", lambda: None)
     monkeypatch.setattr("aiplane.genflow.worker.GenflowActivities", lambda deps: SimpleNamespace(all=list))
-    build_workers(object(), object(), (BULK_QUEUE,), 5)
-    build_workers(object(), object(), (BULK_QUEUE,))
+    build_workers(object(), SimpleNamespace(config=CONFIG), (BULK_QUEUE,), 5)
+    build_workers(object(), SimpleNamespace(config=CONFIG), (BULK_QUEUE,))
     assert [c["max_concurrent_activities"] for c in created] == [5, None]
 
 
@@ -148,8 +154,8 @@ def test_build_workers_passes_the_graceful_shutdown_timeout_to_each_worker(monke
     monkeypatch.setattr("aiplane.genflow.worker.Worker", lambda client, **kw: created.append(kw) or kw)
     monkeypatch.setattr("aiplane.genflow.worker.sandbox_runner", lambda: None)
     monkeypatch.setattr("aiplane.genflow.worker.GenflowActivities", lambda deps: SimpleNamespace(all=list))
-    build_workers(object(), object(), ALL_QUEUES, graceful_shutdown_timeout=timedelta(seconds=90))
-    build_workers(object(), object(), (BULK_QUEUE,))
+    build_workers(object(), SimpleNamespace(config=CONFIG), ALL_QUEUES, graceful_shutdown_timeout=timedelta(seconds=90))
+    build_workers(object(), SimpleNamespace(config=CONFIG), (BULK_QUEUE,))
     assert [c["graceful_shutdown_timeout"] for c in created] == [timedelta(seconds=90)] * len(ALL_QUEUES) + [timedelta(0)]
 
 

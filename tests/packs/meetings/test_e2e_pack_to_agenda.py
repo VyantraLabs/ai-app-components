@@ -11,10 +11,12 @@ from aiplane.core.models import DocumentBlob, SearchRequest, SearchScope
 from aiplane.genflow.activities import GenflowActivities
 from aiplane.genflow.fakes import make_fake_stack
 from aiplane.genflow.ports import Ingestor
+from aiplane.genflow.recipes import recipes
 from aiplane.retrieval.embedder import CachedEmbedder
 from aiplane.retrieval.service import RetrievalService
 from aiplane.retrieval.store import InMemoryChunkStore
 from aiplane.wiring import RetrievalIngestor
+from aiplane_packs.meetings import CONFIG_PATH, STRUCTURE_EXTRACTORS
 
 PACK = """# Board Pack Q3
 
@@ -36,7 +38,7 @@ Phishing simulations show improved staff awareness. Two critical patches remain 
 
 
 async def test_pack_to_extracted_agenda_and_acl_search():
-    config = load_config(Path(__file__).parents[2] / "config" / "default.yaml")
+    config = load_config(Path(__file__).parents[3] / "config" / "default.yaml", CONFIG_PATH)
     llm = FakeLLM()
     stack = make_fake_stack(config, llm)
     resolver = InMemoryPrincipalResolver(
@@ -48,6 +50,7 @@ async def test_pack_to_extracted_agenda_and_acl_search():
     ingestor = RetrievalIngestor(service)
     assert isinstance(ingestor, Ingestor)
     stack.deps.ingestor = ingestor
+    stack.deps.extractors = STRUCTURE_EXTRACTORS
     stack.deps.retriever = service
     stack.deps.documents.add(
         DocumentBlob(
@@ -61,9 +64,11 @@ async def test_pack_to_extracted_agenda_and_acl_search():
     await env.run(acts.index_document, "t1", "pack1")
     chat_calls_before = sum(1 for c in llm.calls if "messages" in c and c.get("messages"))
 
-    candidate = await env.run(acts.detect_agenda, "t1", ["pack1"])
+    candidate = await env.run(acts.extract_structure, "t1", "agenda", ["pack1"])
     assert candidate is not None
-    artifact = await env.run(acts.agenda_from_candidate, "t1", "s1", candidate)
+    artifact = await env.run(
+        acts.artifact_from_structure, "t1", "s1", "agenda", recipes(config)["agenda"], candidate
+    )
     titles = [i["title"] for i in artifact.content["items"]]
     assert titles[0].startswith("Liquidity risk review")
     assert len(titles) == 3 and artifact.citations

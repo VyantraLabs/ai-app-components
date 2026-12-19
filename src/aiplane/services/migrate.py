@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from types import ModuleType
 
+from . import compose
 from .grants import apply_grants
 from .serve import configure_logging, run_main
 from .settings import Settings, SettingsError, StartupError, env_name, load_settings
@@ -83,6 +84,7 @@ def _load(step: Step) -> ModuleType:
 async def run(settings: Settings) -> None:
     """Idempotent. There is no dev stand-in for a migration, so the settings are required in every mode."""
     settings.require(*REQUIRED)
+    compose.load_packs(settings)  # a pack that cannot load stops the rollout here, before any DDL
     import psycopg
 
     modules = [_load(step) for step in STEPS]  # every extra is checked before any DDL runs

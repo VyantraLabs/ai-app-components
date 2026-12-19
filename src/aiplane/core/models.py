@@ -177,6 +177,7 @@ class JobRequest(BaseModel):
     session_id: str | None = None
     inputs: dict[str, Any] = Field(default_factory=dict)
     idempotency_key: str
+    correlation_id: str | None = None
 
 
 class ItemStatus(BaseModel):
@@ -201,6 +202,7 @@ class JobEvent(BaseModel):
     kind: Literal["progress", "completed", "failed"]
     percent: int = 0
     detail: dict[str, Any] = Field(default_factory=dict)
+    correlation_id: str | None = None
 
 
 # ---------------------------------------------------------------- speech
@@ -218,7 +220,7 @@ class Segment(BaseModel):
     confidence: float = 0.0
     is_final: bool = True
     pass_: Literal["live", "corrected"] = Field(default="live", alias="pass")
-    source: Literal["meeting", "assistant"] = "meeting"
+    source: Literal["primary", "excluded"] = "primary"
 
     model_config = {"populate_by_name": True}
 

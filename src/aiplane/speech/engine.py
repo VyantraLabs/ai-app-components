@@ -1,6 +1,6 @@
 """Engine-independent speech interfaces. Real engines bind to these in adapters (see docs/SPEECH.md).
 
-Why: the transcript logic (assistant filtering, speaker naming, idempotent storage, resume)
+Why: the transcript logic (excluded speech, speaker naming, idempotent storage, resume)
 must not change when the speech engine does. Fakes here drive the tests.
 """
 from __future__ import annotations

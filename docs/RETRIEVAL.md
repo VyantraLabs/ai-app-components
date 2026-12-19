@@ -19,8 +19,7 @@ passages = await svc.search(SearchRequest(tenant_id=..., user_id=..., query=...,
 app = create_app(svc, token_verifier)   # POST /v1/search, GET /v1/documents/{id}/outline (health routes come from the service layer)
 ```
 
-`detect_agenda(tree)` returns the agenda already present in a pack (with citations) or None, so the
-workflow extracts instead of generating.
+Detecting a structure that already exists in a document is application logic: it sits in a domain pack behind genflow's `StructureExtractor` port (the meetings pack's detector is `aiplane_packs/meetings/agenda.py`). `outline(tree)` returns the section outline.
 
 ## Schema (`schema.sql`, `PostgresChunkStore.create_schema(embedding_dim)`)
 

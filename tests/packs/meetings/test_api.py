@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import httpx
 import pytest
-from fake_temporal import FakeTemporalClient
+from genflow.fake_temporal import FakeTemporalClient
 
 from aiplane.core.adapters.memory import InMemoryTokenVerifier
+from aiplane.core.config import load_config
 from aiplane.core.models import Identity
 from aiplane.genflow.api import create_app
 from aiplane.genflow.policies import (
@@ -14,6 +15,11 @@ from aiplane.genflow.policies import (
     INTERACTIVE_QUEUE,
     event_job_id,
 )
+from aiplane_packs.meetings import CONFIG_PATH
+
+from .conftest import DEFAULT_CONFIG
+
+CONFIG = load_config(DEFAULT_CONFIG, CONFIG_PATH)
 
 
 def ident(tenant, user="u1"):
@@ -28,7 +34,7 @@ def temporal():
 @pytest.fixture
 async def http(temporal):
     verifier = InMemoryTokenVerifier({"tok-a": ident("ta"), "tok-b": ident("tb", "u2")})
-    app = create_app(temporal, verifier)
+    app = create_app(temporal, verifier, CONFIG)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
         yield c
 
@@ -46,7 +52,7 @@ async def test_create_job_returns_202_with_id_and_routes_queue(http, temporal):
     body = r.json()
     assert body["job_id"] == "ta:agenda:k1" and body["events_job_id"] == event_job_id("ta:agenda:k1")
     call = temporal.start_calls[0]
-    assert call["workflow"] == "AgendaWorkflow" and call["task_queue"] == INTERACTIVE_QUEUE
+    assert call["workflow"] == "ExtractOrGenerateWorkflow" and call["task_queue"] == INTERACTIVE_QUEUE
     assert call["arg"].tenant_id == "ta" and call["arg"].user_id == "u1"
     assert call["arg"].session_id == "s1"
 
@@ -57,8 +63,8 @@ async def test_create_job_returns_202_with_id_and_routes_queue(http, temporal):
 async def test_job_types_map_to_queues(http, temporal, job_type, queue):
     inputs = {
         "pack_ingest": {"doc_ids": ["d"]},
-        "insights": {"doc_ids": ["d"], "persona_ids": ["risk"], "agenda_items": [{"title": "x"}]},
-        "minutes": {"agenda_items": [{"title": "x"}]},
+        "insights": {"doc_ids": ["d"], "persona_ids": ["risk"], "items": [{"title": "x"}]},
+        "minutes": {"items": [{"title": "x"}]},
     }[job_type]
     r = await http.post("/v1/jobs", json={"type": job_type, "idempotency_key": "k", "inputs": inputs},
                         headers=auth())
@@ -110,7 +116,7 @@ async def test_other_tenant_cannot_read_cancel_or_retry(http, temporal):
 async def test_tenant_prefix_collision_is_still_isolated(temporal):
     """Tenant 'ta' must not read a job of tenant 'ta:x' even though the id starts with 'ta:'."""
     verifier = InMemoryTokenVerifier({"t1": ident("ta"), "t2": ident("ta:x")})
-    app = create_app(temporal, verifier)
+    app = create_app(temporal, verifier, CONFIG)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
         r = await c.post("/v1/jobs", json=BODY, headers=auth("t2"))
         job_id = r.json()["job_id"]
@@ -133,7 +139,7 @@ async def test_cancel_signals_workflow(http, temporal):
 
 async def test_retry_item_only_for_failed_insight_items(http, temporal):
     body = {"type": "insights", "idempotency_key": "k", "inputs": {
-        "doc_ids": ["d"], "persona_ids": ["risk"], "agenda_items": [{"title": "x"}]}}
+        "doc_ids": ["d"], "persona_ids": ["risk"], "items": [{"title": "x"}]}}
     await http.post("/v1/jobs", json=body, headers=auth())
     jid = "ta:insights:k"
     url = f"/v1/jobs/{jid}/retry-item"
@@ -158,8 +164,8 @@ async def test_validation_errors(http):
 
 async def test_roles_come_from_the_verified_token_not_the_body(temporal):
     who = ident("ta").model_copy(update={"roles": ["member"]})
-    app = create_app(temporal, InMemoryTokenVerifier({"tok-a": who}))
-    inputs = {"doc_ids": ["d1"], "persona_ids": ["p"], "agenda_items": [], "roles": ["admin"]}
+    app = create_app(temporal, InMemoryTokenVerifier({"tok-a": who}), CONFIG)
+    inputs = {"doc_ids": ["d1"], "persona_ids": ["p"], "items": [], "roles": ["admin"]}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
         r = await c.post("/v1/jobs", json={"type": "insights", "idempotency_key": "r", "inputs": inputs}, headers=auth())
     assert r.status_code == 202 and temporal.start_calls[0]["arg"].roles == ["member"]

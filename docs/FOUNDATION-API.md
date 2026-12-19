@@ -13,19 +13,13 @@ Reference for the foundation modules under `src/aiplane/`. Signatures are copied
 - `NatsBus(client: Any)`: `EventBus` over NATS core. `connect(url: str)` is an async classmethod that needs the `bus` extra (`nats-py`). Methods: `publish(subject, payload)`, `close()`.
 
 ## aiplane.core.config
-- `load_config(path: str | Path) -> PlatformConfig`: loads YAML and checks that every tier maps to a known model and every artifact type's prompt exists. Callers pass `config/default.yaml` by convention.
-- `PlatformConfig`: fields `models: dict[str, ModelSpec]`, `tiers: dict[str, str]`, `embed_model: str`, `artifact_types: dict[str, ArtifactType]`, `personas: list[Persona]`, `prompts: dict[str, str]`. Methods:
+- `load_config(path: str | Path, *fragments: str | Path) -> PlatformConfig`: loads YAML, merges each pack fragment in order (a name defined twice raises `DuplicateName`), and checks that every tier maps to a known model and every artifact type's prompt exists. Callers pass `config/default.yaml` by convention.
+- `PlatformConfig`: fields `models: dict[str, ModelSpec]`, `tiers: dict[str, str]`, `embed_model: str`, `artifact_types: dict[str, ArtifactType]`, `personas: list[Persona]`, `prompts: dict[str, str]`, `recipe_config: dict[str, dict]`, `agents: AgentsConfig`, `realtime: RealtimeConfig`. Methods:
   - `model_for(tier: str) -> ModelSpec`
   - `artifact_type(name: str) -> ArtifactType`
   - `persona(persona_id: str, tenant_id: str | None = None, *, include_drafts: bool = False) -> Persona`: a tenant-specific persona wins over the built-in one.
   - `prompt(ref: str) -> str`
-- Default artifact types in `config/default.yaml`:
-  - `agenda` (`extract_or_generate`): `{items: [{title, page, presenter, citation_ids}]}`, where `page` and `presenter` may be null.
-  - `section_summary` (`per_item`): `{long, short}`.
-  - `insights` (`map_reduce`): `{insights: [{title, body, severity, citation_ids}]}`.
-  - `minutes` (`per_item`): `{summary, decisions, action_items, citation_ids}`.
-  - `translation` (`translate`): `{text}`.
-- Default personas: `risk`, `strategy`, `compliance`.
+- Default artifact types in `config/default.yaml`: `section_summary` (`per_item`) and `translation` (`translate`, output `{text}`). Application outputs such as the meetings pack's agenda, insights and minutes are defined by their pack (see `docs/PACKS.md`); the default config has no personas.
 
 ## aiplane.core.adapters
 - `memory` (in-memory, for tests and single-process use):

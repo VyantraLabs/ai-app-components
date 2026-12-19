@@ -126,6 +126,7 @@ class AuditRecord(BaseModel):
     detail: str = ""
     result_bytes: int = 0
     duration_ms: int = 0
+    correlation_id: str | None = None
 
 
 class ConnectorError(Exception):

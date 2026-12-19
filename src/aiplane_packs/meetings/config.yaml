@@ -1,0 +1,171 @@
+# Merged into the platform configuration by AIPLANE_PACKS=aiplane_packs.meetings.
+artifact_types:
+  agenda:
+    name: agenda
+    recipe: extract_or_generate
+    prompt_ref: agenda
+    model_tier: large
+    retrieval_profile: {k: 12, use_parent: true}
+    output_schema:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [title, page, presenter, citation_ids]
+            properties:
+              title: {type: string}
+              page: {type: [integer, "null"]}
+              presenter: {type: [string, "null"]}
+              citation_ids: {type: array, items: {type: string}}
+  insights:
+    name: insights
+    recipe: map_reduce
+    prompt_ref: insights
+    model_tier: large
+    retrieval_profile: {k: 16, use_parent: true}
+    output_schema:
+      type: object
+      additionalProperties: false
+      required: [insights]
+      properties:
+        insights:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [title, body, severity, citation_ids]
+            properties:
+              title: {type: string}
+              body: {type: string}
+              severity: {type: string, enum: [low, medium, high]}
+              citation_ids: {type: array, items: {type: string}}
+  minutes:
+    name: minutes
+    recipe: per_item
+    prompt_ref: minutes
+    model_tier: large
+    output_schema:
+      type: object
+      additionalProperties: false
+      required: [summary, decisions, action_items, citation_ids]
+      properties:
+        summary: {type: string}
+        decisions: {type: array, items: {type: string}}
+        action_items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [owner, task, due]
+            properties:
+              owner: {type: [string, "null"]}
+              task: {type: string}
+              due: {type: [string, "null"]}
+        citation_ids: {type: array, items: {type: string}}
+
+recipe_config:
+  agenda:
+    queue: interactive
+    task: "Produce the meeting agenda."
+    extractor: agenda
+    summarise: true
+    items_key: items
+    text_fields: [title]
+  insights:
+    queue: bulk
+    task: "Agenda item: {title}\n{description}"
+    summarise: true
+    items_key: insights
+    text_fields: [title, body]
+  minutes:
+    queue: bulk
+    task: "Write the minutes for agenda item: {title}"
+    evidence: transcript
+    items_key: items
+    text_fields: [summary]
+    wait_s: 3600
+
+agents:
+  context_patterns:
+    - '\bwhat(?:''s| is)? (?:the )?(?:current )?(?:slide|page)\b'
+    - '\bwhich (?:slide|agenda item|item)\b'
+    - '\bwhat slide\b|\bwhich agenda\b'
+    - '\bwho(?:''s| is) (?:presenting|speaking|the presenter)\b'
+    - '\bcurrent (?:slide|agenda item|presenter)\b'
+    - '\bwhere are we (?:on|in) the agenda\b'
+  regenerate:
+    'insights?': insights
+    'minutes': minutes
+    'agenda': agenda
+    'summar(?:y|ies)?': section_summary
+  fact_answers:
+    - {fact: slide, match: 'slide|page', answer: 'We are on slide {value}.', missing: No slide is being shown.}
+    - {fact: slide_title, match: 'slide|page', answer: 'The slide is titled {value}.'}
+    - fact: agenda_item_title
+      match: 'agenda|item'
+      answer: 'The current agenda item is {value}.'
+      missing: No agenda item is active.
+    - {fact: presenter, match: 'present|speak', answer: '{value} is presenting.', missing: No presenter is set.}
+  live_insight:
+    job_type: insights
+    items_key: insights
+    title_fact: agenda_item_title
+    trigger_facts: [agenda_item_id, slide]
+
+realtime:
+  role_suffixes:
+    member: [transcript, captions, chat, slides, chat_tokens, presence]
+    director: [transcript, captions, chat, slides, chat_tokens, presence, insights]
+    secretary: [transcript, captions, chat, slides, chat_tokens, presence, insights, presenter]
+
+personas:
+  - persona_id: risk
+    name: Risk Advisor
+    status: published
+    version: "1"
+    model_tier: large
+    retrieval_profile: {k: 8, use_parent: true}
+    system_prompt: >-
+      You are a risk advisor to a board. Identify exposures, likelihood and impact.
+      Use only the provided evidence and cite it as [E1], [E2]. If the evidence does
+      not answer the question, say so plainly.
+  - persona_id: strategy
+    name: Strategy Advisor
+    status: published
+    version: "1"
+    model_tier: large
+    retrieval_profile: {k: 8, use_parent: true}
+    system_prompt: >-
+      You are a strategy advisor to a board. Weigh options, trade-offs and long-term
+      consequences. Use only the provided evidence and cite it as [E1], [E2]. If the
+      evidence does not answer the question, say so plainly.
+  - persona_id: compliance
+    name: Compliance Advisor
+    status: published
+    version: "1"
+    model_tier: large
+    retrieval_profile: {k: 8, use_parent: true}
+    system_prompt: >-
+      You are a compliance advisor to a board. Point out regulatory and policy
+      obligations and gaps. Use only the provided evidence and cite it as [E1], [E2].
+      If the evidence does not answer the question, say so plainly.
+
+prompts:
+  agenda: >-
+    Produce a meeting agenda from the evidence. Each item has a title, the page it
+    appears on, an optional presenter, and citation_ids listing the evidence ids
+    (such as E1) that support it. Use only the provided evidence; do not invent
+    items. Cite evidence ids like [E1].
+  insights: >-
+    Extract the most important insights for the board from the evidence. Each insight
+    has a title, a body, a severity (low, medium or high) and citation_ids listing the
+    supporting evidence ids. Use only the provided evidence; cite ids like [E1].
+  minutes: >-
+    Write meeting minutes from the transcript and evidence: a summary, the decisions
+    taken, and action items with owner and due date when stated. Use only the provided
+    evidence; cite evidence ids like [E1] and list them in citation_ids.

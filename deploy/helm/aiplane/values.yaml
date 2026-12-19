@@ -13,6 +13,9 @@ image:
 # AIPLANE_MODE is not here on purpose: the templates pin it to production.
 config:
   logLevel: INFO
+  # Domain packs (module names, comma-separated) whose job types, prompts and personas are added to
+  # files.platformConfig. Every service and the migrate job load them; empty leaves only the generic job types.
+  packs: aiplane_packs.meetings
   temporalAddress: ""     # host:port of the Temporal frontend
   temporalNamespace: default
   gatewayUrl: ""

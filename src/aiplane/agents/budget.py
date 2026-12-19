@@ -1,6 +1,6 @@
 """Per-session token budget and the order in which optional work is switched off.
 
-Why: a long meeting must not exhaust the tenant's model budget on background work. Insights
+Why: a long session must not exhaust the tenant's model budget on background work. Insights
 pause first, interim caption translation next. Chat and transcription are never paused here.
 """
 from __future__ import annotations

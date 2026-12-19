@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS ai_connector_audit (
     result_bytes  bigint NOT NULL DEFAULT 0,
     duration_ms   bigint NOT NULL DEFAULT 0
 );
+ALTER TABLE ai_connector_audit ADD COLUMN IF NOT EXISTS correlation_id text;
 
 CREATE INDEX IF NOT EXISTS ai_connector_audit_tenant_idx ON ai_connector_audit (tenant_id, id);
 

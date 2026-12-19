@@ -7,15 +7,17 @@ from aiplane.agents import (
     AgentDeps,
     AgentRuntime,
     ChatTurn,
-    MeetingState,
     SessionBudget,
-    StaticMeetingState,
+    StaticSessionContext,
 )
+from aiplane.core import correlation
 from aiplane.core.adapters.memory import InMemoryPrincipalResolver, InMemoryToolProvider
+from aiplane.core.config import AgentsConfig
 from aiplane.core.llm import FakeLLM
 from aiplane.core.models import Identity, Persona, SearchScope
 from aiplane.core.ports import Tool
 from aiplane.limiter import InMemoryTokenLimiter
+from aiplane_packs.meetings.context import meeting_context
 
 ALICE = Identity(tenant_id="t1", user_id="alice", session_id="s1")
 BOB = Identity(tenant_id="t1", user_id="bob", session_id="s1")
@@ -39,7 +41,7 @@ def make(cfg, *, llm=None, retriever=None, tools=None, state=None, principals=No
         retriever=retriever or FakeRetriever(),
         principals=InMemoryPrincipalResolver(principals or {}),
         tools=tools,
-        meeting_state=state,
+        session_context=state,
         **kw,
     )
     return AgentRuntime(deps), llm, deps
@@ -52,15 +54,15 @@ def turn(msg="what is the capital position?", **kw):
 @pytest.mark.parametrize(
     ("msg", "route"),
     [
-        ("What slide are we on?", "meeting_state"),
-        ("which agenda item is this", "meeting_state"),
-        ("who is presenting now", "meeting_state"),
+        ("What slide are we on?", "session_context"),
+        ("which agenda item is this", "session_context"),
+        ("who is presenting now", "session_context"),
         ("Please regenerate the insights", "long_task"),
         ("rebuild minutes for this meeting", "long_task"),
     ],
 )
 async def test_keyword_rules_use_zero_model_calls(cfg, msg, route):
-    rt, llm, _ = make(cfg, state=StaticMeetingState(MeetingState(slide=4, presenter="Dana")))
+    rt, llm, _ = make(cfg, state=StaticSessionContext(meeting_context(slide=4, presenter="Dana")))
     ans = await rt.handle_turn(turn(msg), ALICE)
     assert ans.route == route and ans.model_calls == 0 and llm.calls == []
 
@@ -133,8 +135,8 @@ async def test_cache_expires(cfg):
     assert (await rt.handle_turn(t, ALICE)).cached is False
 
 
-async def test_meeting_state_template_answer(cfg):
-    state = StaticMeetingState(MeetingState(slide=7, slide_title="Capital plan", agenda_item_title="Item 3", presenter="Dana"))
+async def test_session_context_template_answer(cfg):
+    state = StaticSessionContext(meeting_context(slide=7, slide_title="Capital plan", agenda_item_title="Item 3", presenter="Dana"))
     rt, llm, _ = make(cfg, state=state)
     ans = await rt.handle_turn(turn("what slide are we on and who is presenting"), ALICE)
     assert "slide 7" in ans.text and "Dana" in ans.text and llm.calls == []
@@ -257,3 +259,35 @@ async def test_budget_records_usage(cfg):
     rt, _, _ = make(cfg, budget=budget)
     await rt.handle_turn(turn(persona_id="risk"), ALICE)
     assert budget.used("t1", "s1") > 0
+
+
+async def test_long_task_job_request_passes_the_correlation_id_through(cfg):
+    rt, _, _ = make(cfg)
+    token = correlation.current.set("req-3")
+    try:
+        ans = await rt.handle_turn(turn("regenerate insights please"), ALICE)
+    finally:
+        correlation.current.reset(token)
+    assert ans.job_request.correlation_id == "req-3"
+
+
+async def test_session_context_answers_only_what_was_asked_and_says_what_is_missing(cfg):
+    rt, _, _ = make(cfg, state=StaticSessionContext(meeting_context(slide=7, slide_title="Capital plan")))
+    ans = await rt.handle_turn(turn("who is presenting"), ALICE)
+    assert ans.text == "No presenter is set." and ans.grounded
+
+
+async def test_session_context_and_recent_text_reach_the_answer_prompt(cfg):
+    state = StaticSessionContext(meeting_context(agenda_item_title="Item 3", recent_transcript="we were saying"))
+    rt, llm, _ = make(cfg, state=state)
+    await rt.handle_turn(turn(persona_id="risk"), ALICE)
+    prompt = llm.calls[0]["messages"][1].content
+    assert "Agenda item title: Item 3" in prompt and "we were saying" in prompt
+
+
+async def test_without_agent_configuration_no_rule_is_built_in(cfg):
+    bare = cfg.model_copy(update={"agents": AgentsConfig()})
+    rt, llm, _ = make(bare)
+    for msg in ("What slide are we on?", "Please regenerate the insights"):
+        assert (await rt.handle_turn(turn(msg), ALICE)).route == "documents"
+    assert len(llm.calls) == 4  # routed by the model both times

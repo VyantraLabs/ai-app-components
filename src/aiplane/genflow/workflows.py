@@ -20,21 +20,21 @@ with workflow.unsafe.imports_passed_through():
         BULK_QUEUE,
         index_opts,
         io_opts,
-        minutes_opts,
         model_opts,
         notify_opts,
+        waiting_opts,
     )
-    from .ports import AgendaCandidate
+    from .ports import StructureItem, WorkItem
     from .types import (
-        AgendaInput,
-        AgendaResult,
-        InsightsInput,
-        InsightsResult,
-        MinutesInput,
-        MinutesResult,
+        ExtractOrGenerateInput,
+        ExtractOrGenerateResult,
+        MapReduceInput,
+        MapReduceResult,
         PackIngestInput,
         PackIngestResult,
         ParsedRef,
+        PerItemInput,
+        PerItemResult,
         SectionSummaryRef,
         TranslateInput,
         TranslateResult,
@@ -48,7 +48,8 @@ async def _act(method: Any, args: list[Any], opts: dict[str, Any]) -> Any:
 async def _emit(t: StatusTracker, kind: str, **detail: Any) -> None:
     """Best-effort progress event: a lost event must never fail the job."""
     event = JobEvent(
-        tenant_id=t.tenant_id, job_id=t.job_id, kind=kind, percent=t.percent, detail=detail  # type: ignore[arg-type]
+        tenant_id=t.tenant_id, job_id=t.job_id, kind=kind, percent=t.percent, detail=detail,  # type: ignore[arg-type]
+        correlation_id=t.correlation_id,
     )
     try:
         await _act(A.publish_progress, [event], notify_opts())
@@ -129,7 +130,7 @@ class PackIngestWorkflow:
     @workflow.run
     async def run(self, inp: PackIngestInput) -> PackIngestResult:
         t = self._t
-        t.start("pack_ingest", inp.tenant_id, workflow.info().workflow_id)
+        t.start("pack_ingest", inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
         await _emit(t, "progress", stage="started")
         refs: dict[str, ParsedRef] = {}
         finished = 0
@@ -159,10 +160,10 @@ class PackIngestWorkflow:
         return PackIngestResult(state=state, refs=ordered, failed=t.failed_items())
 
 
-# ====================================================================== agenda
+# ====================================================================== extract or generate
 
 @workflow.defn
-class AgendaWorkflow:
+class ExtractOrGenerateWorkflow:
     def __init__(self) -> None:
         self._t = StatusTracker()
 
@@ -175,9 +176,10 @@ class AgendaWorkflow:
         self._t.cancelled = True
 
     @workflow.run
-    async def run(self, inp: AgendaInput) -> AgendaResult:
+    async def run(self, inp: ExtractOrGenerateInput) -> ExtractOrGenerateResult:
         t = self._t
-        t.start("agenda", inp.tenant_id, workflow.info().workflow_id)
+        spec, kind = inp.spec, inp.artifact_type
+        t.start(kind, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
         await _emit(t, "progress", stage="started")
         artifact_id: str | None = None
         source = None
@@ -186,30 +188,37 @@ class AgendaWorkflow:
         doc_ids = [r.doc_id for r in refs]
         try:
             if doc_ids and not t.cancelled:
-                candidate: AgendaCandidate | None = await _act(
-                    A.detect_agenda, [inp.tenant_id, doc_ids], io_opts()
-                )
-                if candidate is not None:
+                found: list[StructureItem] | None = None
+                if spec.extractor:
+                    found = await _act(
+                        A.extract_structure, [inp.tenant_id, spec.extractor, doc_ids], io_opts()
+                    )
+                if found:
                     artifact = await _act(
-                        A.agenda_from_candidate, [inp.tenant_id, inp.session_id, candidate], io_opts()
+                        A.artifact_from_structure,
+                        [inp.tenant_id, inp.session_id, kind, spec, found], io_opts(),
                     )
                     source = "extracted"
                 else:
-                    summaries = await _summarise(t, inp, refs, inp.max_parallel, 15, 70)
+                    summaries = (
+                        await _summarise(t, inp, refs, inp.max_parallel, 15, 70)
+                        if spec.summarise else []
+                    )
                     artifact = await _act(
-                        A.generate_agenda, [inp.tenant_id, inp.session_id, doc_ids, summaries],
+                        A.generate_artifact,
+                        [inp.tenant_id, inp.session_id, kind, spec, doc_ids, summaries],
                         model_opts(),
                     )
                     source = "generated"
                 if not t.cancelled:
                     artifact_id = await _store(artifact)
                     t.result_refs.append(artifact_id)
-                    t.item("agenda", "done")
+                    t.item(kind, "done")
         except ActivityError as exc:
-            t.item("agenda", "failed", describe_error(exc))
+            t.item(kind, "failed", describe_error(exc))
         state = t.finish(produced_any=artifact_id is not None)
         await _emit(t, "failed" if state == "failed" else "completed", state=state, source=source)
-        return AgendaResult(
+        return ExtractOrGenerateResult(
             state=state, artifact_id=artifact_id, source=source, failed=t.failed_items()
         )
 
@@ -232,13 +241,14 @@ class TranslateWorkflow:
     @workflow.run
     async def run(self, inp: TranslateInput) -> TranslateResult:
         t = self._t
-        t.start("translation", inp.tenant_id, workflow.info().workflow_id)
+        t.start(inp.artifact_type, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
         await _emit(t, "progress", stage="started", language=inp.language)
         ids: dict[str, str] = {}
 
         async def one(art: Artifact) -> str:
             translated = await _act(
-                A.translate_artifact, [inp.tenant_id, art, inp.language], model_opts()
+                A.translate_artifact, [inp.tenant_id, art, inp.language, inp.artifact_type],
+                model_opts(),
             )
             return await _store(translated)
 
@@ -261,16 +271,16 @@ class TranslateWorkflow:
         return TranslateResult(state=state, artifact_ids=out_ids, failed=t.failed_items())
 
 
-# ====================================================================== insights
+# ====================================================================== map and reduce
 
 @workflow.defn
-class InsightsWorkflow:
+class MapReduceWorkflow:
     def __init__(self) -> None:
         self._t = StatusTracker()
         self._retry_queue: list[str] = []
-        self._inputs: dict[str, tuple[str, dict[str, Any]]] = {}  # item_id -> (persona, agenda item)
+        self._inputs: dict[str, tuple[str | None, WorkItem]] = {}  # item_id -> (persona, work item)
         self._results: dict[str, dict[str, Any]] = {}  # item_id -> Artifact dict
-        self._merged: dict[str, Artifact] = {}  # persona_id -> merged artifact
+        self._merged: dict[str | None, Artifact] = {}  # persona_id -> merged artifact
         self._summaries: list[SectionSummaryRef] = []
         self._translated: dict[str, str] = {}
         self._round = 0
@@ -288,22 +298,31 @@ class InsightsWorkflow:
         self._retry_queue.append(item_id)
 
     @workflow.run
-    async def run(self, inp: InsightsInput) -> InsightsResult:
+    async def run(self, inp: MapReduceInput) -> MapReduceResult:
         t = self._t
-        t.start("insights", inp.tenant_id, workflow.info().workflow_id)
+        t.start(inp.artifact_type, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
         await _emit(t, "progress", stage="started")
         refs = await _parse_docs(t, inp, inp.doc_ids, inp.max_parallel)
         doc_ids = [r.doc_id for r in refs]
         t.progress(0, 10, 1, 1)
         await _emit(t, "progress", stage="parsed", docs=len(doc_ids))
-        self._summaries = await _summarise(t, inp, refs, inp.max_parallel, 10, 40)
-        await _emit(t, "progress", stage="summarised", sections=len(self._summaries))
+        if inp.spec.summarise:
+            self._summaries = await _summarise(t, inp, refs, inp.max_parallel, 10, 40)
+            await _emit(t, "progress", stage="summarised", sections=len(self._summaries))
 
+        try:
+            work: list[WorkItem] = await _act(
+                A.resolve_items, [inp.tenant_id, inp.spec.items, inp.session_id, inp.items], io_opts()
+            )
+        except ActivityError as exc:
+            t.item("items", "failed", describe_error(exc))
+            work = []
         items: list[str] = []
-        for persona_id in inp.persona_ids:
-            for idx, agenda_item in enumerate(inp.agenda_items):
-                item_id = f"{persona_id}:{agenda_item.get('id', idx)}"
-                self._inputs[item_id] = (persona_id, agenda_item)
+        for persona_id in self._personas(inp):
+            for idx, entry in enumerate(work):
+                key = str(idx) if entry.id is None else entry.id
+                item_id = f"{persona_id}:{key}" if persona_id else key
+                self._inputs[item_id] = (persona_id, entry)
                 items.append(item_id)
         await self._run_items(inp, doc_ids, items, 40, 85)
 
@@ -324,12 +343,16 @@ class InsightsWorkflow:
                 )
             except TimeoutError:
                 break
-        return InsightsResult(
+        return MapReduceResult(
             state=state,
             artifact_ids=[a.artifact_id for a in self._merged.values()],
             translated_ids=list(self._translated.values()),
             failed=t.failed_items(),
         )
+
+    @staticmethod
+    def _personas(inp: MapReduceInput) -> list[str | None]:
+        return list(inp.persona_ids) or [None]
 
     def _retryable(self) -> list[str]:
         return [i for i in self._t.failed_items() if i in self._inputs]
@@ -340,17 +363,17 @@ class InsightsWorkflow:
         return [i for i in dict.fromkeys(queue) if i in failed and i in self._inputs]
 
     async def _run_items(
-        self, inp: InsightsInput, doc_ids: list[str], items: list[str], lo: int, hi: int
+        self, inp: MapReduceInput, doc_ids: list[str], items: list[str], lo: int, hi: int
     ) -> None:
         t = self._t
         finished = 0
 
         async def one(item_id: str) -> Any:
-            persona_id, agenda_item = self._inputs[item_id]
+            persona_id, entry = self._inputs[item_id]
             return await _act(
-                A.generate_insight,
-                [inp.tenant_id, inp.session_id, persona_id, agenda_item, doc_ids,
-                 self._summaries, inp.user_id, inp.roles],
+                A.map_item,
+                [inp.tenant_id, inp.session_id, inp.artifact_type, inp.spec, persona_id, entry,
+                 doc_ids, self._summaries, inp.user_id, inp.roles],
                 model_opts(),
             )
 
@@ -373,10 +396,11 @@ class InsightsWorkflow:
             on_start=lambda i: t.item(i, "running"), on_done=done,
         )
 
-    async def _finalize(self, inp: InsightsInput) -> str:
+    async def _finalize(self, inp: MapReduceInput) -> str:
         """Merge and store per persona, translate, publish the outcome. Safe to run again after retries."""
         t = self._t
-        for persona_id in inp.persona_ids:
+        for persona_id in self._personas(inp):
+            label = f"merge:{persona_id}" if persona_id else "merge"
             owned = [i for i, (p, _) in self._inputs.items() if p == persona_id]
             arts = [self._results[i] for i in owned if i in self._results]
             gaps = sum(1 for i in owned if i in set(t.failed_items()))
@@ -384,14 +408,16 @@ class InsightsWorkflow:
                 continue
             try:
                 merged = await _act(
-                    A.merge_insights, [inp.tenant_id, inp.session_id, arts, gaps], io_opts()
+                    A.merge_items,
+                    [inp.tenant_id, inp.session_id, inp.artifact_type, inp.spec, arts, gaps, inp.user_id],
+                    io_opts(),
                 )
                 artifact_id = await _store(merged)
             except ActivityError as exc:
-                t.item(f"merge:{persona_id}", "failed", describe_error(exc))
+                t.item(label, "failed", describe_error(exc))
                 continue
             self._merged[persona_id] = merged
-            t.item(f"merge:{persona_id}", "done")
+            t.item(label, "done")
             if artifact_id not in t.result_refs:
                 t.result_refs.append(artifact_id)
         t.progress(85, 92, 1, 1)
@@ -404,7 +430,7 @@ class InsightsWorkflow:
         )
         return state
 
-    async def _translate(self, inp: InsightsInput) -> None:
+    async def _translate(self, inp: MapReduceInput) -> None:
         t = self._t
         if not inp.languages or not self._merged or t.cancelled:
             return
@@ -417,7 +443,7 @@ class InsightsWorkflow:
                 TranslateWorkflow.run,
                 TranslateInput(
                     tenant_id=inp.tenant_id, session_id=inp.session_id, user_id=inp.user_id,
-                    artifacts=artifacts, language=language,
+                    artifacts=artifacts, language=language, correlation_id=inp.correlation_id,
                 ),
                 id=f"{base}:translate:{language}:{self._round}",
                 task_queue=BULK_QUEUE,
@@ -439,10 +465,10 @@ class InsightsWorkflow:
         await run_bounded(inp.languages, one, limit=inp.max_parallel, on_done=done)
 
 
-# ====================================================================== minutes
+# ====================================================================== per item
 
 @workflow.defn
-class MinutesWorkflow:
+class PerItemWorkflow:
     def __init__(self) -> None:
         self._t = StatusTracker()
 
@@ -455,21 +481,28 @@ class MinutesWorkflow:
         self._t.cancelled = True
 
     @workflow.run
-    async def run(self, inp: MinutesInput) -> MinutesResult:
+    async def run(self, inp: PerItemInput) -> PerItemResult:
         t = self._t
-        t.start("minutes", inp.tenant_id, workflow.info().workflow_id)
-        session_id = inp.session_id or ""
-        await _emit(t, "progress", stage="waiting_for_corrected_transcript")
-        keys = [str(it.get("id", i)) for i, it in enumerate(inp.agenda_items)]
+        spec, kind, session_id = inp.spec, inp.artifact_type, inp.session_id
+        t.start(kind, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
+        waiting = spec.evidence == "transcript"
+        await _emit(t, "progress", stage="waiting_for_corrected_transcript" if waiting else "started")
+        try:
+            work: list[WorkItem] = await _act(
+                A.resolve_items, [inp.tenant_id, spec.items, session_id, inp.items], io_opts()
+            )
+        except ActivityError as exc:
+            t.item("items", "failed", describe_error(exc))
+            work = []
+        keys = [str(i) if it.id is None else it.id for i, it in enumerate(work)]
         results: dict[int, dict[str, Any]] = {}
         finished = 0
 
         async def one(idx: int) -> dict[str, Any]:
-            item = inp.agenda_items[idx]
-            window = {"start_ms": item.get("start_ms"), "end_ms": item.get("end_ms")}
             return await _act(
-                A.minutes_for_item, [inp.tenant_id, session_id, item, window],
-                minutes_opts(inp.corrected_wait_s),
+                A.process_item,
+                [inp.tenant_id, session_id, kind, spec, work[idx], inp.doc_ids, inp.user_id],
+                waiting_opts(spec.wait_s) if spec.wait_s else model_opts(),
             )
 
         def done(idx: int, out: Outcome) -> None:
@@ -480,23 +513,21 @@ class MinutesWorkflow:
                 t.item(keys[idx], "done")
             elif not out.skipped:
                 t.item(keys[idx], "failed", out.error)
-            t.progress(0, 85, finished, len(inp.agenda_items))
+            t.progress(0, 85, finished, len(work))
 
         await run_bounded(
-            list(range(len(inp.agenda_items))), one, limit=inp.max_parallel,
+            list(range(len(work))), one, limit=inp.max_parallel,
             should_stop=lambda: t.cancelled,
             on_start=lambda i: t.item(keys[i], "running"), on_done=done,
         )
-        missing = [
-            str(inp.agenda_items[i].get("title", keys[i]))
-            for i in range(len(inp.agenda_items)) if i not in results
-        ]
+        missing = [work[i].title or keys[i] for i in range(len(work)) if i not in results]
         artifact_id: str | None = None
         if results and not t.cancelled:
             try:
                 artifact = await _act(
-                    A.assemble_minutes,
-                    [inp.tenant_id, session_id, [results[i] for i in sorted(results)], missing],
+                    A.assemble_items,
+                    [inp.tenant_id, session_id, kind, spec,
+                     [results[i] for i in sorted(results)], missing, inp.user_id],
                     io_opts(),
                 )
                 artifact_id = await _store(artifact)
@@ -505,13 +536,13 @@ class MinutesWorkflow:
                 t.item("assemble", "failed", describe_error(exc))
         state = t.finish(produced_any=artifact_id is not None)
         await _emit(t, "failed" if state == "failed" else "completed", state=state)
-        return MinutesResult(state=state, artifact_id=artifact_id, missing_items=missing)
+        return PerItemResult(state=state, artifact_id=artifact_id, missing_items=missing)
 
 
 ALL_WORKFLOWS = [
     PackIngestWorkflow,
-    AgendaWorkflow,
-    InsightsWorkflow,
+    ExtractOrGenerateWorkflow,
+    MapReduceWorkflow,
     TranslateWorkflow,
-    MinutesWorkflow,
+    PerItemWorkflow,
 ]

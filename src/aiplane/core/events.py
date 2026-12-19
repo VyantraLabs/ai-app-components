@@ -5,7 +5,7 @@ Bus subjects (NATS or any EventBus):   ai.{tenant}.job.{job_id}.{kind}
 Client channels (Centrifugo):          {namespace}:{tenant}.{session_id}[.{suffix}]
 
 Namespaces and their delivery class:
-    durable   - history and recovery on (transcript, chat, slides, insights, jobs)
+    durable   - history and recovery on (transcript, chat, insights, jobs)
     ephemeral - no history (interim captions, presence, chat tokens)
 """
 from __future__ import annotations

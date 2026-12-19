@@ -1,7 +1,7 @@
 """AgentRuntime: one chat turn, at most two model calls in the common case.
 
 A turn is routed (rules, else one small-model call), then answered by the route's pipeline.
-The documents and external routes make one answer call over cited evidence; meeting-state and
+The documents and external routes make one answer call over cited evidence; session-context and
 long-task routes make none. Older conversation turns are summarised only when the verbatim
 window grows past a token threshold.
 """
@@ -13,7 +13,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..core.config import PlatformConfig
+from ..core import correlation
+from ..core.config import FactAnswer, PlatformConfig
 from ..core.models import (
     Identity,
     JobRequest,
@@ -41,15 +42,15 @@ from .ports import (
     ConversationStore,
     ConversationTurn,
     InMemoryConversationStore,
-    MeetingState,
-    MeetingStateSource,
+    SessionContext,
+    SessionContextSource,
 )
 from .router import Router, long_task_artifact
 
 NOT_COVERED = "The documents do not cover this."
 NO_EXTERNAL = "No external source returned anything for this question."
 GENERIC_SYSTEM = (
-    "You are a meeting assistant for a board. Use only the provided evidence and cite it as [E1], [E2]. "
+    "You are an assistant. Use only the provided evidence and cite it as [E1], [E2]. "
     "If the evidence does not answer the question, say so plainly."
 )
 SUMMARY_SYSTEM = (
@@ -69,7 +70,7 @@ class AgentDeps:
     retriever: Retriever
     principals: PrincipalResolver
     tools: ToolProvider | None = None
-    meeting_state: MeetingStateSource | None = None
+    session_context: SessionContextSource | None = None
     conversations: ConversationStore = field(default_factory=InMemoryConversationStore)
     cache: AnswerCache = field(default_factory=AnswerCache)
     budget: SessionBudget | None = None
@@ -113,8 +114,8 @@ class AgentRuntime:
         decision = await self.router.route(turn, identity)
         state = await d.conversations.load(identity.tenant_id, identity.user_id, turn.conversation_id)
         calls = decision.model_calls
-        if decision.route == "meeting_state":
-            answer = await self._meeting_state(turn, identity)
+        if decision.route == "session_context":
+            answer = await self._session_context(turn, identity)
         elif decision.route == "long_task":
             answer = self._long_task(turn, identity, state)
         elif decision.route == "external":
@@ -130,23 +131,31 @@ class AgentRuntime:
 
     # ------------------------------------------------------------------ routes
 
-    async def _meeting_state(self, turn: ChatTurn, identity: Identity) -> ChatAnswer:
-        ms = None
-        if turn.session_id and self.deps.meeting_state:
-            ms = await self.deps.meeting_state.current(identity.tenant_id, turn.session_id)
-        return ChatAnswer(text=_state_text(turn.message, ms), route="meeting_state", grounded=ms is not None)
+    async def _current_context(self, turn: ChatTurn, identity: Identity) -> SessionContext | None:
+        if turn.session_id and self.deps.session_context:
+            return await self.deps.session_context.current(identity.tenant_id, turn.session_id)
+        return None
+
+    async def _session_context(self, turn: ChatTurn, identity: Identity) -> ChatAnswer:
+        context = await self._current_context(turn, identity)
+        text = _context_answer(turn.message, context, self.deps.config.agents.fact_answers)
+        return ChatAnswer(text=text, route="session_context", grounded=context is not None)
 
     def _long_task(self, turn: ChatTurn, identity: Identity, state: ConversationState) -> ChatAnswer:
-        artifact = long_task_artifact(turn.message)
+        regenerate = self.deps.config.agents.regenerate
+        artifact = long_task_artifact(turn.message, regenerate)
         if artifact is None:
+            names = ", ".join(dict.fromkeys(t.replace("_", " ") for t in regenerate.values()))
             return ChatAnswer(
-                text="Which would you like me to regenerate: insights, minutes or agenda?",
+                text=f"Which would you like me to regenerate: {names}?" if names
+                else "There is nothing I can regenerate.",
                 route="long_task",
             )
         request = JobRequest(
             type=artifact,
             tenant_id=identity.tenant_id,
             session_id=turn.session_id,
+            correlation_id=correlation.current.get(),
             inputs={"requested_by": identity.user_id, "conversation_id": turn.conversation_id},
             idempotency_key=content_hash(
                 identity.tenant_id, turn.session_id, artifact, turn.conversation_id, len(state.turns)
@@ -227,12 +236,10 @@ class AgentRuntime:
     ) -> ChatAnswer:
         ev_slot, id_map = evidence_slot(passages, priority=2, use_parent=bool(profile.get("use_parent")))
         slots = [ev_slot]
-        ms = None
-        if turn.session_id and self.deps.meeting_state:
-            ms = await self.deps.meeting_state.current(identity.tenant_id, turn.session_id)
-        if ms is not None:
+        context = await self._current_context(turn, identity)
+        if context is not None:
             slots.append(
-                Slot("meeting_state", 3, _state_block(ms), trim="truncate_head", header="Meeting state:")
+                Slot("session_context", 3, _context_block(context), trim="truncate_head", header="Session context:")
             )
         history = _conversation_block(state)
         if history:
@@ -329,36 +336,23 @@ def _conversation_block(state: ConversationState) -> str:
     return "\n".join(parts)
 
 
-def _state_block(ms: MeetingState) -> str:
-    lines = []
-    if ms.slide is not None:
-        lines.append(f"Current slide: {ms.slide}" + (f" ({ms.slide_title})" if ms.slide_title else ""))
-    if ms.agenda_item_title:
-        lines.append(f"Current agenda item: {ms.agenda_item_title}")
-    if ms.presenter:
-        lines.append(f"Presenter: {ms.presenter}")
-    if ms.recent_transcript:
-        lines.append(f"Recent transcript:\n{ms.recent_transcript}")
+def _fact_lines(context: SessionContext) -> list[str]:
+    return [f"{name.replace('_', ' ').capitalize()}: {value}" for name, value in context.facts.items()]
+
+
+def _context_block(context: SessionContext) -> str:
+    lines = _fact_lines(context)
+    if context.recent_text:
+        lines.append(f"Recent text:\n{context.recent_text}")
     return "\n".join(lines)
 
 
-def _state_text(message: str, ms: MeetingState | None) -> str:
-    if ms is None:
-        return "No meeting is in progress for this conversation."
-    lowered = message.lower()
-    out: list[str] = []
-    if "slide" in lowered or "page" in lowered:
-        out.append(
-            "No slide is being shown."
-            if ms.slide is None
-            else f"We are on slide {ms.slide}" + (f", {ms.slide_title}." if ms.slide_title else ".")
-        )
-    if "agenda" in lowered or "item" in lowered:
-        out.append(
-            f"The current agenda item is {ms.agenda_item_title}."
-            if ms.agenda_item_title
-            else "No agenda item is active."
-        )
-    if "present" in lowered or "speak" in lowered:
-        out.append(f"{ms.presenter} is presenting." if ms.presenter else "No presenter is set.")
-    return " ".join(out) or _state_block(ms).split("\nRecent transcript:")[0] or "No meeting state is available."
+def _context_answer(message: str, context: SessionContext | None, answers: list[FactAnswer]) -> str:
+    if context is None:
+        return "No session is in progress for this conversation."
+    out = [
+        a.answer.format(value=context.facts[a.fact]) if a.fact in context.facts else a.missing
+        for a in answers
+        if re.search(a.match, message, re.IGNORECASE)
+    ]
+    return " ".join(filter(None, out)) or "\n".join(_fact_lines(context)) or "No session information is available."

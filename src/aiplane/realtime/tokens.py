@@ -15,23 +15,17 @@ from pydantic import BaseModel, Field
 from ..core.events import DURABLE_NS, EPHEMERAL_NS, channel, user_channel
 from ..core.models import Identity
 
-_BASE_SUFFIXES = ["transcript", "captions", "chat", "slides", "chat_tokens", "presence"]
 _EPHEMERAL = {"captions", "presence", "chat_tokens"}
 
 
 class ChannelPolicy(BaseModel):
     """role -> session channel suffixes that role may subscribe to.
 
-    A role absent from the mapping gets nothing. Only roles listing "insights" can read insights.
+    A role absent from the mapping gets nothing, and there is no built-in mapping: pass
+    `PlatformConfig.realtime.role_suffixes`.
     """
 
-    role_suffixes: dict[str, list[str]] = Field(
-        default_factory=lambda: {
-            "member": list(_BASE_SUFFIXES),
-            "director": [*_BASE_SUFFIXES, "insights"],
-            "secretary": [*_BASE_SUFFIXES, "insights", "presenter"],
-        }
-    )
+    role_suffixes: dict[str, list[str]] = Field(default_factory=dict)
     ephemeral_suffixes: set[str] = Field(default_factory=lambda: set(_EPHEMERAL))
 
     def suffixes_for(self, roles: list[str]) -> list[str]:

@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from ..core.models import Citation, JobRequest, SearchScope
 
-Route = Literal["meeting_state", "documents", "external", "long_task"]
+Route = Literal["session_context", "documents", "external", "long_task"]
 Phase = Literal["pre", "live", "post"]
 
 

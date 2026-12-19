@@ -395,3 +395,22 @@ Decision:
 Rejected: keeping meeting concepts built into speech, agents and generation (the earlier position); it made every other application carry one product's vocabulary and workflows.
 
 Consequences: tasks T33 to T37 run before any further feature work, because T25 to T31 would otherwise be built on code that is about to change shape. Existing tests for agenda, insights and minutes move to the meetings pack and must keep passing there.
+
+## 2026-12-19 Generic building blocks: exact contract, port and pack changes (T33 to T36)
+
+Context: the "Generic building blocks" entry approved removing domain nouns and adding correlation ids; T33 asked for the exact shape. Confirmed by the architect.
+
+Decision:
+- Contracts. `Segment.source: Literal["primary","excluded"] = "primary"`; `JobRequest.correlation_id` and `JobEvent.correlation_id: str | None = None`; `AuditRecord.correlation_id: str | None = None` (last field) plus a nullable `ai_connector_audit.correlation_id` column (`ADD COLUMN IF NOT EXISTS`). `core/ports.py` is unchanged. `BlockKind` keeps `"slide"`: it names a file-format block, and removing it was not in the approved list (the guard exempts it).
+- Correlation. Accepted only from the `X-Correlation-Id` header matching `^[A-Za-z0-9._:-]{1,128}$` (else 422), never rewritten or generated. A ContextVar and logging filter in `core/correlation.py`; HTTP middleware in services; a Temporal interceptor in genflow carries it from the workflow input to activities; the harness puts it on `AuditRecord`; workflows put it on every `JobEvent`.
+- Ports stay inside their module. genflow: `StructureExtractor.extract(tree) -> list[StructureItem] | None`, `ItemSource.items(tenant_id, session_id, request_items) -> list[WorkItem]`, `EvidenceSource.evidence(EvidenceRequest) -> list[Passage]`. agents: `SessionContextSource.current(tenant_id, session_id) -> SessionContext | None` with `facts: dict[str, str]` and `recent_text`. Evidence sources are a closed set (`retrieval`, `transcript`); packs add extractors and item sources only.
+- Recipes. `PlatformConfig.recipe_config[artifact_type]` is validated into genflow's `RecipeSpec` (queue, task, extractor, summarise, items, evidence, items_key, text_fields, reduce, wait_s). The job API copies the spec into `RecipeInput`, with tenant, user, roles and correlation id from the verified identity and header, never from the body. Routes come from configuration; retry-item works for map_reduce. Access filtering inside the retrieval query, tool opt-in, `ContextBuilder` plus `guarded_chat` and tenant checks are unchanged. Content keys `agenda_item` / `agenda_item_id` become `item_title` / `item_id`; request `agenda_items` becomes `items`.
+- `ExcludedSpans.add/open(..., reason)`, `close`, `excluded(start, end) -> str | None`. The reason is not stored.
+- Packs. `AIPLANE_PACKS` lists module names that services load with importlib. A pack exposes `CONFIG_PATH` (merged; a duplicate name is a startup error) and optionally `STRUCTURE_EXTRACTORS` and `ITEM_SOURCES`. `SessionContextSource` comes from an optional `session_context` plugin entry in the host-ports spec. The pack lives in `src/aiplane_packs/meetings`, in the same wheel; a boundary test forbids `aiplane` from importing it.
+- Guard. `tests/test_domain_nouns.py` scans `src/aiplane` and `config/` by identifier word; `minutes=` (the timedelta keyword) is ignored. Permanent exemptions: slide(s) in `retrieval/parsing.py` and `core/models.py` (file format), Slides in `connectors/plugins/google_workspace.py` and the Google manifests (product name). The allow-list must shrink: a clean file still on it fails the test. The agenda detector moves in T34; realtime `ChannelPolicy` defaults (deny-all, map from pack config) are added to T36.
+
+Rejected: a recipe field on `ArtifactType` (unapproved contract change; reading config in workflows breaks replay); per-pack workflows; ports in core; entry-point discovery of packs; a correlation parameter on `ConnectorHarness.invoke`; evidence sources supplied by packs (access filtering cannot be checked afterwards).
+
+Consequences: no table or column is renamed. Stored `ai_segments.source` values and Temporal workflow types change without a migration, because the docs show nothing is deployed; dev databases and the dev Temporal namespace are recreated. Host callers and readers must use the new input and content keys.
+
+Reverse if: a pack needs its own evidence source (security review), or an output cannot be expressed through `RecipeSpec` (extend the spec, not the workflows).

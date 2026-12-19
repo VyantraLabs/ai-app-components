@@ -90,7 +90,7 @@ def acts(stack) -> GenflowActivities:
     return GenflowActivities(stack.deps)
 
 
-def segment(sid, text, *, start=0, end=1000, pass_="corrected", source="meeting", session=SESSION):
+def segment(sid, text, *, start=0, end=1000, pass_="corrected", source="primary", session=SESSION):
     return Segment(
         segment_id=sid, tenant_id=TENANT, session_id=session, start_ms=start, end_ms=end,
         text=text, speaker_id="Alice", is_final=True, pass_=pass_, source=source,
