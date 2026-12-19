@@ -427,12 +427,6 @@ def test_docling_oversized_comments_part_is_rejected_before_any_parsing(monkeypa
         docling_parse(data, "a.xlsx")
 
 
-@pytest.mark.parametrize("make", [make_docx, lambda: make_pptx([{"title": "T", "body": ["b"]}])])
-def test_workbook_size_limit_leaves_other_office_files_alone(make):
-    pytest.importorskip("openpyxl")
-    _check_workbook_size(rewrite_part(make(), "media/big.bin", lambda _: b" " * 50_000_000))
-
-
 @pytest.mark.parametrize(
     ("part", "encoding"),
     [
@@ -460,7 +454,7 @@ def test_workbook_with_too_many_xml_elements_is_rejected_before_loading(part, en
     data = rewrite_part(data, part, bomb)
     monkeypatch.setattr(ExcelReader, "read_manifest", lambda self: pytest.fail("loaded"))
 
-    with pytest.raises(ValueError, match="200000 cells") as error:
+    with pytest.raises(ValueError, match="1000000 XML elements") as error:
         _check_workbook_size(data)
     assert "SECRET" not in str(error.value)
 
@@ -475,7 +469,7 @@ def test_cellxfs_flood_is_rejected_before_loading(monkeypatch):
     )
     monkeypatch.setattr(ExcelReader, "read_manifest", lambda self: pytest.fail("loaded"))
 
-    with pytest.raises(ValueError, match="200000 cells"):
+    with pytest.raises(ValueError, match="1000000 XML elements"):
         _check_workbook_size(data)
 
 
@@ -487,10 +481,49 @@ def test_workbook_near_the_cell_cap_passes():
     _check_workbook_size(workbook_bytes(fill))
 
 
-def test_element_cap_leaves_other_office_files_alone():
-    pytest.importorskip("openpyxl")
-    xml = b"<a>" + b"<r/>" * 1_000_001 + b"</a>"
-    _check_workbook_size(rewrite_part(make_docx(), "word/big.xml", lambda _: xml))
+def element_flood(data: bytes, encoding: str = "utf-8") -> bytes:
+    xml = "<a>" + "<r>SECRET</r>" + "<r/>" * 1_000_000 + "</a>"
+    return rewrite_part(data, "anything/big.xml", lambda _: xml.encode(encoding))
+
+
+def oversized(data: bytes) -> bytes:
+    return rewrite_part(data, "media/big.bin", lambda _: b" " * 50_000_000)
+
+
+def one_slide() -> bytes:
+    return make_pptx([{"title": "T", "body": ["b"]}])
+
+
+@pytest.mark.parametrize(
+    ("bomb", "message"),
+    [
+        (element_flood, "1000000 XML elements"),
+        (lambda data: element_flood(data, "utf-32"), "1000000 XML elements"),
+        (oversized, "50000000 bytes uncompressed"),
+    ],
+    ids=["elements", "elements-utf32", "expansion"],
+)
+@pytest.mark.parametrize(
+    ("parser", "make", "filename"),
+    [
+        (DocxParser, make_docx, "d.docx"),
+        (PptxParser, one_slide, "d.pptx"),
+        (DoclingParser, make_docx, "d.docx"),
+        (DoclingParser, one_slide, "d.pptx"),
+    ],
+    ids=["docx", "pptx", "docling-docx", "docling-pptx"],
+)
+def test_oversized_document_or_deck_is_rejected_before_loading(
+    parser, make, filename, bomb, message, monkeypatch
+):
+    pytest.importorskip("docling" if parser is DoclingParser else filename.rsplit(".")[-1])
+    data = bomb(make())
+    for target in ("docx.Document", "pptx.Presentation", "aiplane.retrieval.parsing._converter"):
+        monkeypatch.setattr(target, lambda *_: pytest.fail("loaded"))
+
+    with pytest.raises(ValueError, match=message) as error:
+        parser().parse(blob("", filename=filename).model_copy(update={"data": data}))
+    assert "SECRET" not in str(error.value)
 
 
 def test_docling_unreadable_sheet_is_rejected_without_quoting_it():
@@ -643,3 +676,29 @@ def test_docling_pdf_sections_table_and_page_anchors():
     assert {b.page for b in finance.blocks} == {1} and {b.page for b in risk.blocks} == {2}
     everything = "".join(s.text for s in tree.sections)
     assert "ACME Confidential" not in everything and "of 2" not in everything
+
+
+@pytest.mark.parametrize(
+    ("prefix", "extra", "filename"),
+    [
+        (b"", {}, "SECRET"),
+        (b"", {"[Content_Types].xml": "<Types/>"}, "SECRET"),
+        # docling guesses MediaWiki from the name only when that format is allowed
+        (b"", {}, "SECRET.wiki"),
+        (b"", {}, "SECRET.WIKITEXT"),
+        # zipfile reads past a leading signature that hides the zip from docling's type sniffing
+        (b"Rar!\x1a\x07\x00" + bytes(64), {"word/document.xml": "<a/>"}, "SECRET"),
+    ],
+    ids=["plain", "content-types", "wiki", "wikitext", "disguised"],
+)
+def test_docling_refuses_a_zip_it_would_unpack(prefix, extra, filename, monkeypatch):
+    pytest.importorskip("docling")
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for name, part in {"inner.docx": make_docx(), **extra}.items():
+            archive.writestr(name, part)
+    monkeypatch.setattr("aiplane.retrieval.parsing._converter", lambda factory: pytest.fail("converted"))
+
+    with pytest.raises(ValueError, match="not a single office document") as error:
+        docling_parse(prefix + out.getvalue(), filename)
+    assert "SECRET" not in str(error.value) and "inner" not in str(error.value)

@@ -164,11 +164,13 @@ class MarkdownParser:
 
 class PptxParser:
     """One section per slide: title is the slide title, page is the slide number, shape text
-    becomes blocks, tables become Markdown table blocks, speaker notes an extra `other` block."""
+    becomes blocks, tables become Markdown table blocks, speaker notes an extra `other` block.
+    Decks over the XML element or uncompressed size cap raise ValueError before loading."""
 
     def parse(self, blob: DocumentBlob) -> DocumentTree:
         from pptx import Presentation
 
+        _check_archive_size(blob.data)
         prs = Presentation(io.BytesIO(blob.data))
         builder = TreeBuilder(blob, title=blob.filename)
         for number, slide in enumerate(prs.slides, start=1):
@@ -210,13 +212,15 @@ _HEADING_STYLE = re.compile(r"^heading\s*(\d+)$", re.IGNORECASE)
 class DocxParser:
     """Sections come from Word heading styles ("Title" is level 1, "Heading N" is level N).
     Consecutive list-style paragraphs form one list block. Word stores no page numbers, so
-    blocks carry `page=None`."""
+    blocks carry `page=None`. Documents over the XML element or uncompressed size cap raise
+    ValueError before loading."""
 
     def parse(self, blob: DocumentBlob) -> DocumentTree:
         import docx
         from docx.table import Table
         from docx.text.paragraph import Paragraph
 
+        _check_archive_size(blob.data)
         document = docx.Document(io.BytesIO(blob.data))
         builder = TreeBuilder(blob, title=document.core_properties.title or "")
         pending_list: list[str] = []
@@ -259,9 +263,9 @@ class DoclingParser:
     One section per sheet (XLSX) or slide (PPTX), with the sheet or slide number as the page;
     otherwise sections follow headings. Docling gives every PDF heading the same level, so PDF
     sections are flat. PDF conversion downloads models on first use; OCR also needs
-    onnxruntime. Anything short of a complete conversion raises. Workbooks over the cell, XML
-    element or uncompressed size cap raise ValueError before conversion. Raises ImportError with
-    install instructions when docling is missing.
+    onnxruntime. Anything short of a complete conversion raises. Office files over the XML element
+    or uncompressed size cap, and workbooks over the cell cap, raise ValueError before
+    conversion. Raises ImportError with install instructions when docling is missing.
     """
 
     def parse(self, blob: DocumentBlob) -> DocumentTree:
@@ -275,6 +279,7 @@ class DoclingParser:
             ) from exc
         _check_workbook_size(blob.data)
         stream = DocumentStream(name=blob.filename, stream=io.BytesIO(blob.data))
+        _refuse_unpacked_zip(stream)
         # shortcut: one conversion at a time per process; use a converter pool if parsing
         # throughput matters.
         with _DOCLING_LOCK:
@@ -289,14 +294,20 @@ _DOCLING_LOCK = threading.Lock()
 _MAX_PAGES = 1000  # pages, slides or sheets
 _PDF_TIMEOUT_SECONDS = 300
 _MAX_WORKBOOK_CELLS = 200_000  # about 1 GB and under 10 s in docling
-# shortcut: all zip entries count, so a workbook with very large embedded images is rejected too;
-# size the XML parts by content type if that happens.
-_MAX_WORKBOOK_BYTES = 50_000_000
+# shortcut: all zip entries count, so a workbook, deck or document with very large embedded images
+# or media is rejected too; size the XML parts by content type if that happens.
+_MAX_ARCHIVE_BYTES = 50_000_000
 # openpyxl builds objects for elements that are not cells too: 1 million <xf/> styles cost it about
 # 10 s and 600 MB, while 200,000-cell workbooks from openpyxl need 500,000 to 600,000 elements.
 _MAX_XML_ELEMENTS = 1_000_000
 _SHEET_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _TABLE_BLOCK_ROWS = 100
+
+
+def _allowed_formats() -> list[Any]:
+    from docling.datamodel.base_models import InputFormat
+
+    return [InputFormat.PDF, InputFormat.XLSX, InputFormat.DOCX, InputFormat.PPTX, InputFormat.MD]
 
 
 @functools.cache
@@ -309,22 +320,21 @@ def _converter(factory: Any) -> Any:
     pdf = PdfPipelineOptions(document_timeout=_PDF_TIMEOUT_SECONDS)
     # Docling picks the format from the bytes, so everything not listed here is refused.
     return factory(
-        allowed_formats=[
-            InputFormat.PDF, InputFormat.XLSX, InputFormat.DOCX, InputFormat.PPTX, InputFormat.MD,
-        ],
+        allowed_formats=_allowed_formats(),
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pdf)},
     )
 
 
 def _check_workbook_size(data: bytes) -> None:
-    """Refuse a workbook too large to convert: first by its uncompressed size and its XML
-    elements, then by the cells its sheets hold, so that the declared dimension, file name and media type play no part."""
+    """Refuse an office file too large to convert: first by its uncompressed size and its XML
+    elements, then, for a workbook, by the cells its sheets hold, so that the declared dimension,
+    file name and media type play no part."""
+    # openpyxl loads comments, shared strings and pivot caches whole, even to open the file.
+    _check_archive_size(data)
     if not zipfile.is_zipfile(io.BytesIO(data)):
         return
     from openpyxl.reader.excel import ExcelReader
 
-    # openpyxl loads comments, shared strings and pivot caches whole, even to open the file.
-    _check_archive_size(data)
     try:
         reader = ExcelReader(io.BytesIO(data), read_only=True, data_only=True)
         reader.read_manifest()
@@ -344,39 +354,28 @@ def _check_workbook_size(data: bytes) -> None:
             raise ValueError(f"workbook has more than {_MAX_WORKBOOK_CELLS} cells")
 
 
+def _refuse_unpacked_zip(stream: Any) -> None:
+    """Docling converts the members of a zip whose format it cannot tell, and the size checks do
+    not reach inside them. Its own (private) detection decides, so the two cannot disagree."""
+    from docling.datamodel.document import _DocumentConversionInput
+
+    allowed = _allowed_formats()  # the guess depends on it: a `.wiki` name, for one
+    if zipfile.is_zipfile(stream.stream) and _DocumentConversionInput(
+        path_or_stream_iterator=[]
+    )._guess_format(stream, allowed) not in allowed:
+        raise ValueError("zip archive is not a single office document")
+
+
 def _check_archive_size(data: bytes) -> None:
-    """Refuse a workbook whose zip entries are too large or hold too many XML elements. Other
-    office files are left alone."""
+    """Refuse a zip whose entries are too large or hold too many XML elements. Anything that is
+    not a zip passes."""
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        return
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        too_large = sum(entry.file_size for entry in archive.infolist()) > _MAX_WORKBOOK_BYTES
-        if not (too_large or _too_many_elements(archive)) or not _is_workbook(archive):
-            return
-    if too_large:
-        raise ValueError(f"workbook is larger than {_MAX_WORKBOOK_BYTES} bytes uncompressed")
-    raise ValueError(f"workbook has more than {_MAX_WORKBOOK_CELLS} cells")
-
-
-def _is_workbook(archive: zipfile.ZipFile) -> bool:
-    """Whether the content types make this a workbook to openpyxl, streamed without a tree."""
-    from openpyxl.xml.constants import XLSM, XLSX, XLTM, XLTX
-
-    if "[Content_Types].xml" not in archive.namelist():
-        return False
-
-    def start(_tag: str, attributes: dict[str, str]) -> None:
-        if attributes.get("ContentType") in (XLSX, XLSM, XLTX, XLTM):
-            raise StopIteration
-
-    parser = expat.ParserCreate()
-    parser.StartElementHandler = start
-    try:
-        with archive.open("[Content_Types].xml") as source:
-            parser.ParseFile(source)
-    except StopIteration:
-        return True
-    except Exception:  # noqa: BLE001 - over a cap and unreadable: refuse, quoting nothing
-        raise ValueError("cannot read the workbook") from None
-    return False
+        if sum(entry.file_size for entry in archive.infolist()) > _MAX_ARCHIVE_BYTES:
+            raise ValueError(f"office file is larger than {_MAX_ARCHIVE_BYTES} bytes uncompressed")
+        if _too_many_elements(archive):
+            raise ValueError(f"office file has more than {_MAX_XML_ELEMENTS} XML elements")
 
 
 class _ElementCounter:
@@ -408,8 +407,8 @@ def _count_with_lxml(source: Any, counter: _ElementCounter) -> None:
 
 
 def _too_many_elements(archive: zipfile.ZipFile) -> bool:
-    """Count elements in every entry, since parts can be named anything. openpyxl reads with
-    both expat and lxml, so what expat cannot read (UTF-32, say) is counted by lxml."""
+    """Count elements in every entry, since parts can be named anything. The libraries read with
+    expat or lxml, so what expat cannot read (UTF-32, say) is counted by lxml."""
     total = 0
     for entry in archive.infolist():
         most = 0
