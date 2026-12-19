@@ -72,3 +72,11 @@ def test_bad_agent_configuration_stops_the_load(tmp_path, path, value):
     fragment.write_text(yaml.safe_dump(raw))
     with pytest.raises(ValueError, match="agents"):
         load_config(DEFAULT, fragment)
+
+
+def test_a_live_job_type_without_output_schema_properties_loads(tmp_path):
+    raw = yaml.safe_load(CONFIG_PATH.read_text())
+    raw["artifact_types"][raw["agents"]["live_insight"]["job_type"]]["output_schema"] = {}
+    fragment = tmp_path / "pack.yaml"
+    fragment.write_text(yaml.safe_dump(raw))
+    assert load_config(DEFAULT, fragment).agents.live_insight

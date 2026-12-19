@@ -177,7 +177,7 @@ class LiveInsightGenerator:
         self.trigger = trigger
         self.publish = publish
         self.tools = tools
-        self._cache: dict[tuple[str, str, str], Artifact] = {}
+        self._cache: dict[tuple[str, str, str, str], Artifact] = {}
 
     async def run(self, event: InsightTrigger, identity: Identity, ctx: LiveContext) -> Artifact | None:
         try:
@@ -188,8 +188,9 @@ class LiveInsightGenerator:
     async def _generate(
         self, event: InsightTrigger, identity: Identity, ctx: LiveContext
     ) -> Artifact | None:
-        watched = [event.context.get(name) for name in self.config.trigger_facts]
-        key = (event.tenant_id, event.session_id, content_hash(watched, event.topic_hash))
+        facts = [event.context.get(name) for name in (*self.config.trigger_facts, self.config.title_fact)]
+        # per user: the insight is built from documents only this user may be allowed to read
+        key = (event.tenant_id, event.session_id, identity.user_id, content_hash(facts, event.topic_hash))
         artifact = self._cache.get(key)
         if artifact is None:
             artifact = await self._build(event, identity, ctx)
