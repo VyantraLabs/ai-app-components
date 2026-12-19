@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from aiplane.agents import StaticSessionContext
+from aiplane.core.adapters.memory import InMemoryPrincipalResolver
 from aiplane.core.config import load_config
 from aiplane.core.llm import FakeLLM
 from aiplane.core.models import Segment
@@ -72,6 +74,14 @@ def default_responder(messages, model, schema):
     raise AssertionError(f"unexpected schema {required}")
 
 
+AUDIENCE = ["u1"]
+
+
+def give_audience(stack, members=AUDIENCE, principals=None):
+    stack.deps.session_context = StaticSessionContext(None, audience=list(members))
+    stack.deps.principals = InMemoryPrincipalResolver(principals or {})
+
+
 @pytest.fixture
 def config():
     return load_config(ROOT / "config" / "default.yaml")
@@ -80,6 +90,7 @@ def config():
 @pytest.fixture
 def stack(config) -> FakeStack:
     s = make_fake_stack(config, FakeLLM(responder=default_responder))
+    give_audience(s)
     s.documents.add(blob_for(TENANT, "docA", DOC_WITH_AGENDA))
     s.documents.add(blob_for(TENANT, "docB", DOC_NO_AGENDA))
     return s

@@ -74,6 +74,7 @@ class TranslateInput(_Base):
     language: str
     artifact_type: str = "translation"
     max_parallel: int = 4
+    audience: list[str] | None = None  # set by a parent job only, never from a request
 
 
 # ------------------------------------------------------------- workflow results

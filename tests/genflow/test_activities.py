@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-from conftest import TENANT
+from conftest import SESSION, TENANT, give_audience
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
@@ -198,3 +198,46 @@ def test_summary_ref_is_small():
     ref = SectionSummaryRef(doc_id="d", section_id="s", key="k" * 64, long_tokens=10, short_tokens=2)
     assert len(ref.model_dump_json()) < 300
 
+
+# ------------------------------------------------------------------ audience access
+
+async def test_resolve_audience_is_sorted_and_unique_and_empty_without_a_source(acts, stack):
+    give_audience(stack, ["u2", "u1", "u2"])
+    assert await run(acts.resolve_audience, TENANT, SESSION) == ["u1", "u2"]
+    stack.deps.session_context = None
+    assert await run(acts.resolve_audience, TENANT, SESSION) == []
+
+
+async def test_store_artifact_refuses_a_grown_or_vanished_audience(acts, stack):
+    art = Artifact(artifact_id="a1", tenant_id=TENANT, session_id=SESSION, type="agenda", content={})
+    for members in (["u1", "u2"], []):
+        give_audience(stack, members)
+        with pytest.raises(ApplicationError) as err:
+            await run(acts.store_artifact, art, ["u1"])
+        assert err.value.type == "AudienceChanged" and err.value.non_retryable
+    assert stack.results.artifacts == []
+    give_audience(stack, ["u1"])
+    assert await run(acts.store_artifact, art, ["u1", "gone"]) == "a1"  # shrinking is safe
+
+
+@pytest.mark.parametrize(("audience", "user_id", "readable"), [
+    (["ann", "bob"], "ann", ["wide", "shared"]),
+    (["ann"], "bob", ["wide", "shared", "ann"]),
+    (None, "ann", ["wide", "shared", "ann"]),
+    (None, "bob", ["wide", "shared"]),
+    (None, "", ["wide"]),
+])
+async def test_readable_doc_ids_drops_what_may_not_be_read(acts, stack, audience, user_id, readable):
+    give_audience(stack, principals={(TENANT, "ann"): {"g", "u:ann"}, (TENANT, "bob"): {"g"}})
+    docs = {"wide": [], "shared": ["g"], "ann": ["u:ann"], "gone": ["__nobody__"]}
+    for doc_id, acl in docs.items():
+        stack.documents.add(blob_for(TENANT, doc_id, "# x").model_copy(update={"acl_principals": acl}))
+    assert await run(acts.readable_doc_ids, TENANT, list(docs), audience, user_id) == readable
+
+
+async def test_store_artifact_refuses_a_session_artifact_nobody_built_for_its_audience(acts, stack):
+    art = Artifact(artifact_id="a1", tenant_id=TENANT, session_id=SESSION, type="agenda", content={})
+    with pytest.raises(ApplicationError) as err:
+        await run(acts.store_artifact, art)  # a caller-supplied artifact, as a translation job sends it
+    assert err.value.type == "NoAudience" and err.value.non_retryable
+    assert stack.results.artifacts == []

@@ -220,3 +220,10 @@ async def test_timeout_is_retried_then_raises_unavailable(harness):
 async def test_timeout_then_success_returns_results(harness):
     transport = FlakyThenApi(harness.app, [httpx.ConnectTimeout("slow")])
     assert await harness.retriever(transport).search(search_request())
+
+
+async def test_an_audience_request_is_refused_before_anything_is_sent(harness):
+    request = search_request().model_copy(update={"audience": ["ann"]})
+    with pytest.raises(ValueError, match="audience"):
+        await harness.retriever().search(request)
+    assert harness.provider_calls == []

@@ -3,25 +3,36 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from genflow.shim import install
 
 from aiplane.core.events import job_subject
+from aiplane.core.models import Artifact
 from aiplane.core.ports import NonRetryable
+from aiplane.genflow.fakes import blob_for
 from aiplane.genflow.policies import event_job_id
-from aiplane.genflow.types import ExtractOrGenerateInput, MapReduceInput, PerItemInput
+from aiplane.genflow.types import (
+    ExtractOrGenerateInput,
+    MapReduceInput,
+    PerItemInput,
+    TranslateInput,
+)
 from aiplane.genflow.workflows import (
     ExtractOrGenerateWorkflow,
     MapReduceWorkflow,
     PerItemWorkflow,
+    TranslateWorkflow,
 )
 
 from .conftest import (
     AGENDA,
+    AUDIENCE,
     INSIGHTS,
     MINUTES,
     SESSION,
     TENANT,
     default_responder,
+    give_audience,
     override,
     segment,
 )
@@ -274,12 +285,12 @@ async def test_insights_hands_the_job_roles_to_each_insight_activity(monkeypatch
 
     async def record(method, *a, args=(), **kw):
         if method.__name__ == "map_item":
-            seen.append(args[-2:])
+            seen.append(args[-3:])
         return await execute(method, *a, args=args, **kw)
 
     shim.execute_activity_method = record
     await MapReduceWorkflow().run(insights_input(roles=["member"]))
-    assert seen and all(pair == ["u1", ["member"]] for pair in seen)
+    assert seen and all(args == ["u1", ["member"], AUDIENCE] for args in seen)
 
 
 async def test_every_job_event_carries_the_correlation_id(monkeypatch, acts, stack):
@@ -287,3 +298,104 @@ async def test_every_job_event_carries_the_correlation_id(monkeypatch, acts, sta
     await MapReduceWorkflow().run(insights_input(persona_ids=["risk"], languages=["fr"], correlation_id="req-1"))
     events = [p for _, p in stack.bus.published if "kind" in p]
     assert len(events) > 3 and {p["correlation_id"] for p in events} == {"req-1"}
+
+
+# ------------------------------------------------------------------ audience access
+
+def agenda_job():
+    return agenda_input(session_id=SESSION, doc_ids=["docA"])
+
+
+def minutes_job():
+    return minutes_input()
+
+
+@pytest.mark.parametrize(("workflow", "job"), [
+    (ExtractOrGenerateWorkflow, agenda_job),
+    (MapReduceWorkflow, insights_input),
+    (PerItemWorkflow, minutes_job),
+])
+@pytest.mark.parametrize("source", ["none", "empty"])
+async def test_a_session_job_without_an_audience_fails_and_does_nothing(monkeypatch, acts, stack, workflow, job, source):
+    shim = install(monkeypatch, acts, "t1:job:k")
+    if source == "none":
+        stack.deps.session_context = None
+    else:
+        give_audience(stack, [])
+    stack.transcripts.segments = [segment("s1", "Approve budget", start=0, end=3000)]
+    wf = workflow()
+    res = await wf.run(job())
+    assert res.state == "failed"
+    assert [(i.item_id, i.state, i.error) for i in wf.status().items] == [("audience", "failed", "no_audience")]
+    assert set(shim.attempts) == {"resolve_audience", "publish_progress"}
+    assert stack.llm.calls == [] and stack.results.artifacts == [] and stack.ingestor.parsed == []
+    assert subjects(stack, "failed")[-1]["detail"]["reason"] == "no_audience"
+
+
+async def test_documents_the_audience_may_not_read_are_dropped_before_parsing(monkeypatch, acts, stack):
+    install(monkeypatch, acts, "t1:agenda:k")
+    give_audience(stack, ["A", "B"], {(TENANT, "A"): {"g1"}})
+    stack.documents.add(blob_for(TENANT, "secret", "# S\n## Agenda\n- SECRETMERGER | A | 1\n")
+                        .model_copy(update={"acl_principals": ["g1"]}))
+    wf = ExtractOrGenerateWorkflow()
+    res = await wf.run(agenda_input(session_id=SESSION, user_id="A", doc_ids=["secret", "docA"]))
+    assert res.state == "completed_with_gaps" and res.failed == ["access:secret"]
+    assert next(i.error for i in wf.status().items if i.item_id == "access:secret") == "not_readable_by_audience"
+    assert stack.ingestor.parsed == ["docA"]
+    assert "SECRETMERGER" not in stack.results.artifacts[0].model_dump_json()
+
+
+async def test_a_personal_job_reads_only_what_the_requester_may(monkeypatch, acts, stack):
+    install(monkeypatch, acts, "t1:agenda:k")
+    stack.documents.add(blob_for(TENANT, "secret", "# S").model_copy(update={"acl_principals": ["g1"]}))
+    res = await ExtractOrGenerateWorkflow().run(agenda_input(user_id="B", doc_ids=["secret"]))
+    assert res.state == "failed" and res.failed == ["access:secret"]
+    assert stack.ingestor.parsed == [] and stack.llm.calls == []
+
+
+@pytest.mark.parametrize(("workflow", "job", "item"), [
+    (ExtractOrGenerateWorkflow, agenda_job, "agenda"),
+    (PerItemWorkflow, minutes_job, "assemble"),
+    (MapReduceWorkflow, lambda: insights_input(persona_ids=["risk"]), "merge:risk"),
+])
+async def test_an_audience_that_grows_while_the_job_runs_gets_nothing_stored(monkeypatch, acts, stack, workflow, job, item):
+    shim = install(monkeypatch, acts, "t1:job:k")
+    stack.transcripts.segments = [segment("s1", "Approve budget", start=0, end=3000),
+                                  segment("s2", "Cyber risk", start=4500, end=8000)]
+
+    def on_attempt(name, attempt):
+        if name == "store_artifact":
+            give_audience(stack, [*AUDIENCE, "newcomer"])
+
+    shim.on_attempt = on_attempt
+    wf = workflow()
+    res = await wf.run(job())
+    assert res.state == "failed" and stack.results.artifacts == []
+    assert "audience_changed" in next(i.error for i in wf.status().items if i.item_id == item)
+
+
+async def test_a_translated_artifact_is_not_stored_after_the_audience_grew(monkeypatch, acts, stack):
+    shim = install(monkeypatch, acts, "t1:insights:k")
+
+    def on_attempt(name, attempt):
+        if name == "translate_artifact":
+            give_audience(stack, [*AUDIENCE, "newcomer"])
+
+    shim.on_attempt = on_attempt
+    res = await MapReduceWorkflow().run(insights_input(persona_ids=["risk"], languages=["fr"]))
+    assert res.translated_ids == [] and [a.language for a in stack.results.artifacts] == ["en"]
+
+
+@pytest.mark.parametrize(("session", "language", "state"), [
+    (SESSION, "fr", "failed"),  # a new session artifact from the caller's content
+    (SESSION, "en", "completed"),  # same language: the caller's own id, so nothing may be written
+    (None, "en", "completed"),
+])
+async def test_a_translation_job_cannot_write_a_caller_supplied_session_artifact(
+    monkeypatch, acts, stack, session, language, state
+):
+    install(monkeypatch, acts, "t1:translation:k")
+    art = Artifact(artifact_id="art_victim", tenant_id=TENANT, session_id=session, type="insights",
+                   content={"insights": [{"title": "mine", "body": "b"}]})
+    res = await TranslateWorkflow().run(TranslateInput(tenant_id=TENANT, artifacts=[art], language=language))
+    assert res.state == state and stack.results.artifacts == []

@@ -9,8 +9,10 @@ from ..core.ports import (
     EventBus,
     LLMClient,
     NotificationSink,
+    PrincipalResolver,
     ResultSink,
     Retriever,
+    SessionAudience,
     ToolProvider,
 )
 from ..limiter import TokenLimiter
@@ -40,5 +42,8 @@ class GenflowDeps:
     transcripts: TranscriptSource
     trees: TreeStore
     tools: ToolProvider | None = None
+    # both default to "nobody": session jobs fail and only tenant-wide documents are read
+    session_context: SessionAudience | None = None
+    principals: PrincipalResolver | None = None
     extractors: dict[str, StructureExtractor] = field(default_factory=dict)  # by name, from packs
     item_sources: dict[str, ItemSource] = field(default_factory=lambda: {"request": RequestItems()})

@@ -42,6 +42,7 @@ class WorkItem(BaseModel):
 class EvidenceRequest(BaseModel):
     tenant_id: str
     user_id: str = ""  # access filtering happens inside the search query
+    audience: list[str] | None = None  # set for shared output: filter for all of them, not user_id
     session_id: str | None = None
     doc_ids: list[str] = Field(default_factory=list)
     query: str = ""

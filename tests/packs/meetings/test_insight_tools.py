@@ -20,7 +20,7 @@ from aiplane.genflow import activities
 from aiplane.genflow.ports import WorkItem
 from aiplane.genflow.types import SectionSummaryRef
 
-from .conftest import INSIGHTS, SESSION, TENANT, override
+from .conftest import AUDIENCE, INSIGHTS, SESSION, TENANT, override
 
 sys.path.append(str(Path(__file__).parents[2] / "connectors"))
 from connectors_helpers import Graph, StubBroker, build, conn, m365_manifest
@@ -69,7 +69,7 @@ async def generate(acts, stack, *, user="u1", roles=("member",), summaries=None,
     await ActivityEnvironment().run(acts.fetch_and_parse, TENANT, "docA")
     return await ActivityEnvironment().run(
         acts.map_item, TENANT, SESSION, "insights", INSIGHTS, persona, ITEM, ["docA"], summaries, user,
-        None if roles is None else list(roles),
+        None if roles is None else list(roles), AUDIENCE,
     )
 
 
@@ -230,7 +230,7 @@ async def test_merge_keeps_tool_errors_and_translation_leaves_them_alone(acts, s
     stack.deps.tools = BrokenProvider()
     art = await generate(acts, stack)
     merged = await ActivityEnvironment().run(
-        acts.merge_items, TENANT, SESSION, "insights", INSIGHTS, [art.model_dump(mode="json")]
+        acts.merge_items, TENANT, SESSION, "insights", INSIGHTS, [art.model_dump(mode="json")], 0, "", AUDIENCE,
     )
     assert merged.content["tool_errors"] == ["tools: ConnectionError"]
     french = await ActivityEnvironment().run(acts.translate_artifact, TENANT, merged, "fr")

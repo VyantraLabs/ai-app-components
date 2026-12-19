@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 import httpx
 from pydantic import TypeAdapter, ValidationError
 
+from aiplane.core.access import AudienceUnsupported
 from aiplane.core.models import Passage, SearchRequest
 
 TokenProvider = Callable[[str, str], Awaitable[str]]
@@ -42,6 +43,9 @@ class HttpRetriever:
         await self._http.aclose()
 
     async def search(self, request: SearchRequest) -> list[Passage]:
+        if request.audience is not None:
+            # the API searches as the token's user and takes no audience from a caller
+            raise AudienceUnsupported("an audience search cannot go through the retrieval API")
         token = await self._token_provider(request.tenant_id, request.user_id)
         body = {"query": request.query, "scope": request.scope.model_dump(), "k": request.k}
         response = await self._post(body, token)

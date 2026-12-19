@@ -104,6 +104,7 @@ def create_app(
             "correlation_id": correlation.current.get(),  # the header, never the body
             "artifact_type": body.type,  # and from configuration, likewise
             "spec": specs.get(body.type),
+            "audience": None,  # only workflows hand one on
         }
         workflow_name, queue = routes[body.type]
         try:

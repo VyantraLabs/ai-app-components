@@ -18,10 +18,6 @@ SourceKind = Literal["upload", "link", "storage", "connector"]
 AccessMode = Literal["mirror", "verify_at_query", "assigned"]
 
 DEFAULT_MAX_ITEMS = 500
-# Indexed for documents whose mirrored access list is empty. Nothing resolves to this
-# principal, so the document is invisible instead of tenant-wide (an empty ACL means
-# tenant-wide in the chunk store).
-NOBODY = "__nobody__"
 
 
 def doc_id_for(tenant_id: str, source_id: str, item_key: str) -> str:

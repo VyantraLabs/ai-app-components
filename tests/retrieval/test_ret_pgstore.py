@@ -168,3 +168,27 @@ async def test_create_schema_uses_the_connection_factory(pg_app_conninfo):
     assert len(opened) == 1
     async with await psycopg.AsyncConnection.connect(pg_app_conninfo) as conn:
         assert (await (await conn.execute("SELECT to_regclass('ai_chunks')")).fetchone())[0] == "ai_chunks"
+
+
+@pytest.mark.integration
+async def test_postgres_audience_search_filters_in_the_query(pg_app_conninfo):
+    from conftest import blob
+
+    from aiplane.core.adapters.memory import InMemoryPrincipalResolver
+    from aiplane.core.llm import FakeLLM
+    from aiplane.core.models import SearchRequest
+    from aiplane.retrieval.embedder import CachedEmbedder
+    from aiplane.retrieval.pgstore import PostgresChunkStore
+    from aiplane.retrieval.service import RetrievalService
+
+    store = PostgresChunkStore(pg_app_conninfo)
+    await store.create_schema(64)
+    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    service = RetrievalService(store, CachedEmbedder(FakeLLM(), "m"), InMemoryPrincipalResolver({
+        (tenant, "ann"): {"g:shared", "u:ann"}, (tenant, "bob"): {"g:shared"},
+    }))
+    for doc_id, acl in (("shared", ["g:shared"]), ("wide", []), ("ann", ["u:ann"]), ("gone", ["__nobody__"])):
+        await service.ingest(blob(f"# H\n\nbudget {doc_id}\n", doc_id=doc_id, tenant=tenant, acl_principals=acl))
+    hits = await service.search(SearchRequest(
+        tenant_id=tenant, user_id="ann", query="budget", audience=["ann", "bob"], k=8))
+    assert {p.citation.doc_id for p in hits} == {"shared", "wide"}

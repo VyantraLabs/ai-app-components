@@ -31,7 +31,9 @@ Agents read the application's current state for a session through an optional `s
 
     session_context: {adapter: plugin, class: "mypkg.context:MySource", options: {...}}
 
-The class has `async current(tenant_id, session_id) -> SessionContext | None`. `SessionContext` holds `facts` (a dict of strings) and `recent_text`. Without this entry the agents have no session context. The meetings pack's `MeetingContextSource` shows one way to wrap a host function.
+The class has `async current(tenant_id, session_id) -> SessionContext | None` and `async audience(tenant_id, session_id) -> list[str]`. `SessionContext` holds `facts` (a dict of strings) and `recent_text`. The audience rules are in `docs/HOST-INTEGRATION.md`, "Session context and audience". Without this entry the agents have no session context and nothing shared is generated. The meetings pack's `MeetingContextSource` wraps two host functions (`source` and `audience_source`; without the second the audience is empty).
+
+An `ItemSource` must return only data of the session it is asked for: its items reach prompts and shared artifacts without a further access check.
 
 ## Example: a configuration-only pack
 

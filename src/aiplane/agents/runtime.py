@@ -8,6 +8,7 @@ window grows past a token threshold.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -47,6 +48,8 @@ from .ports import (
 )
 from .router import Router, long_task_artifact
 
+log = logging.getLogger(__name__)
+
 NOT_COVERED = "The documents do not cover this."
 NO_EXTERNAL = "No external source returned anything for this question."
 GENERIC_SYSTEM = (
@@ -82,9 +85,13 @@ class AgentDeps:
 
 
 def realtime_publish(publisher: Any, suffix_class: str = "durable") -> Publish:
-    """Adapt a RealtimePublisher: tenant and session ids are read from the payload."""
+    """Adapt a RealtimePublisher: tenant and session ids are read from the payload. The `user`
+    suffix goes to the channel of `payload["user_id"]` alone."""
 
     async def publish(suffix: str, type: str, payload: dict[str, Any]) -> None:
+        if suffix == "user":
+            await publisher.notify_user(payload["tenant_id"], payload["user_id"], type, payload)
+            return
         send = publisher.publish_ephemeral if suffix_class == "ephemeral" else publisher.publish_durable
         await send(payload["tenant_id"], payload["session_id"], suffix, type, payload)
 
@@ -270,17 +277,22 @@ class AgentRuntime:
         if on_token is not None:
             await on_token(answer.text)
         if self.deps.publish is not None and turn.session_id:
-            await self.deps.publish(
-                "chat",
-                "chat.message",
-                {
-                    "tenant_id": identity.tenant_id,
-                    "session_id": turn.session_id,
-                    "conversation_id": turn.conversation_id,
-                    "user_id": identity.user_id,
-                    "answer": answer.model_dump(mode="json"),
-                },
-            )
+            # built with the asker's access, so it goes to the asker and not to the session
+            try:
+                await self.deps.publish(
+                    "user",
+                    "chat.message",
+                    {
+                        "tenant_id": identity.tenant_id,
+                        "session_id": turn.session_id,
+                        "conversation_id": turn.conversation_id,
+                        "user_id": identity.user_id,
+                        "answer": answer.model_dump(mode="json"),
+                    },
+                )
+            except Exception:  # noqa: BLE001  the answer is still returned and kept
+                # no traceback: its text can quote the user id or the answer
+                log.warning("chat answer not published tenant=%s session=%s", identity.tenant_id, turn.session_id)
         await self.deps.conversations.append(
             identity.tenant_id,
             identity.user_id,

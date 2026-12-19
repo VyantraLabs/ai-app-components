@@ -57,13 +57,59 @@ async def _emit(t: StatusTracker, kind: str, **detail: Any) -> None:
         workflow.logger.warning("progress event not published: %s", describe_error(exc))
 
 
-async def _store(artifact: Artifact) -> str:
-    return await _act(A.store_artifact, [artifact], io_opts())
+async def _store(artifact: Artifact, audience: list[str] | None) -> str:
+    return await _act(A.store_artifact, [artifact, audience], io_opts())
+
+
+async def _audience(t: StatusTracker, inp: Any) -> list[str] | None:
+    """Who the output of this job is for: None for a personal job, empty when a session has
+    nobody to build for, which fails the job before anything is read."""
+    if not inp.session_id:
+        return None
+    try:
+        found = await _act(A.resolve_audience, [inp.tenant_id, inp.session_id], io_opts())
+    except ActivityError as exc:
+        t.item("audience", "failed", describe_error(exc))
+        return []
+    if not found:
+        t.item("audience", "failed", "no_audience")
+    return found
+
+
+async def _refuse(t: StatusTracker) -> str:
+    state = t.finish(produced_any=False)
+    await _emit(t, "failed", state=state, reason="no_audience")
+    return state
+
+
+async def _readable(
+    t: StatusTracker, inp: Any, doc_ids: list[str], audience: list[str] | None, limit: int
+) -> list[str]:
+    readable: set[str] = set()
+
+    def done(doc_id: str, out: Outcome) -> None:
+        if out.ok and out.value:
+            readable.add(doc_id)
+        elif out.ok:
+            t.item(f"access:{doc_id}", "failed", "not_readable_by_audience")
+        elif not out.skipped:
+            t.item(f"parse:{doc_id}", "failed", out.error)
+
+    # one call per document, so one that cannot be fetched is a gap and not a failed job
+    await run_bounded(
+        doc_ids,
+        lambda d: _act(A.readable_doc_ids, [inp.tenant_id, [d], audience, inp.user_id], io_opts()),
+        limit=limit,
+        should_stop=lambda: t.cancelled,
+        on_done=done,
+    )
+    return [d for d in doc_ids if d in readable]
 
 
 async def _parse_docs(
-    t: StatusTracker, inp: Any, doc_ids: list[str], limit: int
+    t: StatusTracker, inp: Any, doc_ids: list[str], audience: list[str] | None, limit: int
 ) -> list[ParsedRef]:
+    doc_ids = await _readable(t, inp, doc_ids, audience, limit)
     parsed: dict[str, ParsedRef] = {}
 
     def done(doc_id: str, out: Outcome) -> None:
@@ -183,7 +229,10 @@ class ExtractOrGenerateWorkflow:
         await _emit(t, "progress", stage="started")
         artifact_id: str | None = None
         source = None
-        refs = await _parse_docs(t, inp, inp.doc_ids, inp.max_parallel)
+        audience = await _audience(t, inp)
+        if audience == []:
+            return ExtractOrGenerateResult(state=await _refuse(t), failed=t.failed_items())
+        refs = await _parse_docs(t, inp, inp.doc_ids, audience, inp.max_parallel)
         t.progress(0, 15, 1, 1)
         doc_ids = [r.doc_id for r in refs]
         try:
@@ -196,7 +245,7 @@ class ExtractOrGenerateWorkflow:
                 if found:
                     artifact = await _act(
                         A.artifact_from_structure,
-                        [inp.tenant_id, inp.session_id, kind, spec, found], io_opts(),
+                        [inp.tenant_id, inp.session_id, kind, spec, found, audience], io_opts(),
                     )
                     source = "extracted"
                 else:
@@ -206,12 +255,12 @@ class ExtractOrGenerateWorkflow:
                     )
                     artifact = await _act(
                         A.generate_artifact,
-                        [inp.tenant_id, inp.session_id, kind, spec, doc_ids, summaries],
+                        [inp.tenant_id, inp.session_id, kind, spec, doc_ids, summaries, audience],
                         model_opts(),
                     )
                     source = "generated"
                 if not t.cancelled:
-                    artifact_id = await _store(artifact)
+                    artifact_id = await _store(artifact, audience)
                     t.result_refs.append(artifact_id)
                     t.item(kind, "done")
         except ActivityError as exc:
@@ -250,7 +299,9 @@ class TranslateWorkflow:
                 A.translate_artifact, [inp.tenant_id, art, inp.language, inp.artifact_type],
                 model_opts(),
             )
-            return await _store(translated)
+            if translated.artifact_id == art.artifact_id:  # already in this language
+                return art.artifact_id  # storing it would write a caller-supplied id
+            return await _store(translated, inp.audience)
 
         def done(art: Artifact, out: Outcome) -> None:
             if out.ok:
@@ -284,6 +335,7 @@ class MapReduceWorkflow:
         self._summaries: list[SectionSummaryRef] = []
         self._translated: dict[str, str] = {}
         self._round = 0
+        self._audience: list[str] | None = None
 
     @workflow.query
     def status(self) -> JobStatus:
@@ -302,7 +354,10 @@ class MapReduceWorkflow:
         t = self._t
         t.start(inp.artifact_type, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
         await _emit(t, "progress", stage="started")
-        refs = await _parse_docs(t, inp, inp.doc_ids, inp.max_parallel)
+        self._audience = await _audience(t, inp)
+        if self._audience == []:
+            return MapReduceResult(state=await _refuse(t), failed=t.failed_items())
+        refs = await _parse_docs(t, inp, inp.doc_ids, self._audience, inp.max_parallel)
         doc_ids = [r.doc_id for r in refs]
         t.progress(0, 10, 1, 1)
         await _emit(t, "progress", stage="parsed", docs=len(doc_ids))
@@ -373,7 +428,7 @@ class MapReduceWorkflow:
             return await _act(
                 A.map_item,
                 [inp.tenant_id, inp.session_id, inp.artifact_type, inp.spec, persona_id, entry,
-                 doc_ids, self._summaries, inp.user_id, inp.roles],
+                 doc_ids, self._summaries, inp.user_id, inp.roles, self._audience],
                 model_opts(),
             )
 
@@ -409,10 +464,11 @@ class MapReduceWorkflow:
             try:
                 merged = await _act(
                     A.merge_items,
-                    [inp.tenant_id, inp.session_id, inp.artifact_type, inp.spec, arts, gaps, inp.user_id],
+                    [inp.tenant_id, inp.session_id, inp.artifact_type, inp.spec, arts, gaps, inp.user_id,
+                     self._audience],
                     io_opts(),
                 )
-                artifact_id = await _store(merged)
+                artifact_id = await _store(merged, self._audience)
             except ActivityError as exc:
                 t.item(label, "failed", describe_error(exc))
                 continue
@@ -444,6 +500,7 @@ class MapReduceWorkflow:
                 TranslateInput(
                     tenant_id=inp.tenant_id, session_id=inp.session_id, user_id=inp.user_id,
                     artifacts=artifacts, language=language, correlation_id=inp.correlation_id,
+                    audience=self._audience,
                 ),
                 id=f"{base}:translate:{language}:{self._round}",
                 task_queue=BULK_QUEUE,
@@ -487,6 +544,9 @@ class PerItemWorkflow:
         t.start(kind, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
         waiting = spec.evidence == "transcript"
         await _emit(t, "progress", stage="waiting_for_corrected_transcript" if waiting else "started")
+        audience = await _audience(t, inp)
+        if audience == []:
+            return PerItemResult(state=await _refuse(t))
         try:
             work: list[WorkItem] = await _act(
                 A.resolve_items, [inp.tenant_id, spec.items, session_id, inp.items], io_opts()
@@ -501,7 +561,7 @@ class PerItemWorkflow:
         async def one(idx: int) -> dict[str, Any]:
             return await _act(
                 A.process_item,
-                [inp.tenant_id, session_id, kind, spec, work[idx], inp.doc_ids, inp.user_id],
+                [inp.tenant_id, session_id, kind, spec, work[idx], inp.doc_ids, inp.user_id, audience],
                 waiting_opts(spec.wait_s) if spec.wait_s else model_opts(),
             )
 
@@ -527,10 +587,10 @@ class PerItemWorkflow:
                 artifact = await _act(
                     A.assemble_items,
                     [inp.tenant_id, session_id, kind, spec,
-                     [results[i] for i in sorted(results)], missing, inp.user_id],
+                     [results[i] for i in sorted(results)], missing, inp.user_id, audience],
                     io_opts(),
                 )
-                artifact_id = await _store(artifact)
+                artifact_id = await _store(artifact, audience)
                 t.result_refs.append(artifact_id)
             except (ActivityError, ChildWorkflowError) as exc:
                 t.item("assemble", "failed", describe_error(exc))

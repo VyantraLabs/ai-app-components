@@ -108,3 +108,20 @@ async def test_anyone_in_live_acl_needs_opt_in(world):
     world.harness.perms["f1"] = [AccessEntry(principal_type="anyone", principal_id="")]
     clock.now = 100
     assert not await has(ALICE, "revenue grew")  # not widened, and no mapped principal
+
+
+async def test_audience_requests_drop_verified_documents_without_using_a_user_token(world):
+    _, _, tokens = await setup(world)
+    await world.retrieval.ingest(DocumentBlob(
+        tenant_id="t1", doc_id="plain", filename="p.md", media_type="text/markdown",
+        data=b"# P\n\nPlain host document.\n", acl_principals=[]))
+    verifier = LiveAccessVerifier(world.store, world.adapters, world.map)
+
+    async def token_lookup(tenant_id, user_id):
+        tokens.append((tenant_id, user_id))
+        return "tok"
+
+    retriever = VerifyingRetriever(world.retrieval, verifier, world.resolver, token_lookup)
+    hits = await retriever.search(SearchRequest(
+        tenant_id="t1", user_id="alice", query="revenue grew", audience=["alice"], k=10))
+    assert {p.citation.doc_id for p in hits} == {"plain"} and tokens == []

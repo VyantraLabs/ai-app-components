@@ -3,6 +3,7 @@ import pytest
 from conftest import blob
 from fastapi.testclient import TestClient
 
+from aiplane.core.access import common_principals
 from aiplane.core.adapters.memory import (
     InMemoryPrincipalResolver,
     InMemoryTokenVerifier,
@@ -283,3 +284,63 @@ async def test_embedder_batches_dedupes_and_skips_known():
     assert out[4].embedding == [9.0] and out[0].embedding == out[3].embedding
     assert all(c.embed_model == "m" for c in out)
     assert await emb.embed_chunks([], "t", {}) == []
+
+
+# ------------------------------------------------------------------ audience access
+
+
+async def audience_service():
+    svc, *_ = make(mapping={
+        ("t1", "ann"): {"g:shared", "u:ann", "__nobody__"},
+        ("t1", "bob"): {"g:shared", "u:bob", "__nobody__"},
+    })
+    for doc_id, acl in (("shared", ["g:shared"]), ("wide", []), ("ann", ["u:ann"]), ("gone", ["__nobody__"])):
+        await svc.ingest(blob(f"# H\n\nbudget {doc_id}\n", doc_id=doc_id, acl_principals=acl))
+    return svc
+
+
+async def found(svc, audience, user_id="ann"):
+    hits = await svc.search(SearchRequest(
+        tenant_id="t1", user_id=user_id, query="budget", audience=audience, k=8))
+    return {p.citation.doc_id for p in hits}
+
+
+async def test_audience_search_returns_only_what_every_member_may_read():
+    svc = await audience_service()
+    assert await found(svc, ["ann", "bob"]) == {"shared", "wide"}
+    assert await found(svc, ["ann", "stranger"]) == {"wide"}  # a member without principals
+    assert await found(svc, ["ann"]) == {"shared", "wide", "ann"}
+    assert await found(svc, ["bob"], user_id="ann") == {"shared", "wide"}  # the caller's access is not used
+
+
+async def test_audience_search_removes_parent_text_the_audience_may_not_read():
+    svc = await audience_service()
+    hits = await svc.search(SearchRequest(tenant_id="t1", user_id="ann", query="budget", audience=["ann", "bob"], k=8))
+    assert all(p.parent_text for p in hits)
+
+
+def test_an_empty_audience_is_rejected():
+    with pytest.raises(ValueError):
+        SearchRequest(tenant_id="t1", user_id="ann", query="q", audience=[])
+
+
+def test_common_principals():
+    assert common_principals([{"a", "b", "__nobody__"}, {"b", "__nobody__"}]) == {"b"}
+    assert common_principals([{"a"}, set()]) == set()
+    with pytest.raises(ValueError):
+        common_principals([])
+
+
+async def test_the_search_api_ignores_an_audience_sent_by_a_caller():
+    seen = []
+
+    class Recording:
+        async def search(self, request):
+            seen.append(request)
+            return []
+
+    app = create_app(Recording(), InMemoryTokenVerifier({"tok": Identity(tenant_id="t1", user_id="ann")}))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as http:
+        res = await http.post("/v1/search", json={"query": "q", "audience": ["bob"]},
+                              headers={"authorization": "Bearer tok"})
+    assert res.status_code == 200 and seen[0].audience is None

@@ -20,6 +20,7 @@ import time
 import uuid
 from collections.abc import Callable
 
+from aiplane.core.access import NOBODY
 from aiplane.core.models import DocumentBlob, Identity
 
 from ..service import RetrievalService
@@ -28,7 +29,6 @@ from .identity_map import IdentityMap, resolve_access
 from .intake import IntakePolicy, sniff_media_type
 from .models import (
     DEFAULT_MAX_ITEMS,
-    NOBODY,
     AccessInfo,
     ItemResult,
     RegisteredSource,

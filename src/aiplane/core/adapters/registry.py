@@ -116,8 +116,9 @@ def _build_session_context(spec: dict[str, Any]) -> Any:
     if spec.get("adapter") != "plugin":
         raise ValueError("session_context: only the plugin adapter exists")
     obj = _load(spec["class"])(**spec.get("options", {}))
-    if not callable(getattr(obj, "current", None)):
-        raise TypeError(f"session_context: {type(obj).__name__} has no current(tenant_id, session_id)")
+    for method in ("current", "audience"):
+        if not callable(getattr(obj, method, None)):
+            raise TypeError(f"session_context: {type(obj).__name__} has no {method}(tenant_id, session_id)")
     return obj
 
 

@@ -10,7 +10,16 @@ from temporalio.testing import ActivityEnvironment
 from aiplane.core.models import Artifact, Citation
 from aiplane.genflow.ports import WorkItem
 
-from .conftest import AGENDA, INSIGHTS, MINUTES, SESSION, TENANT, override, segment
+from .conftest import (
+    AGENDA,
+    AUDIENCE,
+    INSIGHTS,
+    MINUTES,
+    SESSION,
+    TENANT,
+    override,
+    segment,
+)
 
 
 async def run(fn, *args):
@@ -44,12 +53,12 @@ async def test_detect_agenda_extracts_only_when_present(acts):
 async def test_agenda_from_candidate_makes_no_model_call(acts, stack):
     await parse_all(acts)
     found = await run(acts.extract_structure, TENANT, "agenda", ["docA"])
-    art = await run(acts.artifact_from_structure, TENANT, SESSION, "agenda", AGENDA, found)
+    art = await run(acts.artifact_from_structure, TENANT, SESSION, "agenda", AGENDA, found, AUDIENCE)
     assert stack.llm.calls == []
     assert art.status == "draft" and art.content["source"] == "extracted"
     assert [i["title"] for i in art.content["items"]] == ["Approve budget", "Review risk register"]
     assert art.citations and art.citations[0].doc_id == "docA"
-    again = await run(acts.artifact_from_structure, TENANT, SESSION, "agenda", AGENDA, found)
+    again = await run(acts.artifact_from_structure, TENANT, SESSION, "agenda", AGENDA, found, AUDIENCE)
     assert again.artifact_id == art.artifact_id
 
 
@@ -61,7 +70,7 @@ async def test_generated_agenda_cites_sections_and_counts_uncited(acts, stack):
     ]})
     refs = await parse_all(acts, ("docB",))
     summaries = await summarise_all(acts, refs)
-    art = await run(acts.generate_artifact, TENANT, SESSION, "agenda", AGENDA, ["docB"], summaries)
+    art = await run(acts.generate_artifact, TENANT, SESSION, "agenda", AGENDA, ["docB"], summaries, AUDIENCE)
     assert [i["title"] for i in art.content["items"]] == ["ok"]
     assert art.content["uncited_dropped"] == 2
     assert art.content["invalid_citation_ids_dropped"] == 1
@@ -81,10 +90,10 @@ async def test_generate_insight_retrieves_in_scope_and_cites(acts, stack):
     summaries = await prepared(acts)
     art = await run(
         acts.map_item, TENANT, SESSION, "insights", INSIGHTS, "risk",
-        WorkItem(id="a1", title="Budget capex increase"), ["docA"], summaries, "u1",
+        WorkItem(id="a1", title="Budget capex increase"), ["docA"], summaries, "u1", None, AUDIENCE,
     )
     req = stack.retriever.requests[-1]
-    assert req.scope.doc_ids == ["docA"] and req.tenant_id == TENANT and req.user_id == "u1"
+    assert req.scope.doc_ids == ["docA"] and req.tenant_id == TENANT and req.audience == AUDIENCE
     assert "Budget capex increase" in req.query
     assert art.persona_id == "risk" and art.type == "insights"
     system = stack.llm.calls[-1]["messages"][0].content
@@ -103,7 +112,7 @@ async def test_insight_citation_verification_drops_invalid_ids(acts, stack):
     ]})
     summaries = await prepared(acts)
     art = await run(acts.map_item, TENANT, SESSION, "insights", INSIGHTS, "risk",
-                    WorkItem(id="a1", title="Budget capex"), ["docA"], summaries, "u1")
+                    WorkItem(id="a1", title="Budget capex"), ["docA"], summaries, "u1", None, AUDIENCE)
     assert [i["title"] for i in art.content["insights"]] == ["valid", "text cite"]
     assert art.content["uncited_dropped"] == 2
     assert art.content["invalid_citation_ids_dropped"] == 1
@@ -114,7 +123,7 @@ async def test_insight_with_no_evidence_returns_none_without_model_call(acts, st
     await parse_all(acts, ("docA",))
     before = len(stack.llm.calls)
     art = await run(acts.map_item, TENANT, SESSION, "insights", INSIGHTS, "risk",
-                    WorkItem(id="a1", title="zzzz qqqq"), ["docA"], [], "u1")
+                    WorkItem(id="a1", title="zzzz qqqq"), ["docA"], [], "u1", None, AUDIENCE)
     assert art is None and len(stack.llm.calls) == before
 
 
@@ -122,13 +131,13 @@ async def test_insight_unknown_persona_is_non_retryable(acts):
     await parse_all(acts, ("docA",))
     with pytest.raises(ApplicationError) as err:
         await run(acts.map_item, TENANT, SESSION, "insights", INSIGHTS, "nobody",
-                  WorkItem(title="Budget"), ["docA"], [], "u1")
+                  WorkItem(title="Budget"), ["docA"], [], "u1", None, AUDIENCE)
     assert err.value.non_retryable
 
 
 async def test_insight_rerun_is_idempotent(acts, stack):
     summaries = await prepared(acts)
-    args = (TENANT, SESSION, "insights", INSIGHTS, "risk", WorkItem(id="a1", title="Budget capex"), ["docA"], summaries, "u")
+    args = (TENANT, SESSION, "insights", INSIGHTS, "risk", WorkItem(id="a1", title="Budget capex"), ["docA"], summaries, "u", None, AUDIENCE)
     first = await run(acts.map_item, *args)
     calls = len(stack.llm.calls)
     second = await run(acts.map_item, *args)
@@ -149,13 +158,13 @@ async def test_merge_dedupes_by_title_keeps_highest_severity(acts, stack):
     merged = await run(acts.merge_items, TENANT, SESSION, "insights", INSIGHTS, [
         art("risk", "Capex   rising!", "low", "d1"), art("risk", "capex rising", "high", "d2"),
         art("risk", "Other", "medium", "d1"),
-    ])
+    ], 0, "", AUDIENCE)
     assert stack.llm.calls == []
     titles = {i["title"]: i["severity"] for i in merged.content["insights"]}
     assert titles == {"capex rising": "high", "Other": "medium"}
     assert merged.content["uncited_dropped"] == 3
     assert merged.persona_id == "risk" and merged.status == "draft"
-    partial = await run(acts.merge_items, TENANT, SESSION, "insights", INSIGHTS, [], 2)
+    partial = await run(acts.merge_items, TENANT, SESSION, "insights", INSIGHTS, [], 2, "", AUDIENCE)
     assert partial.status == "partial"
 
 
@@ -164,7 +173,7 @@ async def test_merge_dedupes_by_title_keeps_highest_severity(acts, stack):
 async def make_insights_artifact(acts):
     summaries = await prepared(acts)
     return await run(acts.map_item, TENANT, SESSION, "insights", INSIGHTS, "risk",
-                     WorkItem(id="a1", title="Budget capex"), ["docA"], summaries, "u")
+                     WorkItem(id="a1", title="Budget capex"), ["docA"], summaries, "u", None, AUDIENCE)
 
 
 def shape(node):
@@ -230,7 +239,7 @@ async def test_minutes_exclude_assistant_segments(acts, stack):
         segment("s3", "Live only line", pass_="live", start=2000, end=3000),
     ]
     out = await run(acts.process_item, TENANT, SESSION, "minutes", MINUTES,
-                    WorkItem(id="1", title="Budget", start_ms=0, end_ms=5000))
+                    WorkItem(id="1", title="Budget", start_ms=0, end_ms=5000), None, "", AUDIENCE)
     prompt = stack.llm.calls[-1]["messages"][-1].content
     assert "We approve the budget." in prompt
     assert "ASSISTANT SECRET REPLY" not in prompt and "Live only line" not in prompt
@@ -244,7 +253,8 @@ async def test_minutes_refuse_live_only_transcript_with_retryable_error(acts, st
         segment("s2", "assistant words", source="excluded"),
     ]
     with pytest.raises(ApplicationError) as err:
-        await run(acts.process_item, TENANT, SESSION, "minutes", MINUTES, WorkItem(title="Budget"))
+        await run(acts.process_item, TENANT, SESSION, "minutes", MINUTES, WorkItem(title="Budget"),
+                  None, "", AUDIENCE)
     assert not err.value.non_retryable and err.value.type == "TranscriptNotReady"
     assert stack.llm.calls == []
 
@@ -252,14 +262,56 @@ async def test_minutes_refuse_live_only_transcript_with_retryable_error(acts, st
 async def test_minutes_window_without_segments_skips_model(acts, stack):
     stack.transcripts.segments = [segment("s1", "early", start=0, end=1000)]
     out = await run(acts.process_item, TENANT, SESSION, "minutes", MINUTES,
-                    WorkItem(title="Late", start_ms=50_000, end_ms=60_000))
+                    WorkItem(title="Late", start_ms=50_000, end_ms=60_000),
+                    None, "", AUDIENCE)
     assert out["no_transcript"] and stack.llm.calls == []
 
 
 async def test_assemble_minutes_is_always_draft(acts, stack):
     stack.transcripts.segments = [segment("s1", "We approve the budget.")]
-    item = await run(acts.process_item, TENANT, SESSION, "minutes", MINUTES, WorkItem(id="1", title="Budget"))
-    art = await run(acts.assemble_items, TENANT, SESSION, "minutes", MINUTES, [item], ["Other item"])
+    item = await run(acts.process_item, TENANT, SESSION, "minutes", MINUTES, WorkItem(id="1", title="Budget"),
+                     None, "", AUDIENCE)
+    art = await run(acts.assemble_items, TENANT, SESSION, "minutes", MINUTES, [item], ["Other item"], "", AUDIENCE)
     assert art.status == "draft" and art.type == "minutes"
     assert art.content["missing_items"] == ["Other item"]
     assert art.citations and art.citations[0].block_id == "s1"
+
+
+# ------------------------------------------------------------------ audience access
+
+async def test_map_and_process_item_search_as_the_audience(acts, stack):
+    await parse_all(acts)
+    item = WorkItem(id="a1", title="Budget capex increase")
+    await run(acts.map_item, TENANT, SESSION, "insights", INSIGHTS, "risk", item, ["docA"], [], "u1", [], ["u1", "u2"])
+    assert stack.retriever.requests[-1].audience == ["u1", "u2"]
+    spec = MINUTES.model_copy(update={"evidence": "retrieval"})
+    await run(acts.process_item, TENANT, SESSION, "minutes", spec, item, ["docA"], "u1", ["u1", "u2"])
+    assert stack.retriever.requests[-1].audience == ["u1", "u2"]
+
+
+@pytest.mark.parametrize("audience", [None, []])
+async def test_a_session_item_without_an_audience_is_refused(acts, stack, audience):
+    await parse_all(acts)
+    item = WorkItem(id="a1", title="Budget")
+    calls = [
+        (acts.map_item, TENANT, SESSION, "insights", INSIGHTS, "risk", item, ["docA"], [], "u1", [], audience),
+        (acts.process_item, TENANT, SESSION, "minutes", MINUTES, item, [], "u1", audience),
+        (acts.generate_artifact, TENANT, SESSION, "agenda", AGENDA, ["docB"], [], audience),
+    ]
+    for fn, *args in calls:
+        with pytest.raises(ApplicationError) as err:
+            await run(fn, *args)
+        assert err.value.type == "NoAudience"
+    assert stack.llm.calls == [] and stack.retriever.requests == []
+
+
+async def test_shared_ids_follow_the_audience_and_not_the_requester(acts, stack):
+    for fn, head in ((acts.merge_items, ([], 0)), (acts.assemble_items, ([], []))):
+        spec = INSIGHTS if fn == acts.merge_items else MINUTES.model_copy(update={"evidence": "retrieval"})
+        args = (TENANT, SESSION, "insights", spec, *head)
+        one = await run(fn, *args, "u1", ["u1", "u2"])
+        two = await run(fn, *args, "u2", ["u2", "u1"])
+        other = await run(fn, *args, "u1", ["u1"])
+        assert one.artifact_id == two.artifact_id != other.artifact_id
+        personal = (TENANT, None, "insights", spec, *head)
+        assert (await run(fn, *personal, "u1", None)).artifact_id != (await run(fn, *personal, "u2", None)).artifact_id

@@ -462,3 +462,22 @@ Every document is parsed in a child process with a wall-clock limit (default 60 
 ## 2026-12-20 Audio transport is LiveKit (user decision, T20)
 
 Each published audio track is one stream. A participant publishing their own track gives the speaker identity directly; a single room track falls back to diarization and voice matching. Build the LiveKit ingest adapter and the engine bindings behind the existing interfaces, tested against fakes; real engines sit behind the integration marker.
+
+## 2026-12-20 Audience access: exact shape (T40)
+
+Context: the user decision "Shared artifacts use audience access". Live insights searched with one user's principals and published to the session; batch jobs searched with the requester's; chat answers went to the session-wide chat channel; recipe jobs read the requested documents with no access check. A search filter over one principal list is OR, so a union of members' principals would return content only one member may read.
+
+Decision:
+- Port: `core.ports.SessionAudience.audience(tenant_id, session_id) -> list[str]`, opaque user ids of everyone who can see the session's shared artifacts, now and later; empty means no audience. `agents.SessionContextSource` extends it (one host plug-in, both methods required).
+- Contract: `SearchRequest.audience: list[str] | None` (min length 1). When set, retrieval resolves each member with the PrincipalResolver and filters with the principals every member holds (`core.access.common_principals`, `__nobody__` removed), through the unchanged in-query ACL clause. Content shared with members one by one is excluded. The HTTP retriever refuses audience requests; the verifying retriever drops verify_at_query documents for them.
+- Live insights resolve the audience per trigger, cache and id by audience key (`content_hash(sorted ids)[:16]`), re-check before publishing, and publish `insight.skipped` with reason `no_audience` or `audience_changed`.
+- Batch: when a job has a session, the activity `resolve_audience` runs first; its recorded result is passed to every retrieving, id-making and storing activity. No audience: the job fails with reason `no_audience`, no model call, nothing stored. `readable_doc_ids` drops requested documents the audience (or, without a session, the requester) may not read, reported as `not_readable_by_audience`. `store_artifact` re-resolves and refuses (`audience_changed`) if the current audience is empty or has anyone outside the snapshot. Shared artifact ids carry the audience key instead of the user id. Translation adds no evidence, but `store_artifact` refuses a session artifact that comes with no audience snapshot, so a standalone translation job (content supplied by the caller) cannot store a session artifact; a translation into the artifact's own language stores nothing. Translations made by a parent job carry its snapshot.
+- Exception: connector search in generation uses organisation connections marked `shared_in_artifacts`, chosen by the requester's roles, and is not audience-filtered.
+- Chat answers go to the asking user's channel only.
+- Model-call cache keys are unchanged: they hash the exact prompt.
+
+Rejected: a flat host principal list matched with OR; one ACL condition per member in SQL (kept as the fallback if missing content becomes a complaint); resolving the audience in the job API.
+
+Consequences: hosts implement `audience`, or sessions get no shared artifacts. Workflow histories and artifact ids change; dev result stores and the dev Temporal namespace are recreated. Jobs without a session stay personal. Hiding or regenerating artifacts for people added after delivery is the host's job.
+
+Reverse if: missing content becomes a complaint, or very large audiences make per-member resolution too slow.

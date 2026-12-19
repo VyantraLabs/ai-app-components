@@ -27,6 +27,7 @@ class RetrievalEvidence:
                 query=request.query,
                 scope=SearchScope(doc_ids=request.doc_ids, session_id=request.session_id),
                 k=request.k,
+                audience=request.audience,
             )
         )
 

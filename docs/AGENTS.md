@@ -54,10 +54,13 @@ is only debounced is kept pending and fires on the next feed. One embedding per 
 
 ## Publishing and API
 
-`AgentDeps.publish(suffix, type, payload)` is called with the final message; `payload` carries `tenant_id` and
-`session_id`. `realtime_publish(RealtimePublisher)` adapts it to `publish_durable`. The port has no streaming, so
+`AgentDeps.publish(suffix, type, payload)` is called with the final message, suffix `user`; `payload` carries
+`tenant_id`, `session_id` and the asker's `user_id`. `realtime_publish(RealtimePublisher)` sends `user` messages to
+that user's own channel and other suffixes to `publish_durable`. A `LiveInsightGenerator` needs `sessions` (the
+`SessionContextSource`): it retrieves for the session's whole audience and skips without one
+(`docs/HOST-INTEGRATION.md`). The port has no streaming, so
 `on_token` is called once with the full text. `POST /v1/chat/turns` returns the answer JSON in the response; in
-production return 202 and deliver the answer over the realtime channel `chat` (and tokens over an ephemeral channel).
+production return 202 and deliver the answer over the asker's user channel, never a session channel.
 
 ## Not done
 

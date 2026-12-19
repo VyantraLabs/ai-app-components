@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from ..core.access import NOBODY, audience_key, common_principals
 from ..core.events import job_subject
 from ..core.models import (
     Artifact,
@@ -52,6 +53,23 @@ TOOL_LISTING_TIMEOUT_S = 5.0
 
 def _artifact_id(*parts: Any) -> str:
     return "art_" + content_hash(*parts)[:32]
+
+
+def _shared(session_id: str | None, audience: list[str] | None) -> list[str] | None:
+    """The audience of a session's output, or None for a personal one. A session without an
+    audience is refused: falling back to the requester's access would leak to the others."""
+    if not session_id:
+        return None
+    if not audience:
+        raise _non_retryable("no_audience", "NoAudience")
+    return audience
+
+
+def _owner(audience: list[str] | None, user_id: str = "") -> tuple[str, ...]:
+    """The part of an artifact id that keeps differently filtered content apart."""
+    if audience is not None:
+        return (audience_key(audience),)
+    return (user_id,)
 
 
 def _norm_title(title: str) -> str:
@@ -139,7 +157,7 @@ class GenflowActivities:
     def all(self) -> list[Any]:
         """Bound activity methods, ready for Worker(activities=...)."""
         return [
-            self.fetch_and_parse, self.index_document, self.extract_structure, self.summarise_section,
+            self.resolve_audience, self.readable_doc_ids, self.fetch_and_parse, self.index_document, self.extract_structure, self.summarise_section,
             self.generate_artifact, self.artifact_from_structure, self.resolve_items, self.map_item,
             self.merge_items, self.translate_artifact, self.process_item, self.assemble_items,
             self.store_artifact, self.publish_progress,
@@ -203,6 +221,36 @@ class GenflowActivities:
         passages = [p for found in outcomes for p in found]
         passages.sort(key=lambda p: p.score, reverse=True)
         return passages, errors
+
+    # ------------------------------------------------------------ access
+
+    @activity.defn
+    async def resolve_audience(self, tenant_id: str, session_id: str) -> list[str]:
+        if self.deps.session_context is None:
+            return []
+        return sorted(set(await self.deps.session_context.audience(tenant_id, session_id)))
+
+    @activity.defn
+    async def readable_doc_ids(
+        self, tenant_id: str, doc_ids: list[str], audience: list[str] | None, user_id: str
+    ) -> list[str]:
+        """The documents every member of the audience may read; without one, the requester."""
+        members = audience if audience is not None else [user_id]
+        principals: set[str] = set()
+        resolver = self.deps.principals
+        if resolver is not None and members != [""]:
+            principals = common_principals(
+                await asyncio.gather(*(resolver.principals(tenant_id, m) for m in members))
+            )
+        principals.discard(NOBODY)
+        readable = []
+        for doc_id in doc_ids:
+            blob = await self.deps.documents.fetch(tenant_id, doc_id)
+            if blob.tenant_id != tenant_id:
+                raise _non_retryable("document belongs to another tenant", "TenantMismatch")
+            if not blob.acl_principals or principals.intersection(blob.acl_principals):
+                readable.append(doc_id)
+        return readable
 
     # ------------------------------------------------------------ ingestion
 
@@ -312,7 +360,9 @@ class GenflowActivities:
         spec: RecipeSpec,
         doc_ids: list[str],
         summaries: list[SectionSummaryRef] | None = None,
+        audience: list[str] | None = None,
     ) -> Artifact:
+        audience = _shared(session_id, audience)
         cfg = self.deps.config
         atype = self._config_lookup(cfg.artifact_type, artifact_type)
         shorts = await self._short_summaries(summaries or [])
@@ -352,7 +402,9 @@ class GenflowActivities:
             result.parsed.get(spec.items_key, []), id_map, result, tuple(spec.text_fields)
         )
         return Artifact(
-            artifact_id=_artifact_id(tenant_id, artifact_type, session_id, result.key),
+            artifact_id=_artifact_id(
+                tenant_id, artifact_type, session_id, *(_owner(audience) if audience else ()), result.key
+            ),
             tenant_id=tenant_id,
             session_id=session_id,
             type=artifact_type,
@@ -396,7 +448,9 @@ class GenflowActivities:
         artifact_type: str,
         spec: RecipeSpec,
         found: list[StructureItem],
+        audience: list[str] | None = None,
     ) -> Artifact:
+        audience = _shared(session_id, audience)
         items = [
             {
                 "title": i.title,
@@ -409,7 +463,9 @@ class GenflowActivities:
         ]
         dumped = [i.model_dump() for i in found]
         return Artifact(
-            artifact_id=_artifact_id(tenant_id, artifact_type, session_id, dumped),
+            artifact_id=_artifact_id(
+                tenant_id, artifact_type, session_id, *(_owner(audience) if audience else ()), dumped
+            ),
             tenant_id=tenant_id,
             session_id=session_id,
             type=artifact_type,
@@ -446,7 +502,9 @@ class GenflowActivities:
         summaries: list[SectionSummaryRef] | None = None,
         user_id: str = "",
         roles: list[str] | None = None,
+        audience: list[str] | None = None,
     ) -> Artifact | None:
+        audience = _shared(session_id, audience)
         cfg = self.deps.config
         atype = self._config_lookup(cfg.artifact_type, artifact_type)
         persona = self._config_lookup(cfg.persona, persona_id, tenant_id) if persona_id else None
@@ -455,7 +513,7 @@ class GenflowActivities:
         passages = await RetrievalEvidence(self.deps.retriever).evidence(
             EvidenceRequest(
                 tenant_id=tenant_id, user_id=user_id, session_id=session_id, doc_ids=doc_ids,
-                query=query, k=int(profile.get("k", 8)), item=item,
+                query=query, k=int(profile.get("k", 8)), item=item, audience=audience,
             )
         )
         if not passages:
@@ -536,8 +594,10 @@ class GenflowActivities:
         artifact_dicts: list[dict[str, Any]],
         gaps: int = 0,
         user_id: str = "",
+        audience: list[str] | None = None,
     ) -> Artifact:
         """Deterministic, no model call. `dedupe` merges equal titles and keeps the highest severity."""
+        audience = _shared(session_id, audience)
         arts = [Artifact.model_validate(a) for a in artifact_dicts]
         merged: list[dict[str, Any]] = []
         position: dict[str, int] = {}
@@ -560,8 +620,10 @@ class GenflowActivities:
                     merged[at] = copy.deepcopy(entry)
         persona_ids = sorted({a.persona_id for a in arts if a.persona_id})
         return Artifact(
-            # the content follows what this user may see, so users never overwrite each other's
-            artifact_id=_artifact_id(tenant_id, artifact_type, session_id, user_id, persona_ids, "merged"),
+            # the content follows who may see it, so different readers never overwrite each other's
+            artifact_id=_artifact_id(
+                tenant_id, artifact_type, session_id, *_owner(audience, user_id), persona_ids, "merged"
+            ),
             tenant_id=tenant_id,
             session_id=session_id,
             type=artifact_type,
@@ -659,7 +721,9 @@ class GenflowActivities:
         item: WorkItem,
         doc_ids: list[str] | None = None,
         user_id: str = "",
+        audience: list[str] | None = None,
     ) -> dict:
+        audience = _shared(session_id, audience)
         cfg = self.deps.config
         atype = self._config_lookup(cfg.artifact_type, artifact_type)
         transcript = spec.evidence == "transcript"
@@ -671,7 +735,7 @@ class GenflowActivities:
         passages = await source.evidence(
             EvidenceRequest(
                 tenant_id=tenant_id, user_id=user_id, session_id=session_id, doc_ids=doc_ids or [],
-                query=_query(profile, item), k=int(profile.get("k", 8)), item=item,
+                query=_query(profile, item), k=int(profile.get("k", 8)), item=item, audience=audience,
             )
         )
         base = {"item_title": item.title, "item_id": item.id}
@@ -711,13 +775,13 @@ class GenflowActivities:
         items: list[dict[str, Any]],
         missing: list[str] | None = None,
         user_id: str = "",
+        audience: list[str] | None = None,
     ) -> Artifact:
         """Always a draft: a human reviews it before it becomes final."""
+        audience = _shared(session_id, audience)
         atype = self._config_lookup(self.deps.config.artifact_type, artifact_type)
-        # retrieval depends on the user's access; a transcript is the same for the whole session
-        owner = (user_id,) if spec.evidence == "retrieval" else ()
         return Artifact(
-            artifact_id=_artifact_id(tenant_id, artifact_type, session_id, *owner),
+            artifact_id=_artifact_id(tenant_id, artifact_type, session_id, *_owner(audience, user_id)),
             tenant_id=tenant_id,
             session_id=session_id,
             type=artifact_type,
@@ -731,8 +795,16 @@ class GenflowActivities:
     # ------------------------------------------------------------ outputs
 
     @activity.defn
-    async def store_artifact(self, artifact: Artifact) -> str:
-        """At-least-once: the ResultSink must upsert by artifact_id."""
+    async def store_artifact(self, artifact: Artifact, audience: list[str] | None = None) -> str:
+        """At-least-once: the ResultSink must upsert by artifact_id. `audience` is who the content
+        was built for; a session artifact is not stored without it, nor once someone outside it
+        can see the session."""
+        if artifact.session_id:
+            if audience is None:  # content a caller supplied, for example to a translation job
+                raise _non_retryable("no_audience", "NoAudience")
+            current = await self.resolve_audience(artifact.tenant_id, artifact.session_id)
+            if not current or set(current) - set(audience):
+                raise _non_retryable("audience_changed", "AudienceChanged")
         await self.deps.results.store(artifact)
         return artifact.artifact_id
 

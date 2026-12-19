@@ -112,6 +112,8 @@ class SearchRequest(BaseModel):
     query: str
     scope: SearchScope = Field(default_factory=SearchScope)
     k: int = 8
+    # opaque user ids of everyone who will see the result; when set, user_id is not used to filter
+    audience: list[str] | None = Field(None, min_length=1)
 
 
 class Passage(BaseModel):

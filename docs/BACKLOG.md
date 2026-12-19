@@ -79,7 +79,10 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 
 ## Phase 7: audience access for shared artifacts (decided 2026-12-20, see DECISIONS). T40 runs first and alone.
 
-- [ ] **T40 Shared artifacts use audience access** (architect for the port change, then implementer, then Opus reviewer). Live insights and batch artifacts retrieve with the session's audience principals from the session context port, never a user's. No audience principals: nothing is generated and the reason is reported. Chat answers keep the user's access. Check batch generation (`generate_insight` retrieves with the job requester's user id today). Done: failing tests first for the live and batch leaks.
+- [x] **T40 Shared artifacts use audience access** (architect for the port change, then implementer, then Opus reviewer). Live insights and batch artifacts retrieve with the session's audience principals from the session context port, never a user's. No audience principals: nothing is generated and the reason is reported. Chat answers keep the user's access. Check batch generation (`generate_insight` retrieves with the job requester's user id today). Done: failing tests first for the live and batch leaks.
+- [ ] **T41 Job session membership** (architect first). The job API and chat do not check that the requester belongs to the `session_id` they name, so a non-member can overwrite that session's shared artifacts with their own items and documents and spend its budget. Done: a non-member is refused.
+- [ ] **T42 Channel names for email-style user ids** (architect first). A user id containing `.`, `:`, `*`, `>`, `#` or a space has no user channel, so chat answers and job notifications are not delivered to them. Done: such a user receives both.
+- [ ] **T43 Audience and connector search in artifacts** (architect). Connector search during generation is chosen by the requester's roles, so role-limited organisation content can reach a shared artifact. Done: a decision, and tests for it.
 
 ## Open decisions that need the user
 

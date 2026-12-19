@@ -6,12 +6,14 @@ from pathlib import Path
 
 import pytest
 from genflow.conftest import (  # noqa: F401 - re-exported for the tests here
+    AUDIENCE,
     DOC_NO_AGENDA,
     DOC_WITH_AGENDA,
     SESSION,
     TENANT,
     acts,
     default_responder,
+    give_audience,
     override,
     segment,
 )
@@ -63,6 +65,7 @@ def config():
 @pytest.fixture
 def stack(config) -> FakeStack:
     s = make_fake_stack(config, FakeLLM(responder=default_responder))
+    give_audience(s)
     s.deps.extractors = {"agenda": FakeAgendaExtractor()}
     s.documents.add(blob_for(TENANT, "docA", DOC_WITH_AGENDA))
     s.documents.add(blob_for(TENANT, "docB", DOC_NO_AGENDA))

@@ -95,6 +95,24 @@ A host that issues realtime tokens must build the policy from the configuration:
 
 `ChannelPolicy()` with no mapping gives every role no session channel, so a host that skips this line issues tokens for no channels.
 
-## Session context
+## Session context and audience
 
-Optional: a `session_context` entry (`adapter: plugin`) gives the agents the session's current state. See `docs/PACKS.md`.
+A `session_context` entry (`adapter: plugin`) gives aiplane the session's current state and its audience. See `docs/PACKS.md`. The class needs both `current` and `audience`. It is optional only for hosts that need no shared output: without it, every job that names a session fails with `no_audience` and live insights are skipped.
+
+`audience(tenant_id, session_id) -> list[str]` (`aiplane.core.ports.SessionAudience`) returns user ids as the `PrincipalResolver` knows them. Your obligations:
+
+- List **everyone who can ever see the session's shared artifacts**, now and later, not only who is connected. An empty list means nothing shared is generated.
+- For people added after an artifact was delivered, hide it or regenerate it. aiplane does not recall it.
+- Gate the artifacts themselves: serve a session artifact only to members of that list.
+
+Anything delivered to the whole session (live insights, and batch artifacts of a job with a `session_id`) is built only from documents that **every** member may read: a document is used when its access list is empty or shares a principal held by all of them. A document shared with members one by one is left out, `verify_at_query` sources are left out, and requested documents that fail this are reported as `access:<doc_id>` `not_readable_by_audience`. The audience is checked again before storing or publishing; if someone new can see the session, the result is dropped (`audience_changed`). Live insights report skips as `insight.skipped` with `reason` `no_audience`, `audience_changed` or `retriever_refuses_audience`. They need the in-process retriever: the retrieval API takes no audience from a caller, so `HttpRetriever` refuses these requests. A translation job sent to the job API cannot store a session artifact.
+
+A job without a `session_id` is personal and reads what the requester may read.
+
+A pack's `ItemSource` must return only data of the session it is asked for (items the whole audience may see). Its items go into prompts and artifacts without a further access check. The same holds for `current()`'s facts and recent text.
+
+Connector search in artifacts is not audience-filtered: it uses only connections an administrator marked `shared_in_artifacts` (`docs/CONNECTORS.md`).
+
+## Chat answers
+
+A chat answer is built with the asker's access, so it is published to the asker's own channel `durable:{tenant}.user.{user}` (every identity may subscribe to its own), never to a session channel. Clients that listened on the session `chat` channel must move. A user id containing `. : * > #` or a space names no channel: the answer is returned and kept, but not published.

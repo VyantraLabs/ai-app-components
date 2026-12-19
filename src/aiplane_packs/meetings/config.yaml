@@ -119,9 +119,10 @@ agents:
 
 realtime:
   role_suffixes:
-    member: [transcript, captions, chat, slides, chat_tokens, presence]
-    director: [transcript, captions, chat, slides, chat_tokens, presence, insights]
-    secretary: [transcript, captions, chat, slides, chat_tokens, presence, insights, presenter]
+    # no session-wide chat channel: a chat answer goes to the asker's own user channel
+    member: [transcript, captions, slides, presence]
+    director: [transcript, captions, slides, presence, insights]
+    secretary: [transcript, captions, slides, presence, insights, presenter]
 
 personas:
   - persona_id: risk

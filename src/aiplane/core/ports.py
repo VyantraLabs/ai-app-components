@@ -1,7 +1,8 @@
 """Ports: the only ways aiplane components reach the host application or infrastructure.
 
 Host ports (implemented by adapters in aiplane.core.adapters, or by the host):
-    TokenVerifier, PrincipalResolver, DocumentSource, ResultSink, NotificationSink, ToolProvider
+    TokenVerifier, PrincipalResolver, DocumentSource, ResultSink, NotificationSink, ToolProvider,
+    SessionAudience
 
 Infrastructure ports (implemented inside aiplane, swappable in tests):
     LLMClient, EventBus, Reranker, Retriever
@@ -45,6 +46,14 @@ class TokenVerifier(Protocol):
 @runtime_checkable
 class PrincipalResolver(Protocol):
     async def principals(self, tenant_id: str, user_id: str) -> set[str]: ...
+
+
+@runtime_checkable
+class SessionAudience(Protocol):
+    async def audience(self, tenant_id: str, session_id: str) -> list[str]:
+        """User ids of everyone who can see the session's shared artifacts, now and later.
+        Empty means no audience: nothing shared is generated."""
+        ...
 
 
 @runtime_checkable

@@ -15,6 +15,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from aiplane.core.access import common_principals
 from aiplane.core.models import DocumentBlob, DocumentTree, Passage, SearchRequest
 from aiplane.core.ports import PrincipalResolver, Reranker
 
@@ -76,6 +77,13 @@ class RetrievalService:
         self._principals[key] = (self._clock() + self._ttl, principals)
         return principals
 
+    async def _search_principals(self, request: SearchRequest) -> set[str]:
+        if request.audience is None:
+            return await self._principals_for(request.tenant_id, request.user_id)
+        return common_principals(
+            await asyncio.gather(*(self._principals_for(request.tenant_id, u) for u in request.audience))
+        )
+
     async def invalidate_principals(self, tenant_id: str, user_id: str) -> None:
         self._principals.pop((tenant_id, user_id), None)
 
@@ -85,7 +93,7 @@ class RetrievalService:
         if not request.query.strip():
             return []
         principals, vector = await asyncio.gather(
-            self._principals_for(request.tenant_id, request.user_id),
+            self._search_principals(request),
             self._embedder.embed_query(request.query, request.tenant_id),
         )
         hits = await self._store.hybrid_search(

@@ -5,6 +5,8 @@ from typing import Protocol
 
 from pydantic import BaseModel, Field
 
+from ..core.ports import SessionAudience
+
 
 class ConversationTurn(BaseModel):
     role: str  # "user" or "assistant"
@@ -56,15 +58,19 @@ class SessionContext(BaseModel):
     recent_text: str = ""
 
 
-class SessionContextSource(Protocol):
+class SessionContextSource(SessionAudience, Protocol):
     async def current(self, tenant_id: str, session_id: str) -> SessionContext | None: ...
 
 
 class StaticSessionContext:
     """Returns the same context for every session; for tests and demos."""
 
-    def __init__(self, context: SessionContext | None):
+    def __init__(self, context: SessionContext | None, audience: list[str] | None = None):
         self.context = context
+        self.members = list(audience or [])
 
     async def current(self, tenant_id: str, session_id: str) -> SessionContext | None:
         return self.context
+
+    async def audience(self, tenant_id: str, session_id: str) -> list[str]:
+        return list(self.members)

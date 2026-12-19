@@ -1,11 +1,12 @@
 """Adapter-based ingestion sources: one path from any origin into the retrieval index."""
+from aiplane.core.access import NOBODY
+
 from .adapter import SourceAdapter
 from .connector_item import ConnectorItemAdapter
 from .connector_link import ConnectorLinkAdapter, default_router
 from .identity_map import IdentityMap, NamespacedIdentityMap, StaticIdentityMap
 from .intake import IntakeDecision, IntakePolicy, sniff_media_type
 from .models import (
-    NOBODY,
     AccessInfo,
     ChangeSet,
     RegisteredSource,

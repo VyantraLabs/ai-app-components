@@ -8,7 +8,11 @@ import pytest
 from genflow.fake_temporal import FakeTemporalClient
 from genflow.shim import install
 
-from aiplane.core.adapters.memory import InMemoryTokenVerifier
+from aiplane.agents import StaticSessionContext
+from aiplane.core.adapters.memory import (
+    InMemoryPrincipalResolver,
+    InMemoryTokenVerifier,
+)
 from aiplane.core.config import DuplicateName, load_config
 from aiplane.core.llm import FakeLLM
 from aiplane.core.models import Artifact, Identity
@@ -36,6 +40,8 @@ async def test_a_config_only_pack_produces_an_artifact(monkeypatch):
     llm = FakeLLM(responder=lambda *_: {"note": "Refund owed [E1].", "citation_ids": ["E1"]})
     stack = make_fake_stack(cfg, llm)
     stack.documents.add(blob_for("t1", "d1", "# Claim\nThe customer asks for a refund of the deposit."))
+    stack.deps.session_context = StaticSessionContext(None, audience=["u1"])
+    stack.deps.principals = InMemoryPrincipalResolver({})
     acts = GenflowActivities(stack.deps)
     temporal = FakeTemporalClient()
     app = create_app(temporal, InMemoryTokenVerifier({"tok": WHO}), cfg)
@@ -66,7 +72,7 @@ async def test_a_config_only_pack_produces_an_artifact(monkeypatch):
     [note] = art.content["notes"]
     assert note["item_title"] == "refund deposit" and note["item_id"] == "q1"
     assert note["citations"][0]["doc_id"] == "d1" and art.citations
-    assert stack.retriever.requests[-1].user_id == "u1"
+    assert stack.retriever.requests[-1].audience == ["u1"]
     assert "Note the case question: refund deposit" in llm.calls[-1]["messages"][-1].content
 
 
@@ -127,19 +133,21 @@ async def test_the_worker_refuses_unknown_plugin_names_before_opening_anything(t
 
 
 @pytest.mark.parametrize("merged", [False, True], ids=["assembled", "merged"])
-async def test_artifacts_built_from_retrieval_do_not_share_an_id_across_users(merged):
+async def test_shared_artifacts_built_from_retrieval_have_one_id_per_audience(merged):
     cfg = config()
     acts = GenflowActivities(make_fake_stack(cfg).deps)
 
-    async def build(user):
+    async def build(user, audience, session="case-7"):
         if merged:
             spec = recipes(cfg)["case_flags"]
-            return await acts.merge_items("t1", "case-7", "case_flags", spec, [], 0, user)
+            return await acts.merge_items("t1", session, "case_flags", spec, [], 0, user, audience)
         spec = recipes(cfg)["case_notes"]
-        return await acts.assemble_items("t1", "case-7", "case_notes", spec, [], [], user)
+        return await acts.assemble_items("t1", session, "case_notes", spec, [], [], user, audience)
 
-    assert (await build("u1")).artifact_id != (await build("u2")).artifact_id
-    assert (await build("u1")).artifact_id == (await build("u1")).artifact_id
+    shared = await build("u1", ["u1", "u2"])
+    assert shared.artifact_id == (await build("u2", ["u2", "u1"])).artifact_id
+    assert shared.artifact_id != (await build("u1", ["u1"])).artifact_id
+    assert (await build("u1", None, None)).artifact_id != (await build("u2", None, None)).artifact_id
 
 
 @pytest.mark.parametrize("name", ["case_notes", "case_flags"])

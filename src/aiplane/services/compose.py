@@ -607,6 +607,7 @@ async def build_genflow_deps(res: Resources) -> GenflowDeps:
         ingestor=RetrievalIngestor(retrieval), retriever=retrieval, cache=cache,
         transcripts=SegmentTranscripts(segments), trees=trees, tools=tools,
         extractors=packs.extractors, item_sources=packs.item_sources,
+        session_context=ports.session_context, principals=ports.principal_resolver,
     )
 
 

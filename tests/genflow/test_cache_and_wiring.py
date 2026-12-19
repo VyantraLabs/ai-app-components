@@ -146,7 +146,8 @@ def test_workflow_and_activity_definitions_are_valid(stack):
     names = {activity._Definition.must_from_callable(fn).name for fn in bound}
     assert {"fetch_and_parse", "summarise_section", "map_item", "publish_progress",
             "process_item", "translate_artifact"} <= names
-    assert len(names) == len(bound) == 14
+    assert {"resolve_audience", "readable_doc_ids"} <= names
+    assert len(names) == len(bound) == 16
 
 
 async def test_workflows_import_inside_the_temporal_sandbox():

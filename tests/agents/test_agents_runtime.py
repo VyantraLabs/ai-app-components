@@ -9,6 +9,7 @@ from aiplane.agents import (
     ChatTurn,
     SessionBudget,
     StaticSessionContext,
+    realtime_publish,
 )
 from aiplane.core import correlation
 from aiplane.core.adapters.memory import InMemoryPrincipalResolver, InMemoryToolProvider
@@ -17,6 +18,7 @@ from aiplane.core.llm import FakeLLM
 from aiplane.core.models import Identity, Persona, SearchScope
 from aiplane.core.ports import Tool
 from aiplane.limiter import InMemoryTokenLimiter
+from aiplane.realtime import ChannelPolicy, InMemoryPublisher, RealtimeTokenIssuer
 from aiplane_packs.meetings.context import meeting_context
 
 ALICE = Identity(tenant_id="t1", user_id="alice", session_id="s1")
@@ -219,8 +221,19 @@ async def test_final_message_published_with_tenant_and_session(cfg):
 
     rt, _, _ = make(cfg, publish=publish)
     await rt.handle_turn(turn(persona_id="risk"), ALICE)
-    assert sent[0][:2] == ("chat", "chat.message")
+    assert sent[0][:2] == ("user", "chat.message")
     assert sent[0][2]["tenant_id"] == "t1" and sent[0][2]["session_id"] == "s1"
+
+
+async def test_a_chat_answer_reaches_only_the_asker_never_the_session_chat_channel(cfg):
+    publisher = InMemoryPublisher()
+    rt, _, _ = make(cfg, publish=realtime_publish(publisher))
+    await rt.handle_turn(turn(persona_id="risk"), ALICE)
+    assert [m.channel for m in publisher.messages] == ["durable:t1.user.alice"]
+    issuer = RealtimeTokenIssuer("s" * 32, policy=ChannelPolicy(role_suffixes=cfg.realtime.role_suffixes))
+    assert issuer.subscription_token(ALICE, publisher.messages[0].channel, "s1")
+    with pytest.raises(PermissionError):
+        issuer.subscription_token(BOB, publisher.messages[0].channel, "s1")
 
 
 async def test_old_turns_are_summarised_only_past_the_token_threshold(cfg):
@@ -291,3 +304,15 @@ async def test_without_agent_configuration_no_rule_is_built_in(cfg):
     for msg in ("What slide are we on?", "Please regenerate the insights"):
         assert (await rt.handle_turn(turn(msg), ALICE)).route == "documents"
     assert len(llm.calls) == 4  # routed by the model both times
+
+
+async def test_a_user_id_that_names_no_channel_still_gets_and_keeps_the_answer(cfg, caplog):
+    publisher = InMemoryPublisher()
+    rt, _, deps = make(cfg, publish=realtime_publish(publisher))
+    who = ALICE.model_copy(update={"user_id": "ann@example.com"})
+    answer = await rt.handle_turn(turn(persona_id="risk"), who)
+    assert answer.text == "Capital is adequate [E1]." and publisher.messages == []
+    state = await deps.conversations.load("t1", "ann@example.com", "c1")
+    assert [t.role for t in state.turns] == ["user", "assistant"]
+    assert "t1" in caplog.text and "s1" in caplog.text
+    assert "Capital" not in caplog.text and "ann@example.com" not in caplog.text

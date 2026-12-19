@@ -22,7 +22,7 @@ Defaults live in `policies.py`: model activities 5 min start-to-close, 6 attempt
 
 ## Correlation id
 
-The HTTP APIs take an optional `X-Correlation-Id` header (`^[A-Za-z0-9._:-]{1,128}$`, else 422; never generated or rewritten). It goes into the workflow input, every `JobEvent`, activity logs and connector `AuditRecord`s (by `genflow/correlation.py`), and a chat turn's `JobRequest`. Artifacts built from retrieval evidence have per-user ids; transcript-based ones are per session.
+The HTTP APIs take an optional `X-Correlation-Id` header (`^[A-Za-z0-9._:-]{1,128}$`, else 422; never generated or rewritten). It goes into the workflow input, every `JobEvent`, activity logs and connector `AuditRecord`s (by `genflow/correlation.py`), and a chat turn's `JobRequest`. A job with a session builds for its audience: `resolve_audience` runs first, `readable_doc_ids` filters the requested documents before they are parsed, and `store_artifact` checks the audience again. Its artifact ids carry the audience key; a job without a session reads as the requester and its merged or assembled ids carry the user id.
 
 ## Domain packs
 

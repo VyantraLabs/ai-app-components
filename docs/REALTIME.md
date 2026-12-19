@@ -9,7 +9,7 @@ Names come from `aiplane.core.events`: `{namespace}:{tenant}.{session}[.{suffix}
 
 | class | namespace | history / recovery | used for |
 |---|---|---|---|
-| durable | `durable` | history 2000 messages, 12h, recovery and positioning forced | session updates named by the pack's role suffixes (the meetings pack uses transcript, chat, slides, insights), per-user job notifications (`durable:{tenant}.user.{user}`) |
+| durable | `durable` | history 2000 messages, 12h, recovery and positioning forced | session updates named by the pack's role suffixes (the meetings pack uses transcript, slides, insights), per-user chat answers and job notifications (`durable:{tenant}.user.{user}`) |
 | ephemeral | `ephemeral` | none | interim captions, presence, chat tokens |
 
 Neither namespace allows client publish, and neither allows subscribing without a token

@@ -75,6 +75,21 @@ class LiveAccessVerifier:
             return True
         return live is None or bool(live & principals)
 
+    async def _unverified(self, tenant_id: str, doc_id: str) -> bool:
+        try:
+            found = await self._store.find_by_doc(tenant_id, doc_id)
+        except Exception as e:  # noqa: BLE001 - per-item isolation, reported not raised
+            log.warning("source lookup failed for a document: %s", type(e).__name__)
+            return False
+        return found is None or found[0].ref.access_mode != "verify_at_query"
+
+    async def without_verified(self, passages: list[Passage], tenant_id: str) -> list[Passage]:
+        """Passages of documents that need no live check. A check is one user's, so it
+        cannot vouch for an audience."""
+        docs = list(dict.fromkeys(p.citation.doc_id for p in passages))
+        ok = dict(zip(docs, await asyncio.gather(*(self._unverified(tenant_id, d) for d in docs))))
+        return [p for p in passages if ok[p.citation.doc_id]]
+
     async def filter(
         self, passages: list[Passage], identity: Identity, user_token: str | None, *, principals: set[str]
     ) -> list[Passage]:
@@ -107,6 +122,8 @@ class VerifyingRetriever:
     async def search(self, request: SearchRequest) -> list[Passage]:
         wide = request.model_copy(update={"k": request.k * self._overfetch})
         passages = await self._inner.search(wide)
+        if request.audience is not None:
+            return (await self._verifier.without_verified(passages, request.tenant_id))[: request.k]
         identity = Identity(tenant_id=request.tenant_id, user_id=request.user_id)
         principals = set(await self._resolver.principals(request.tenant_id, request.user_id))
         token = await self._token(request.tenant_id, request.user_id)

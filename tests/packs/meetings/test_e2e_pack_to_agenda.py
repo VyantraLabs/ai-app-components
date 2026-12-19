@@ -67,7 +67,7 @@ async def test_pack_to_extracted_agenda_and_acl_search():
     candidate = await env.run(acts.extract_structure, "t1", "agenda", ["pack1"])
     assert candidate is not None
     artifact = await env.run(
-        acts.artifact_from_structure, "t1", "s1", "agenda", recipes(config)["agenda"], candidate
+        acts.artifact_from_structure, "t1", "s1", "agenda", recipes(config)["agenda"], candidate, ["u1"]
     )
     titles = [i["title"] for i in artifact.content["items"]]
     assert titles[0].startswith("Liquidity risk review")

@@ -5,10 +5,16 @@ tests/packs/meetings. Determinism and sandbox rules are only checked against a r
 """
 from __future__ import annotations
 
+import httpx
 import pytest
-from conftest import SESSION, TENANT
+from conftest import ROOT, SESSION, TENANT
+from fake_temporal import FakeTemporalClient
 from shim import install
 
+from aiplane.core.adapters.memory import InMemoryTokenVerifier
+from aiplane.core.config import load_config
+from aiplane.core.models import Identity
+from aiplane.genflow.api import create_app
 from aiplane.genflow.types import PackIngestInput
 from aiplane.genflow.workflows import (
     ExtractOrGenerateWorkflow,
@@ -17,6 +23,7 @@ from aiplane.genflow.workflows import (
     PerItemWorkflow,
     TranslateWorkflow,
 )
+from aiplane_packs.meetings import CONFIG_PATH
 
 
 def subjects(stack, kind):
@@ -53,3 +60,15 @@ def test_every_workflow_has_status_and_cancel(wf_cls):
     assert wf.status().state == "queued"
     wf.cancel()
     assert wf._t.cancelled
+
+
+async def test_a_job_api_caller_cannot_set_the_audience():
+    cfg = load_config(ROOT / "config" / "default.yaml", CONFIG_PATH)
+    temporal = FakeTemporalClient()
+    app = create_app(temporal, InMemoryTokenVerifier({"tok": Identity(tenant_id=TENANT, user_id="u1")}), cfg)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as http:
+        res = await http.post("/v1/jobs", headers={"authorization": "Bearer tok"}, json={
+            "type": "translation", "idempotency_key": "k",
+            "inputs": {"artifacts": [], "language": "fr", "audience": ["everyone"]}})
+    assert res.status_code == 202, res.text
+    assert temporal.start_calls[0]["arg"].audience is None

@@ -3,10 +3,14 @@
 Why: generating on every utterance burns budget and floods the room. The trigger fires on a
 change of a configured session fact, or when the conversation moves to a new topic, and is gated by
 debounce, one-in-flight and the session budget. Excluded speech never counts.
+
+An insight is shown to the whole session, so it is built only from what the session's whole
+audience may read. No audience: nothing is searched, generated or published.
 """
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import time
 from collections import defaultdict
@@ -14,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from ..core.access import AudienceUnsupported, audience_key
 from ..core.config import LiveInsightConfig, PlatformConfig
 from ..core.llm import call_headers
 from ..core.models import (
@@ -24,11 +29,13 @@ from ..core.models import (
     Segment,
     content_hash,
 )
-from ..core.ports import LLMClient, Retriever, ToolProvider
+from ..core.ports import LLMClient, Retriever, SessionAudience, ToolProvider
 from ..ctxbuild import evidence_slot, verify_citations
 from .budget import SessionBudget
 from .llmcall import ModelCaller
 from .runtime import Publish
+
+log = logging.getLogger(__name__)
 
 Reason = Literal["context_change", "topic_shift"]
 
@@ -168,6 +175,7 @@ class LiveInsightGenerator:
         trigger: LiveInsightTrigger,
         publish: Publish | None = None,
         tools: ToolProvider | None = None,
+        sessions: SessionAudience | None = None,
     ):
         if caller.config.agents.live_insight is None:
             raise ValueError("live insights need agents.live_insight in the configuration")
@@ -177,6 +185,7 @@ class LiveInsightGenerator:
         self.trigger = trigger
         self.publish = publish
         self.tools = tools
+        self.sessions = sessions
         self._cache: dict[tuple[str, str, str, str], Artifact] = {}
 
     async def run(self, event: InsightTrigger, identity: Identity, ctx: LiveContext) -> Artifact | None:
@@ -188,30 +197,46 @@ class LiveInsightGenerator:
     async def _generate(
         self, event: InsightTrigger, identity: Identity, ctx: LiveContext
     ) -> Artifact | None:
+        audience = await self._audience(event)
+        if not audience:
+            return await self._skip(event, "no_audience")
         facts = [event.context.get(name) for name in (*self.config.trigger_facts, self.config.title_fact)]
-        # per user: the insight is built from documents only this user may be allowed to read
-        key = (event.tenant_id, event.session_id, identity.user_id, content_hash(facts, event.topic_hash))
+        akey = audience_key(audience)
+        key = (event.tenant_id, event.session_id, akey, content_hash(facts, event.topic_hash))
         artifact = self._cache.get(key)
         if artifact is None:
-            artifact = await self._build(event, identity, ctx)
+            try:
+                artifact = await self._build(event, identity, ctx, audience)
+            except AudienceUnsupported:
+                return await self._skip(event, "retriever_refuses_audience")
             if artifact is None:
                 return None
             self._cache[key] = artifact
+        current = await self._audience(event)  # someone may have joined during the model call
+        if not current or set(current) - set(audience):
+            return await self._skip(event, "audience_changed")
+        await self._send(event, "insight.live", reason=event.reason, artifact=artifact.model_dump(mode="json"))
+        return artifact
+
+    async def _audience(self, event: InsightTrigger) -> list[str]:
+        if self.sessions is None:
+            return []
+        return sorted(set(await self.sessions.audience(event.tenant_id, event.session_id)))
+
+    async def _send(self, event: InsightTrigger, type: str, **payload: Any) -> None:
         if self.publish is not None:
             await self.publish(
                 self.config.job_type,
-                "insight.live",
-                {
-                    "tenant_id": event.tenant_id,
-                    "session_id": event.session_id,
-                    "reason": event.reason,
-                    "artifact": artifact.model_dump(mode="json"),
-                },
+                type,
+                {"tenant_id": event.tenant_id, "session_id": event.session_id, **payload},
             )
-        return artifact
+
+    async def _skip(self, event: InsightTrigger, reason: str) -> None:
+        log.info("live insight skipped tenant=%s session=%s", event.tenant_id, event.session_id)
+        await self._send(event, "insight.skipped", reason=reason)
 
     async def _build(
-        self, event: InsightTrigger, identity: Identity, ctx: LiveContext
+        self, event: InsightTrigger, identity: Identity, ctx: LiveContext, audience: list[str]
     ) -> Artifact | None:
         title = ctx.title or event.context.get(self.config.title_fact, "")
         query = f"{title}\n{ctx.recent_text or event.window_text}".strip()
@@ -222,6 +247,7 @@ class LiveInsightGenerator:
                 query=query,
                 scope=SearchScope(doc_ids=ctx.doc_ids, session_id=event.session_id),
                 k=6,
+                audience=audience,
             )
         )
         if ctx.web_search and self.tools is not None:
@@ -260,7 +286,9 @@ class LiveInsightGenerator:
             insight["citation_ids"] = [c for c in insight.get("citation_ids", []) if c in id_map]
             citations.extend(valid)
         return Artifact(
-            artifact_id="live-" + content_hash(*(event.tenant_id, event.session_id, event.topic_hash))[:16],
+            artifact_id="live-" + content_hash(
+                event.tenant_id, event.session_id, event.topic_hash, audience_key(audience)
+            )[:16],
             tenant_id=event.tenant_id,
             session_id=event.session_id,
             type=self.config.job_type,

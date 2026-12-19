@@ -1,3 +1,6 @@
+import logging
+
+import pytest
 from conftest import FakeRetriever, passage
 
 from aiplane.agents import (
@@ -5,13 +8,23 @@ from aiplane.agents import (
     LiveInsightGenerator,
     LiveInsightTrigger,
     SessionBudget,
+    StaticSessionContext,
 )
 from aiplane.agents.llmcall import ModelCaller
+from aiplane.core.adapters.memory import InMemoryPrincipalResolver
 from aiplane.core.llm import FakeLLM
-from aiplane.core.models import Identity, Segment, Usage
+from aiplane.core.models import DocumentBlob, Identity, Segment, Usage
 from aiplane.limiter import InMemoryTokenLimiter
+from aiplane.retrieval.client import HttpRetriever
+from aiplane.retrieval.embedder import CachedEmbedder
+from aiplane.retrieval.service import RetrievalService
+from aiplane.retrieval.store import InMemoryChunkStore
 
 ID = Identity(tenant_id="t1", user_id="u1", session_id="s1")
+
+
+def room(*members):
+    return StaticSessionContext(None, audience=list(members))
 
 
 def seg(text, source="primary", n=None):
@@ -107,7 +120,7 @@ async def test_live_insight_one_retrieval_one_small_call_and_cached_per_topic(cf
     async def publish(suffix, type, payload):
         sent.append((suffix, type))
 
-    gen = LiveInsightGenerator(ModelCaller(llm, InMemoryTokenLimiter(), cfg), retriever, t, publish)
+    gen = LiveInsightGenerator(ModelCaller(llm, InMemoryTokenLimiter(), cfg), retriever, t, publish, sessions=room("u1"))
     ev = await t.on_context_change("t1", "s1", {"agenda_item_id": "a1"})
     art = await gen.run(ev, ID, LiveContext("Capital plan", doc_ids=["d1"]))
     assert art and len(llm.calls) == 1 and len(retriever.requests) == 1
@@ -128,7 +141,7 @@ async def test_live_insight_one_retrieval_one_small_call_and_cached_per_topic(cf
 async def test_no_evidence_means_no_generation(cfg):
     llm = FakeLLM()
     t, _ = trig(cfg, min_interval_s=0)
-    gen = LiveInsightGenerator(ModelCaller(llm, InMemoryTokenLimiter(), cfg), FakeRetriever([]), t)
+    gen = LiveInsightGenerator(ModelCaller(llm, InMemoryTokenLimiter(), cfg), FakeRetriever([]), t, sessions=room("u1"))
     ev = await t.on_context_change("t1", "s1", {"agenda_item_id": "a1"})
     assert await gen.run(ev, ID, LiveContext("x")) is None and llm.calls == []
 
@@ -139,7 +152,7 @@ async def test_a_fact_that_is_not_a_trigger_does_not_fire_and_the_title_fact_nam
     t, _ = trig(cfg, min_interval_s=0)
     assert await t.on_context_change("t1", "s1", {"presenter": "Dana"}) is None
     ev = await t.on_context_change("t1", "s1", {"agenda_item_id": "a1", "agenda_item_title": "Capital plan"})
-    gen = LiveInsightGenerator(ModelCaller(llm, InMemoryTokenLimiter(), cfg), retriever, t)
+    gen = LiveInsightGenerator(ModelCaller(llm, InMemoryTokenLimiter(), cfg), retriever, t, sessions=room("u1"))
     art = await gen.run(ev, ID, LiveContext())
     assert retriever.requests[0].query == "Capital plan" and art.type == "insights"
 
@@ -147,21 +160,120 @@ async def test_a_fact_that_is_not_a_trigger_does_not_fire_and_the_title_fact_nam
 async def test_returning_to_an_item_hits_the_cache_even_if_other_facts_changed(cfg):
     llm = FakeLLM(lambda m, model, schema: {"insights": []})
     t, _ = trig(cfg, min_interval_s=0)
-    gen = LiveInsightGenerator(ModelCaller(llm, InMemoryTokenLimiter(), cfg), FakeRetriever([passage(1)]), t)
+    gen = LiveInsightGenerator(ModelCaller(llm, InMemoryTokenLimiter(), cfg), FakeRetriever([passage(1)]), t, sessions=room("u1"))
     for item, presenter in (("a1", "Dana"), ("a2", "Dana"), ("a1", "Lee")):
         ev = await t.on_context_change("t1", "s1", {"agenda_item_id": item, "presenter": presenter})
         assert await gen.run(ev, ID, LiveContext("x"))
     assert len(llm.calls) == 2
 
 
-async def test_cached_insight_is_not_served_to_another_user_or_after_a_title_change(cfg):
+async def test_cached_insight_is_shared_by_the_audience_and_rebuilt_after_a_change(cfg):
     llm = FakeLLM(lambda m, model, schema: {"insights": []})
     t, _ = trig(cfg, min_interval_s=0)
-    gen = LiveInsightGenerator(ModelCaller(llm, InMemoryTokenLimiter(), cfg), FakeRetriever([passage(1)]), t)
+    sessions = room("u1", "u2")
+    gen = LiveInsightGenerator(
+        ModelCaller(llm, InMemoryTokenLimiter(), cfg), FakeRetriever([passage(1)]), t, sessions=sessions)
     ev = await t.on_context_change("t1", "s1", {"agenda_item_id": "a1", "agenda_item_title": "Capital plan"})
-    await gen.run(ev, ID, LiveContext())
-    await gen.run(ev, ID.model_copy(update={"user_id": "u2"}), LiveContext())
-    assert len(llm.calls) == 2
+    first = await gen.run(ev, ID, LiveContext())
+    second = await gen.run(ev, ID.model_copy(update={"user_id": "u2"}), LiveContext())
+    assert len(llm.calls) == 1 and first.artifact_id == second.artifact_id
+    sessions.members = ["u1", "u2", "u3"]
+    third = await gen.run(ev, ID, LiveContext())
+    assert len(llm.calls) == 2 and third.artifact_id != first.artifact_id
     ev.context["agenda_item_title"] = "Revised capital plan"
     await gen.run(ev, ID, LiveContext())
     assert len(llm.calls) == 3
+
+
+# ------------------------------------------------------------------ audience access
+
+async def test_live_insight_never_contains_what_only_the_triggering_user_may_read(cfg):
+    llm = FakeLLM(lambda m, model, schema: {"insights": [{"title": "T", "body": "B", "citation_ids": ["E1", "E2"]}]})
+    retrieval = RetrievalService(
+        InMemoryChunkStore(), CachedEmbedder(FakeLLM(), "m"),
+        InMemoryPrincipalResolver({("t1", "A"): {"g1"}, ("t1", "B"): set()}),
+    )
+    for doc_id, text, acl in (("open", "capital plan overview", []), ("secret", "capital plan SECRETMERGER", ["g1"])):
+        await retrieval.ingest(DocumentBlob(
+            tenant_id="t1", doc_id=doc_id, filename="d.md", media_type="text/markdown",
+            data=f"# H\n\n{text}\n".encode(), acl_principals=acl))
+    t, _ = trig(cfg, min_interval_s=0)
+    gen = LiveInsightGenerator(
+        ModelCaller(llm, InMemoryTokenLimiter(), cfg), retrieval, t, sessions=room("A", "B"))
+    ev = await t.on_context_change("t1", "s1", {"agenda_item_id": "a1"})
+    art = await gen.run(ev, ID.model_copy(update={"user_id": "A"}), LiveContext("capital plan"))
+    assert art and "SECRETMERGER" not in llm.calls[0]["messages"][-1].content
+    assert {c.doc_id for c in art.citations} == {"open"}
+    assert "SECRETMERGER" not in art.model_dump_json()
+
+
+@pytest.mark.parametrize("sessions", [None, StaticSessionContext(None), StaticSessionContext(None, audience=[])])
+async def test_no_audience_means_no_search_no_model_call_and_a_reported_skip(cfg, sessions, caplog):
+    llm, retriever = FakeLLM(), FakeRetriever([passage(1)])
+    t, _ = trig(cfg, min_interval_s=0)
+    sent = []
+
+    async def publish(suffix, type, payload):
+        sent.append((suffix, type, payload))
+
+    gen = LiveInsightGenerator(
+        ModelCaller(llm, InMemoryTokenLimiter(), cfg), retriever, t, publish, sessions=sessions)
+    ev = await t.on_context_change("t1", "s1", {"agenda_item_id": "a1"})
+    with caplog.at_level(logging.INFO):
+        assert await gen.run(ev, ID, LiveContext("Capital plan")) is None
+    assert retriever.requests == [] and llm.calls == []
+    assert sent == [("insights", "insight.skipped", {"tenant_id": "t1", "session_id": "s1", "reason": "no_audience"})]
+    assert "s1" in caplog.text and "Capital plan" not in caplog.text
+    assert t._state[("t1", "s1")].in_flight is False
+
+
+async def test_an_audience_that_grows_during_the_model_call_gets_nothing(cfg):
+    sessions = room("u1")
+
+    def reply(messages, model, schema):
+        sessions.members = ["u1", "newcomer"]
+        return {"insights": []}
+
+    llm, retriever, sent = FakeLLM(reply), FakeRetriever([passage(1)]), []
+    t, _ = trig(cfg, min_interval_s=0)
+
+    async def publish(suffix, type, payload):
+        sent.append((type, payload.get("reason"), "artifact" in payload))
+
+    gen = LiveInsightGenerator(
+        ModelCaller(llm, InMemoryTokenLimiter(), cfg), retriever, t, publish, sessions=sessions)
+    ev = await t.on_context_change("t1", "s1", {"agenda_item_id": "a1"})
+    assert await gen.run(ev, ID, LiveContext("x")) is None
+    assert retriever.requests[0].audience == ["u1"]
+    assert sent == [("insight.skipped", "audience_changed", False)]
+
+
+async def test_a_retriever_that_refuses_audiences_is_a_reported_skip(cfg):
+    async def token(tenant_id, user_id):
+        raise AssertionError("nothing may be sent")
+
+    llm, sent = FakeLLM(), []
+    t, _ = trig(cfg, min_interval_s=0)
+
+    async def publish(suffix, type, payload):
+        sent.append((type, payload["reason"]))
+
+    gen = LiveInsightGenerator(
+        ModelCaller(llm, InMemoryTokenLimiter(), cfg), HttpRetriever("http://retrieval", token), t, publish,
+        sessions=room("u1"))
+    ev = await t.on_context_change("t1", "s1", {"agenda_item_id": "a1"})
+    assert await gen.run(ev, ID, LiveContext("x")) is None
+    assert sent == [("insight.skipped", "retriever_refuses_audience")] and llm.calls == []
+
+
+async def test_any_other_search_error_is_not_reported_as_a_skip(cfg):
+    class Broken:
+        async def search(self, request):
+            raise ValueError("retrieval API returned an unexpected body")
+
+    t, _ = trig(cfg, min_interval_s=0)
+    gen = LiveInsightGenerator(
+        ModelCaller(FakeLLM(), InMemoryTokenLimiter(), cfg), Broken(), t, sessions=room("u1"))
+    ev = await t.on_context_change("t1", "s1", {"agenda_item_id": "a1"})
+    with pytest.raises(ValueError, match="unexpected body"):
+        await gen.run(ev, ID, LiveContext("x"))

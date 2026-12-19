@@ -6,6 +6,7 @@ import pytest
 from aiplane.core.adapters.registry import HostPorts, build_ports
 from aiplane.core.models import Identity
 from aiplane.core.ports import Tool
+from aiplane_packs.meetings.context import MeetingContextSource
 
 
 def mem_spec():
@@ -102,3 +103,38 @@ def test_validation_errors():
         build_ports({**mem_spec(), "result_sink": {"adapter": "carrier-pigeon"}})
     with pytest.raises(ValueError, match="unknown port"):
         build_ports({**mem_spec(), "bogus": {"adapter": "memory"}})
+
+
+class OnlyCurrent:
+    async def current(self, tenant_id, session_id):
+        return None
+
+
+class WithAudience(OnlyCurrent):
+    async def audience(self, tenant_id, session_id):
+        return []
+
+
+def test_a_session_context_plugin_needs_both_methods(monkeypatch):
+    mod = types.ModuleType("fake_sessions")
+    mod.OnlyCurrent, mod.WithAudience = OnlyCurrent, WithAudience
+    monkeypatch.setitem(sys.modules, "fake_sessions", mod)
+    spec = mem_spec()
+    spec["session_context"] = {"adapter": "plugin", "class": "fake_sessions:OnlyCurrent"}
+    with pytest.raises(TypeError, match="audience"):
+        build_ports(spec)
+    spec["session_context"] = {"adapter": "plugin", "class": "fake_sessions:WithAudience"}
+    assert isinstance(build_ports(spec).session_context, WithAudience)
+
+
+async def test_the_meetings_context_source_has_no_audience_unless_the_host_gives_one(monkeypatch):
+    async def audience(tenant_id, session_id):
+        return ["u2", "u1"]
+
+    mod = types.ModuleType("fake_meetings_host")
+    mod.state, mod.audience = None, audience
+    monkeypatch.setitem(sys.modules, "fake_meetings_host", mod)
+    mod.state = audience
+    assert await MeetingContextSource("fake_meetings_host:state").audience("t", "s") == []
+    source = MeetingContextSource("fake_meetings_host:state", "fake_meetings_host:audience")
+    assert await source.audience("t", "s") == ["u2", "u1"]
