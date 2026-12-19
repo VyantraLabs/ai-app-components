@@ -72,9 +72,9 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [x] **T29 Sync correctness bugs** (implementer). A sync already running must not undo a freeze on its source; the PostgreSQL source store must keep a source's status. Done: a failing test first for each.
 - [x] **T30 Google authorisation completion** (implementer). An endpoint that receives the authorisation callback and calls the broker's completion step, with state verification. Done: API test of the full flow against the fake provider; a tampered or replayed state is refused.
 - [x] **T31 Memory limits for PowerPoint and Word files** (implementer). The same XML element and expansion caps the spreadsheet parser has. Done: crafted-file tests; a note in `docs/SOURCES.md` on the limits and that a heavily formatted real file can hit them.
-- [ ] **T32 Housekeeping** (chore). Remove merged squad worktrees under `.claude/worktrees/` with `git worktree remove`; add to `deploy/README.md`: roll out workers before the job API.
+- [x] **T32 Housekeeping** (chore). Remove merged squad worktrees under `.claude/worktrees/` with `git worktree remove`; add to `deploy/README.md`: roll out workers before the job API.
 - [ ] **T38 Parse every document under process limits** (implementer). Child process with a wall-clock limit (default 60 s), memory limit (default 1 GB) and the existing element caps; on breach kill the child and reject with `parse_limit_exceeded`. One mechanism for all formats; remove per-format special cases it makes redundant. Done: crafted-file tests (including `w:gridSpan` and a very large table grid) for every parser.
-- [ ] **T39 Removing a source during a running sync** (implementer). `remove()` during a running sync can write the deleted source back and index its documents. Done: a failing test first.
+- [x] **T39 Removing a source during a running sync** (implementer). `remove()` during a running sync can write the deleted source back and index its documents. Done: a failing test first.
 
 
 ## Phase 7: audience access for shared artifacts (decided 2026-12-20, see DECISIONS). T40 runs first and alone.
@@ -83,6 +83,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T41 Job session membership** (architect first). The job API and chat do not check that the requester belongs to the `session_id` they name, so a non-member can overwrite that session's shared artifacts with their own items and documents and spend its budget. Done: a non-member is refused.
 - [ ] **T42 Channel names for email-style user ids** (architect first). A user id containing `.`, `:`, `*`, `>`, `#` or a space has no user channel, so chat answers and job notifications are not delivered to them. Done: such a user receives both.
 - [ ] **T43 Audience and connector search in artifacts** (architect). Connector search during generation is chosen by the requester's roles, so role-limited organisation content can reach a shared artifact. Done: a decision, and tests for it.
+- [ ] **T44 Orphaned documents after a crash or failed clean-up** (implementer). If the process dies between indexing and recording an item, or a clean-up delete fails, the document stays searchable and `remove` cannot find it. Done: a pending item row or a sweep, with a failing test first.
 
 ## Open decisions that need the user
 

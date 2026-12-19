@@ -481,3 +481,7 @@ Rejected: a flat host principal list matched with OR; one ACL condition per memb
 Consequences: hosts implement `audience`, or sessions get no shared artifacts. Workflow histories and artifact ids change; dev result stores and the dev Temporal namespace are recreated. Jobs without a session stay personal. Hiding or regenerating artifacts for people added after delivery is the host's job.
 
 Reverse if: missing content becomes a complaint, or very large audiences make per-member resolution too slow.
+
+## 2026-12-20 Source removal status (T39)
+
+Source status `removing` is permanent and is set before documents are deleted. `SourceStore.put_item` writes only for an existing source that is not being removed. Upgrade all workers and the job API before relying on this: old workers can still write a removed source back.
