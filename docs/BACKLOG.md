@@ -42,7 +42,8 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [x] **T18 MCP client binding** (architect first, then implementer). Against the current stable MCP revision, with pinned tool lists. Done: conformance kit passes against a local test server.
   Status: done via T26
 - [x] **T19 A2A client binding** (architect first, then implementer).
-- [ ] **T20 LiveKit ingest and speech engine bindings** (implementer). Per the 2026-12-20 decision: each published audio track is one stream; a participant's own track gives the speaker identity; a single room track falls back to diarization and voice matching. LiveKit ingest adapter and engine bindings behind the existing interfaces. Done: tests against fakes; real engines behind the integration marker.
+- [x] **T20 LiveKit ingest and speech engine bindings** (implementer). Per the 2026-12-20 decision: each published audio track is one stream; a participant's own track gives the speaker identity; a single room track falls back to diarization and voice matching. LiveKit ingest adapter and engine bindings behind the existing interfaces. Done: tests against fakes; real engines behind the integration marker.
+  Status: fakes only; real LiveKit, STT and WhisperX unverified
 - [x] **T21 Unattended delegated access for scheduled sync** (architect, needs user). Decide how a scheduled sync obtains a token for the registering user: stored refresh tokens in a writable vault, an app-only service principal with site-scoped permissions, or no unattended sync for delegated connectors.
 
 ## Phase 4: scheduled sync and source registration (decided 2026-12-18, see DECISIONS)
@@ -86,6 +87,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T44 Orphaned documents after a crash or failed clean-up** (implementer). If the process dies between indexing and recording an item, or a clean-up delete fails, the document stays searchable and `remove` cannot find it. Done: a pending item row or a sweep, with a failing test first.
 - [ ] **T45 PDF models in the worker image** (needs user). Docling downloads its models on first use, so PDF parsing fails when egress is blocked. Default proposed: bake them into the image. Done: a PDF parses in the worker image with no network.
 - [ ] **T46 NATS outage shutdown** (implementer). A worker or bridge that cannot reach NATS takes about two minutes to exit and ignores SIGTERM. Done: exits promptly on SIGTERM.
+- [ ] **T47 Excluded speech that slips through** (architect first). A caption or segment published before its excluded span is opened is not recalled, and an excluded phrase covering half or less of a segment stays in. Done: a decision, and tests for it.
 
 ## Open decisions that need the user
 

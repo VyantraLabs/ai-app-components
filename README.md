@@ -44,7 +44,7 @@ Centrifugo (real-time), Temporal (durable execution), Docling (parsing), Postgre
 
 ```
 uv venv .venv
-uv pip install -p .venv/bin/python -e ".[ctxbuild,limiter,retrieval,genflow,agents,realtime,speech,connectors,dev]"
+uv pip install -p .venv/bin/python -e ".[ctxbuild,limiter,retrieval,genflow,agents,realtime,speech,livekit,whisperx,connectors,dev]"
 .venv/bin/pytest tests -q
 ```
 
@@ -68,7 +68,7 @@ Not yet verified, do these first:
 2. **Centrifugo configuration.** Written from the v6 documentation, never loaded. Run `centrifugo checkconfig`, and confirm that a subscribe without a token is refused.
 3. **Docker compose file.** Syntax-checked only. Image tags for Temporal and MinIO are not pinned.
 4. **Docling parser.** XLSX (and DOCX/PPTX through `prefer_docling`) tested on generated samples. PDF tested on one hand-written two-page text PDF. Scanned pages, multi-column layouts and real-world documents are untested. DOCX, PPTX and XLSX are capped at 1,000,000 XML elements and 50 MB uncompressed, and workbooks also at 200,000 cells and similar items; PDF has no element cap. Large table grids or `gridSpan` within the caps can still exhaust memory (T38).
-5. **Speech engine adapters.** Interfaces and logic are built and tested with fakes. Bindings to WhisperLiveKit, a LiveKit STT plugin and WhisperX are described in `docs/SPEECH.md`, not written.
+5. **Speech engine adapters.** LiveKit ingest, a LiveKit Agents STT binding and a WhisperX binding are written and tested against fakes only; no real server, provider or model has been run. WhisperLiveKit is not written. See `docs/SPEECH.md`.
 6. **Exact token counts.** tiktoken is in the `ctxbuild` extra and is used when its encoding loads. Where the encoding cannot be downloaded (offline), counts fall back to the conservative estimate, so exact counts are not verified here.
 7. **Real gateway, real Redis, NATS bus.** Tested with mock transports and fakes only.
 8. **Microsoft 365 and Google Workspace connectors.** Never run against the real services. Tests use fake servers shaped like the documented responses. Unconfirmed points are listed in `docs/CONNECTORS.md`; the main ones are the Graph search request for files, folder-scoped delta on SharePoint, and whether a reader's token may list permissions.
