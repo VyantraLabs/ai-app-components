@@ -12,9 +12,9 @@ from aiplane.retrieval.parsing import (
     DoclingParser,
     DocxParser,
     MarkdownParser,
+    ParseLimitExceeded,
     PptxParser,
     _check_workbook_size,
-    _converter,
     _map_docling,
     parser_for,
 )
@@ -598,21 +598,10 @@ def test_docling_refuses_formats_it_was_not_asked_for():
 
 def test_docling_pdf_over_the_page_limit_raises(monkeypatch):
     pytest.importorskip("docling")
-    from docling.exceptions import ConversionError
 
     monkeypatch.setattr("aiplane.retrieval.parsing._MAX_PAGES", 1)
-    with pytest.raises(ConversionError):
+    with pytest.raises(ParseLimitExceeded, match="more than 1 pages"):
         docling_parse(make_pdf(), "report.pdf")
-
-
-def test_docling_pdf_pipeline_has_a_document_timeout():
-    pytest.importorskip("docling")
-    from docling.datamodel.base_models import InputFormat
-    from docling.document_converter import DocumentConverter
-
-    converter = _converter(DocumentConverter)
-
-    assert converter.format_to_options[InputFormat.PDF].pipeline_options.document_timeout == 300
 
 
 def test_docling_mapping_of_pdf_only_items():

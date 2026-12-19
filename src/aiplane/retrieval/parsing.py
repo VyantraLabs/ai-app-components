@@ -9,16 +9,24 @@ and XLSX).
 """
 from __future__ import annotations
 
-import functools
 import io
 import re
-import threading
 import zipfile
 from typing import Any, Protocol
 from xml.etree import ElementTree
 from xml.parsers import expat
 
 from aiplane.core.models import Block, BlockKind, DocumentBlob, DocumentTree, Section
+
+
+class ParseLimitExceeded(ValueError):
+    """The file needs more time, memory, pages, cells or XML elements than parsing allows."""
+
+    reason = "parse_limit_exceeded"
+
+    def __init__(self, message: str):
+        super().__init__(f"{self.reason}: {message}")
+        self.message = message
 
 
 class Parser(Protocol):
@@ -165,7 +173,7 @@ class MarkdownParser:
 class PptxParser:
     """One section per slide: title is the slide title, page is the slide number, shape text
     becomes blocks, tables become Markdown table blocks, speaker notes an extra `other` block.
-    Decks over the XML element or uncompressed size cap raise ValueError before loading."""
+    Decks over the XML element or uncompressed size cap raise ParseLimitExceeded before loading."""
 
     def parse(self, blob: DocumentBlob) -> DocumentTree:
         from pptx import Presentation
@@ -213,7 +221,7 @@ class DocxParser:
     """Sections come from Word heading styles ("Title" is level 1, "Heading N" is level N).
     Consecutive list-style paragraphs form one list block. Word stores no page numbers, so
     blocks carry `page=None`. Documents over the XML element or uncompressed size cap raise
-    ValueError before loading."""
+    ParseLimitExceeded before loading."""
 
     def parse(self, blob: DocumentBlob) -> DocumentTree:
         import docx
@@ -264,14 +272,15 @@ class DoclingParser:
     otherwise sections follow headings. Docling gives every PDF heading the same level, so PDF
     sections are flat. PDF conversion downloads models on first use; OCR also needs
     onnxruntime. Anything short of a complete conversion raises. Office files over the XML element
-    or uncompressed size cap, and workbooks over the cell cap, raise ValueError before
-    conversion. Raises ImportError with install instructions when docling is missing.
+    or uncompressed size cap, and workbooks over the cell cap, raise ParseLimitExceeded before
+    conversion, as does a file over the page cap. Raises ImportError with install instructions when docling is missing.
     """
 
     def parse(self, blob: DocumentBlob) -> DocumentTree:
         try:
             from docling.datamodel.base_models import ConversionStatus, DocumentStream
             from docling.document_converter import DocumentConverter
+            from docling.exceptions import ConversionError
         except ImportError as exc:
             raise ImportError(
                 "DoclingParser needs the optional 'docling' package: "
@@ -280,19 +289,19 @@ class DoclingParser:
         _check_workbook_size(blob.data)
         stream = DocumentStream(name=blob.filename, stream=io.BytesIO(blob.data))
         _refuse_unpacked_zip(stream)
-        # shortcut: one conversion at a time per process; use a converter pool if parsing
-        # throughput matters.
-        with _DOCLING_LOCK:
+        try:
             result = _converter(DocumentConverter).convert(stream, max_num_pages=_MAX_PAGES)
+        except ConversionError as exc:
+            if "max_num_pages" in str(exc):  # docling has no error class of its own for this
+                raise ParseLimitExceeded(f"document has more than {_MAX_PAGES} pages") from None
+            raise
         # A partial result silently lacks whole pages; the error details may quote content.
         if result.status != ConversionStatus.SUCCESS:
             raise RuntimeError(f"docling conversion ended with status {result.status.value}")
         return _map_docling(result.document, blob)
 
 
-_DOCLING_LOCK = threading.Lock()
 _MAX_PAGES = 1000  # pages, slides or sheets
-_PDF_TIMEOUT_SECONDS = 300
 _MAX_WORKBOOK_CELLS = 200_000  # about 1 GB and under 10 s in docling
 # shortcut: all zip entries count, so a workbook, deck or document with very large embedded images
 # or media is rejected too; size the XML parts by content type if that happens.
@@ -310,19 +319,9 @@ def _allowed_formats() -> list[Any]:
     return [InputFormat.PDF, InputFormat.XLSX, InputFormat.DOCX, InputFormat.PPTX, InputFormat.MD]
 
 
-@functools.cache
 def _converter(factory: Any) -> Any:
-    """One converter per process: each new one reloads the PDF models."""
-    from docling.datamodel.base_models import InputFormat
-    from docling.datamodel.pipeline_options import PdfPipelineOptions
-    from docling.document_converter import PdfFormatOption
-
-    pdf = PdfPipelineOptions(document_timeout=_PDF_TIMEOUT_SECONDS)
     # Docling picks the format from the bytes, so everything not listed here is refused.
-    return factory(
-        allowed_formats=_allowed_formats(),
-        format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pdf)},
-    )
+    return factory(allowed_formats=_allowed_formats())
 
 
 def _check_workbook_size(data: bytes) -> None:
@@ -351,7 +350,7 @@ def _check_workbook_size(data: bytes) -> None:
         total += _sheet_cells(reader.archive, part, _MAX_WORKBOOK_CELLS - total)
         total += _comment_items(reader, part, _MAX_WORKBOOK_CELLS - total)
         if total > _MAX_WORKBOOK_CELLS:
-            raise ValueError(f"workbook has more than {_MAX_WORKBOOK_CELLS} cells")
+            raise ParseLimitExceeded(f"workbook has more than {_MAX_WORKBOOK_CELLS} cells")
 
 
 def _refuse_unpacked_zip(stream: Any) -> None:
@@ -373,9 +372,9 @@ def _check_archive_size(data: bytes) -> None:
         return
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         if sum(entry.file_size for entry in archive.infolist()) > _MAX_ARCHIVE_BYTES:
-            raise ValueError(f"office file is larger than {_MAX_ARCHIVE_BYTES} bytes uncompressed")
+            raise ParseLimitExceeded(f"office file is larger than {_MAX_ARCHIVE_BYTES} bytes uncompressed")
         if _too_many_elements(archive):
-            raise ValueError(f"office file has more than {_MAX_XML_ELEMENTS} XML elements")
+            raise ParseLimitExceeded(f"office file has more than {_MAX_XML_ELEMENTS} XML elements")
 
 
 class _ElementCounter:
@@ -460,6 +459,8 @@ def _comment_items(reader: Any, sheet_part: str, limit: int) -> int:
                     total += len(parents) == 2
                     if total > limit:
                         return total
+    except MemoryError:
+        raise
     except Exception:  # noqa: BLE001 - the parser's messages may quote comment text
         raise ValueError("cannot read the workbook") from None
     return total
@@ -493,6 +494,8 @@ def _sheet_cells(archive: zipfile.ZipFile, part: str, limit: int) -> int:
             with archive.open(part) as source:
                 for _ in WorkSheetParser(source, NoStrings(), data_only=True).parse():
                     pass
+    except MemoryError:
+        raise
     except Exception:  # noqa: BLE001 - the parser's messages may quote cell content
         raise ValueError("cannot read the workbook") from None
     return total

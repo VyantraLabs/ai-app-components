@@ -24,6 +24,7 @@ NON_RETRYABLE_ERROR_TYPES = [
     "ContextOverflow",
     "UnknownConfiguration",
     "TenantMismatch",
+    "ParseLimitExceeded",  # the same file breaks the same limit again
 ]
 
 MODEL_MAX_ATTEMPTS = 6
@@ -58,6 +59,16 @@ def io_opts() -> dict[str, Any]:
     """Activity options for fetch, parse, store."""
     return {
         "start_to_close_timeout": timedelta(minutes=5),
+        "retry_policy": _retry(5),
+    }
+
+
+def parse_opts() -> dict[str, Any]:
+    """Parsing waits for one of the parser's few slots, and every activity of a busy worker may be
+    ahead in that queue; heartbeats notice a lost worker sooner than the long timeout would."""
+    return {
+        "start_to_close_timeout": timedelta(minutes=60),
+        "heartbeat_timeout": timedelta(seconds=60),
         "retry_policy": _retry(5),
     }
 

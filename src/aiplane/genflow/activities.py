@@ -12,7 +12,8 @@ import copy
 import json
 import logging
 import re
-from typing import Any
+from collections.abc import Awaitable
+from typing import Any, TypeVar
 
 from pydantic import ValidationError
 from temporalio import activity
@@ -41,6 +42,7 @@ from .recipes import RecipeSpec
 from .types import ParsedRef, SectionSummaryRef
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2}
 # Keys whose values are identifiers or enums, never prose: translation must leave them alone.
@@ -144,6 +146,19 @@ def _batches(texts: list[str]) -> list[list[int]]:
     if cur:
         batches.append(cur)
     return batches
+
+
+async def _heartbeating(work: Awaitable[T], detail: str) -> T:
+    """Await `work` while heartbeating; cancelling the activity cancels it."""
+    task = asyncio.ensure_future(work)
+    try:
+        while not task.done():
+            activity.heartbeat(detail)
+            await asyncio.wait({task}, timeout=HEARTBEAT_INTERVAL_S)
+    except BaseException:
+        task.cancel()
+        raise
+    return task.result()
 
 
 def _non_retryable(msg: str, type_: str) -> ApplicationError:
@@ -265,7 +280,7 @@ class GenflowActivities:
         if hit is not None and await self.deps.trees.get(tenant_id, doc_id) is not None:
             ref = ParsedRef.model_validate(hit["ref"])
         if ref is None:
-            tree, outline = await self.deps.ingestor.parse_and_outline(blob)
+            tree, outline = await _heartbeating(self.deps.ingestor.parse_and_outline(blob), doc_id)
             await self.deps.trees.put(tenant_id, doc_id, tree)
             ref = ParsedRef(
                 doc_id=doc_id,
@@ -293,15 +308,7 @@ class GenflowActivities:
     async def index_document(self, tenant_id: str, doc_id: str) -> dict:
         blob = await self.deps.documents.fetch(tenant_id, doc_id)
         tree = await self._tree(tenant_id, doc_id)
-        task = asyncio.ensure_future(self.deps.ingestor.index_tree(blob, tree))
-        try:
-            while not task.done():
-                activity.heartbeat(doc_id)
-                await asyncio.wait({task}, timeout=HEARTBEAT_INTERVAL_S)
-        except BaseException:
-            task.cancel()
-            raise
-        return task.result()
+        return await _heartbeating(self.deps.ingestor.index_tree(blob, tree), doc_id)
 
     @activity.defn
     async def extract_structure(

@@ -3,7 +3,9 @@
 The file name and the source's declared media type are hints only: the type is decided from the
 bytes. Files that cannot be indexed safely or usefully are rejected with a short reason code
 (`empty`, `too_large`, `password_protected`, `zip_bomb`, `unsupported_type`,
-`malware_scan_failed`) so a source report can say why.
+`malware_scan_failed`) so a source report can say why. A file that passes here but breaks a
+parsing limit (time, memory, pages, cells, XML elements) is rejected the same way, with
+`parse_limit_exceeded`.
 """
 from __future__ import annotations
 

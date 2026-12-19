@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 
 from temporalio.exceptions import ActivityError, ApplicationError, RetryState
 
 from aiplane.genflow.orchestration import StatusTracker, describe_error, run_bounded
+from aiplane.genflow.policies import parse_opts
+from aiplane.retrieval import ParseLimitExceeded
 
 
 async def test_run_bounded_never_exceeds_limit_and_isolates_failures():
@@ -87,3 +90,14 @@ def test_progress_is_monotonic():
     t = StatusTracker()
     assert t.progress(10, 40, 1, 2) == 25
     assert t.progress(10, 40, 0, 2) == 25
+
+
+def test_a_file_over_the_parse_limits_is_not_parsed_again():
+    # Temporal names an activity's failure after the exception class
+    assert ParseLimitExceeded.__name__ in parse_opts()["retry_policy"].non_retryable_error_types
+
+
+def test_parsing_may_queue_behind_a_full_worker_for_a_parse_slot():
+    # 100 activities by default, 2 parse slots, 60 s each
+    assert parse_opts()["start_to_close_timeout"] > timedelta(seconds=100 / 2 * 60)
+    assert parse_opts()["heartbeat_timeout"] <= timedelta(seconds=60)
