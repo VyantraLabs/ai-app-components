@@ -119,7 +119,8 @@ async def test_deleting_a_source_removes_its_items_only(store, tenants):
 
 async def test_find_by_doc_needs_a_registered_source(store, tenants):
     ta, _ = tenants
-    await store.put_item(ta, "ghost", item_state("ghost", "k", doc_id="d-ghost"))
+    assert await store.put_item(ta, "ghost", item_state("ghost", "k", doc_id="d-ghost")) is False
+    assert await store.list_items(ta, "ghost") == []
     assert await store.find_by_doc(ta, "d-ghost") is None
 
     await store.put_source(source(ta))

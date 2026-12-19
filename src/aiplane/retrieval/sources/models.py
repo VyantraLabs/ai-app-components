@@ -73,7 +73,7 @@ class RegisteredSource(BaseModel):
     cursor: str | None = None
     frozen_at: float | None = None
     last_sync_at: float | None = None
-    status: Literal["active", "degraded", "frozen"] = "active"
+    status: Literal["active", "degraded", "frozen", "removing"] = "active"
     # An assigned source may be synced without its user: set by server code from verified roles.
     schedule_assigned: bool = False
 

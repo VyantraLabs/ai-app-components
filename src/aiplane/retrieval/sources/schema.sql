@@ -2,8 +2,8 @@
 -- Run the service as an ordinary role: superusers and roles with BYPASSRLS skip row-level
 -- security. FORCE applies the policy to the table owner too. Each store method sets the
 -- transaction-local setting aiplane.tenant_id.
--- No foreign key from items to sources: the in-memory store accepts items for an unknown
--- source and ignores them in find_by_doc, and the Postgres store keeps that behaviour.
+-- No foreign key from items to sources: put_item itself writes only for an existing source
+-- that is not being removed.
 
 CREATE TABLE IF NOT EXISTS ai_sources (
     tenant_id    text NOT NULL,

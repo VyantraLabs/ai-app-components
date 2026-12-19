@@ -73,7 +73,7 @@ class SourceServiceSyncer:
 
     async def sync(self, tenant_id: str, source_id: str) -> SyncOutcome:
         source = await self._store.get_source(tenant_id, source_id)
-        if source is None:
+        if source is None or source.status == "removing":
             raise SyncRefused("source_not_found")
         if source.frozen_at is not None:
             return SyncOutcome(frozen=True)
