@@ -217,8 +217,8 @@ components:
     resources:
       requests: {cpu: 500m, memory: 1Gi}
       limits: {memory: 2Gi}
-    mounts: [platformConfig, hostPorts, rateLimits]
-    egress: [postgres, redis, temporal, nats, gateway, hostApi]
+    mounts: [platformConfig, hostPorts, rateLimits, connectors]
+    egress: [postgres, redis, temporal, nats, gateway, hostApi, connectors]
     secretEnv: &workerSecrets
       AIPLANE_PG_URL: {name: aiplane-worker-db, key: url}
       AIPLANE_REDIS_URL: {name: aiplane-redis, key: url}
@@ -239,8 +239,8 @@ components:
     resources:
       requests: {cpu: 500m, memory: 1Gi}
       limits: {memory: 2Gi}
-    mounts: [platformConfig, hostPorts, rateLimits]
-    egress: [postgres, redis, temporal, nats, gateway, hostApi]
+    mounts: [platformConfig, hostPorts, rateLimits, connectors]
+    egress: [postgres, redis, temporal, nats, gateway, hostApi, connectors]
     secretEnv: *workerSecrets
     serviceAccountAnnotations: {}
     keda: {minReplicaCount: 0, maxReplicaCount: 10, taskQueue: aiplane-bulk, targetQueueSize: 5, activationTargetQueueSize: 0}

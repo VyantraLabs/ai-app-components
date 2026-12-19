@@ -20,7 +20,7 @@ def test_default_config_loads():
     for name in cfg.artifact_types:
         assert "[E1]" in cfg.prompt(cfg.artifact_type(name).prompt_ref) or name == "translation"
         assert "only the provided evidence" in cfg.prompt(cfg.artifact_type(name).prompt_ref) or name == "translation"
-    assert {p.persona_id for p in cfg.personas} == {"risk", "strategy", "compliance"}
+    assert {p.persona_id for p in cfg.personas} == {"risk", "strategy", "compliance", "research"}
 
 
 def test_the_base_config_carries_no_application_types():

@@ -226,9 +226,11 @@ def test_job_api_has_what_the_source_routes_need():
     assert "connectors" in build_lines()["job-api"]
 
 
-def test_connector_hosts_are_reachable_only_from_chat_ingest_and_the_source_routes():
+def test_connector_hosts_are_reachable_only_from_chat_the_workers_and_the_source_routes():
     allowed = {n for n, c in VALUES["components"].items() if "connectors" in c["egress"]}
-    assert allowed == {"chat-api", "job-api", "worker-ingest"}
+    assert allowed == {"chat-api", "job-api", "worker-interactive", "worker-bulk", "worker-ingest"}
+    # A component that may reach connector hosts also gets the manifests, and nothing else does.
+    assert allowed == {n for n, c in VALUES["components"].items() if "connectors" in c["mounts"]}
 
 
 def test_connector_only_egress_is_skipped_while_connectors_are_off():

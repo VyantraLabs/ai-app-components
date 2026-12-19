@@ -9,6 +9,10 @@ App-only manifests (their own credential, not a user's) are never usable through
 Only `scheduled_view()`, for unattended source sync, reaches them, and only by following the
 admin-set `settings["sync_connection_id"]` of a delegated connection.
 
+Artifacts are shared by everyone who reads a session, so generation goes through
+`generation_view()`: organisation-identity connections an admin marked
+`settings["shared_in_artifacts"]`, search operations only, never a user token.
+
 Audit write failures are logged and swallowed so a broken sink cannot take connectors
 down; wire a sink that alerts on `audit_failures` if your compliance regime needs more.
 """
@@ -70,6 +74,15 @@ Admit = Callable[
 def is_app_only(manifest: ConnectorManifest) -> bool:
     return manifest.auth_mode == "service_account" or (
         manifest.oauth is not None and manifest.oauth.flow == "client_credentials"
+    )
+
+
+def _is_organisation(manifest: ConnectorManifest) -> bool:
+    if manifest.auth_mode == "api_key":
+        return True
+    # any other grant of a service account reads a stored per-user token or exchanges a user's
+    return manifest.auth_mode == "service_account" and (
+        manifest.oauth is None or manifest.oauth.flow == "client_credentials"
     )
 
 
@@ -165,6 +178,10 @@ class DefaultConnectorHarness:
     def scheduled_view(self) -> ScheduledHarness:
         """For the scheduled source sync only; a test keeps every other caller out."""
         return ScheduledHarness(self)
+
+    def generation_view(self) -> GenerationHarness:
+        """For artifact generation: only what every reader of the artifact may see."""
+        return GenerationHarness(self)
 
     async def invoke(
         self,
@@ -290,6 +307,26 @@ class DefaultConnectorHarness:
             raise _Deny("sync_mismatch")
         if any(o.name == operation and o.kind == "action" for o in manifest.operations):
             raise _Deny("action_not_scheduled")
+        return conn, manifest
+
+    async def _admit_generation(
+        self, identity: Identity, connection_id: str, operation: str, user_token: str | None,
+        persona_allowed: list[str] | None, state: dict[str, Any],
+    ) -> tuple[Connection, ConnectorManifest]:
+        conn = await self._load_connection(identity.tenant_id, connection_id, state)
+        if user_token is not None:
+            raise _Deny("user_token_refused")
+        manifest = self._approved(conn)
+        if not _is_organisation(manifest):
+            raise _Deny("not_organisation_identity")
+        if conn.settings.get("shared_in_artifacts") is not True:
+            raise _Deny("not_shared_in_artifacts")
+        if not set(identity.roles) & set(conn.allowed_roles):
+            raise _Deny("role_denied")
+        if persona_allowed is not None and conn.connector not in persona_allowed:
+            raise _Deny("persona_denied")
+        if any(o.name == operation and o.kind != "search" for o in manifest.operations):
+            raise _Deny("not_search")
         return conn, manifest
 
     async def _load_connection(self, tenant_id: str, connection_id: str, state: dict[str, Any]) -> Connection:
@@ -427,6 +464,46 @@ class ScheduledHarness:
         )
 
 
+class GenerationHarness:
+    """`ConnectorHarness` for artifact generation: the requester's roles, the organisation's credentials."""
+
+    def __init__(self, harness: DefaultConnectorHarness):
+        self._harness = harness
+
+    async def connections(self, identity: Identity) -> list[Connection]:
+        h = self._harness
+        rows = await h._connections.list(identity.tenant_id)
+        roles = set(identity.roles)
+        eligible = []
+        for c in rows:
+            manifest = h._manifests.registered(c.connector, c.version)
+            if (
+                c.enabled and c.tenant_id == identity.tenant_id and roles & set(c.allowed_roles)
+                and c.settings.get("shared_in_artifacts") is True
+                and manifest is not None and _is_organisation(manifest)
+            ):
+                eligible.append(c)
+        return eligible
+
+    async def invoke(
+        self,
+        identity: Identity,
+        connection_id: str,
+        operation: str,
+        args: dict[str, Any],
+        *,
+        user_token: str | None = None,
+        confirmation: str | None = None,
+        persona_allowed: list[str] | None = None,
+        include_raw: bool = False,
+    ) -> OperationResult:
+        h = self._harness
+        return await h._invoke(
+            h._admit_generation, identity, connection_id, operation, args, user_token=user_token,
+            confirmation=confirmation, persona_allowed=persona_allowed, include_raw=include_raw,
+        )
+
+
 class InMemoryAuditSink:
     def __init__(self) -> None:
         self.records: list[AuditRecord] = []
@@ -449,6 +526,6 @@ class BusAuditSink:
 
 
 __all__ = [
-    "SYNC_USER", "BusAuditSink", "DefaultConnectorHarness", "InMemoryAuditSink", "OperationSpec",
+    "SYNC_USER", "BusAuditSink", "DefaultConnectorHarness", "GenerationHarness", "InMemoryAuditSink", "OperationSpec",
     "ScheduledHarness", "args_hash", "is_app_only",
 ]
