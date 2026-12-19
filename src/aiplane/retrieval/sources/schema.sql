@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS ai_sources (
     PRIMARY KEY (tenant_id, source_id)
 );
 ALTER TABLE ai_sources ADD COLUMN IF NOT EXISTS schedule_assigned boolean NOT NULL DEFAULT false;
+-- No backfill: forced row-level security hides rows from an UPDATE here; the store reads
+-- a row with frozen_at as frozen whatever this column says.
+ALTER TABLE ai_sources ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'active';
 
 CREATE TABLE IF NOT EXISTS ai_source_items (
     tenant_id  text NOT NULL,

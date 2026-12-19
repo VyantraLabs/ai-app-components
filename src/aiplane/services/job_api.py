@@ -81,9 +81,7 @@ def _view(source: RegisteredSource) -> dict[str, Any]:
     return {
         "source_id": source.source_id, "kind": ref.kind, "uri": ref.uri, "connection_id": ref.connection_id,
         "access_mode": ref.access_mode, "collection_id": ref.collection_id,
-        # the PostgreSQL store does not keep `status`, so frozen is read from `frozen_at`
-        "status": "frozen" if source.frozen_at is not None else source.status,
-        "frozen_at": source.frozen_at, "last_sync_at": source.last_sync_at,
+        "status": source.status, "frozen_at": source.frozen_at, "last_sync_at": source.last_sync_at,
     }
 
 

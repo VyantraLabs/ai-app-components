@@ -53,12 +53,36 @@ async def test_source_roundtrip_update_and_list(store, tenants):
     await store.put_source(original)
     assert await store.get_source(ta, "s1") == original
 
-    synced = original.model_copy(update={"cursor": "cur-2", "last_sync_at": 1700000000.5, "frozen_at": 1700000001.0})
+    synced = original.model_copy(
+        update={"cursor": "cur-2", "last_sync_at": 1700000000.5, "frozen_at": 1700000001.0, "status": "frozen"}
+    )
     await store.put_source(synced)
     await store.put_source(source(ta, "s0"))
     assert await store.get_source(ta, "s1") == synced
     assert sorted(s.source_id for s in await store.list_sources(ta)) == ["s0", "s1"]
     assert await store.get_source(ta, "missing") is None
+
+
+async def test_status_is_stored(store, tenants):
+    ta, _ = tenants
+    await store.put_source(source(ta, status="degraded"))
+    await store.put_item(ta, "s1", item_state("s1", "k", doc_id="d-1"))
+    assert (await store.get_source(ta, "s1")).status == "degraded"
+    assert [s.status for s in await store.list_sources(ta)] == ["degraded"]
+    assert (await store.find_by_doc(ta, "d-1"))[0].status == "degraded"
+
+
+async def test_no_later_write_unfreezes_a_source(store, tenants):
+    ta, _ = tenants
+    stale = source(ta)
+    await store.put_source(stale)
+    frozen = source(ta, frozen_at=1700000001.0, status="frozen", cursor="c1", last_sync_at=1700000000.0)
+    await store.put_source(frozen)
+    later = source(ta, frozen_at=1800000000.0, status="degraded", cursor="c2", last_sync_at=1800000000.0)
+    for writer in (stale, later):
+        await store.put_source(writer)
+        got = await store.get_source(ta, "s1")
+        assert got == frozen
 
 
 async def test_item_state_roundtrip_update_and_delete(store, tenants):
@@ -232,3 +256,27 @@ async def test_an_existing_table_gains_the_eligibility_column_as_not_eligible(pg
         await conn.execute("ALTER TABLE ai_sources DROP COLUMN schedule_assigned")
     await pg.create_schema()
     assert not (await pg.get_source(ta, "s1")).schedule_assigned
+
+
+@pytest.mark.integration
+async def test_an_existing_frozen_row_reads_as_frozen_after_the_status_column_is_added(pg_app_conninfo, tenants):
+    ta, _ = tenants
+    pg = PostgresSourceStore(pg_app_conninfo)
+    await pg.create_schema()
+    await pg.put_source(source(ta, frozen_at=1700000001.0))
+    await pg.put_source(source(ta, "s2"))
+    async with pg._tx(ta) as conn:
+        await conn.execute("ALTER TABLE ai_sources DROP COLUMN IF EXISTS status")
+    await pg.create_schema()
+    assert (await pg.get_source(ta, "s1")).status == "frozen"
+    assert (await pg.get_source(ta, "s2")).status == "active"
+
+
+@pytest.mark.integration
+async def test_a_source_first_stored_frozen_has_status_frozen_in_the_table(pg_app_conninfo, tenants):
+    ta, _ = tenants
+    pg = PostgresSourceStore(pg_app_conninfo)
+    await pg.create_schema()
+    await pg.put_source(source(ta, frozen_at=1700000001.0))  # status left at its 'active' default
+    async with pg._tx(ta) as conn:
+        assert await (await conn.execute("SELECT status FROM ai_sources")).fetchall() == [("frozen",)]

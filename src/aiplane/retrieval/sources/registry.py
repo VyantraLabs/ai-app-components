@@ -21,7 +21,10 @@ class ItemState(BaseModel):
 
 
 class SourceStore(Protocol):
-    async def put_source(self, source: RegisteredSource) -> None: ...
+    async def put_source(self, source: RegisteredSource) -> None:
+        """Insert or update. Freezing is permanent: a frozen source stays frozen and keeps its
+        `frozen_at`, `cursor` and `last_sync_at`, whatever the given object says."""
+        ...
     async def get_source(self, tenant_id: str, source_id: str) -> RegisteredSource | None: ...
     async def list_sources(self, tenant_id: str) -> list[RegisteredSource]: ...
     async def delete_source(self, tenant_id: str, source_id: str) -> None: ...
@@ -40,7 +43,14 @@ class InMemorySourceStore:
         self._items: dict[tuple[str, str], dict[str, ItemState]] = {}
 
     async def put_source(self, source: RegisteredSource) -> None:
-        self._sources[(source.tenant_id, source.source_id)] = source.model_copy(deep=True)
+        key = (source.tenant_id, source.source_id)
+        new = source.model_copy(deep=True)
+        old = self._sources.get(key)
+        if old is not None and old.frozen_at is not None:
+            new.frozen_at, new.cursor, new.last_sync_at = old.frozen_at, old.cursor, old.last_sync_at
+        if new.frozen_at is not None:
+            new.status = "frozen"
+        self._sources[key] = new
 
     async def get_source(self, tenant_id: str, source_id: str) -> RegisteredSource | None:
         s = self._sources.get((tenant_id, source_id))

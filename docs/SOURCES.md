@@ -80,6 +80,9 @@ returning false or raising). An item that was indexed and later fails intake is 
 - The cursor is stored only when no item failed. A baseline cursor is read before the first ingest.
 - `freeze`: sets `frozen_at`; `sync` and `ingest` return `frozen=True` and touch nothing. The index keeps the
   last state (including its ACL), so a frozen source no longer reflects revocations: use it for snapshots.
+  Freezing is permanent: the stores never clear it. A sync already running stops changing the index
+  (its remaining items report `unchanged` with detail `frozen`), except that an item being indexed or
+  deleted at the moment of the freeze is still completed.
 - Every method checks the tenant and raises `KeyError` for another tenant's source id, same as not found.
 
 ## Not verified / not done
