@@ -210,3 +210,25 @@ async def test_a_pooled_connection_that_sets_no_tenant_sees_and_writes_nothing(p
             ["ai_sources", "ai_source_items"],
             "INSERT INTO ai_sources (tenant_id, source_id, ref, registered_by) VALUES ('', 'x', '{}', 'u')",
         )
+
+
+async def test_schedule_eligibility_is_stored_and_defaults_to_no(store, tenants):
+    ta, _ = tenants
+    await store.put_source(source(ta))
+    assert not (await store.get_source(ta, "s1")).schedule_assigned
+    await store.put_source(source(ta, schedule_assigned=True))
+    await store.put_item(ta, "s1", item_state("s1", "k", doc_id="d-1"))
+    assert (await store.get_source(ta, "s1")).schedule_assigned
+    assert (await store.find_by_doc(ta, "d-1"))[0].schedule_assigned
+
+
+@pytest.mark.integration
+async def test_an_existing_table_gains_the_eligibility_column_as_not_eligible(pg_app_conninfo, tenants):
+    ta, _ = tenants
+    pg = PostgresSourceStore(pg_app_conninfo)
+    await pg.create_schema()
+    await pg.put_source(source(ta, schedule_assigned=True))
+    async with pg._tx(ta) as conn:
+        await conn.execute("ALTER TABLE ai_sources DROP COLUMN schedule_assigned")
+    await pg.create_schema()
+    assert not (await pg.get_source(ta, "s1")).schedule_assigned

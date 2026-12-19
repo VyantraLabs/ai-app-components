@@ -77,8 +77,9 @@ class SourceServiceSyncer:
             raise SyncRefused("source_not_found")
         if source.frozen_at is not None:
             return SyncOutcome(frozen=True)
-        # The app may list files the registrar cannot open, and assigned access would expose them.
-        if source.ref.access_mode == "assigned" and source.ref.kind in ("link", "connector"):
+        # The app may list files the registrar cannot open, and assigned access would expose them:
+        # only a source administrator may accept that, at registration.
+        if source.ref.access_mode == "assigned" and not source.schedule_assigned:
             raise SyncRefused("assigned_source_needs_user")
         identity = Identity(tenant_id=tenant_id, user_id=SYNC_USER)
         try:

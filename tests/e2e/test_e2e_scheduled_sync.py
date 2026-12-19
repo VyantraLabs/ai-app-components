@@ -26,6 +26,7 @@ from aiplane.retrieval.sources import (
     ConnectorLinkAdapter,
     InMemorySourceStore,
     IntakePolicy,
+    NamespacedIdentityMap,
     SourceRef,
     SourceService,
     StaticIdentityMap,
@@ -166,11 +167,12 @@ class World:
         )
         self.store = InMemorySourceStore()
 
-    def sources(self, harness) -> SourceService:
+    def sources(self, harness, identity_map=None) -> SourceService:
         return SourceService(
             self.retrieval,
             {"link": ConnectorLinkAdapter(harness), "connector": ConnectorItemAdapter(harness)},
-            self.store, StaticIdentityMap(users={}, groups={"grp-board": "g:board"}, domain_principal=None),
+            self.store,
+            identity_map or StaticIdentityMap(users={}, groups={"grp-board": "g:board"}, domain_principal=None),
             IntakePolicy(),
         )
 
@@ -208,6 +210,42 @@ async def test_link_registered_by_a_user_is_synced_by_the_app(provider):
     await world.retrieval.invalidate_principals("t1", "director")
     assert (await syncer.sync("t1", source.source_id)).counts == {"access_updated": 1}
     assert not await world.found("Buffers were rebuilt")
+    world.assert_only_the_app_identity_was_used()
+
+
+@pytest.mark.parametrize("provider,principal", [
+    ("m365", "entra:group:grp-board"), ("google_workspace", "google:group:grp-board"),
+])
+async def test_the_app_identity_maps_grants_to_the_same_provider_principals(provider, principal):
+    world = World(provider)
+    source = await world.sources(world.harness).register(
+        SourceRef(kind="link", uri=world.cloud.link, connection_id="c1"), SECRETARY, user_token="host-jwt")
+    harness = world.harness.scheduled_view()
+    await SourceServiceSyncer(world.sources(harness, NamespacedIdentityMap()), world.store).sync("t1", source.source_id)
+    [item] = await world.store.list_items("t1", source.source_id)
+    assert item.principals == [principal]
+
+
+@pytest.mark.parametrize("kind", ["link", "connector"])
+async def test_an_assigned_source_of_an_administrator_is_synced_and_keeps_its_access(kind):
+    world = World("m365")
+    uri = world.cloud.link if kind == "link" else "connector://c1/download?drive_id=d1&item_id=P1"
+    ref = SourceRef(kind=kind, uri=uri, connection_id="c1" if kind == "link" else None,
+                    access_mode="assigned", assigned_principals=["g:board"])
+    source = await world.sources(world.harness).register(
+        ref, SECRETARY, user_token="host-jwt", schedule_assigned=True)
+    world.cloud.bearers.clear()
+    world.audit.records.clear()
+
+    syncer = SourceServiceSyncer(
+        world.sources(world.harness.scheduled_view(), NamespacedIdentityMap()), world.store)
+    assert (await syncer.sync("t1", source.source_id)).counts == {"ingested": 1}
+    world.cloud.version, world.cloud.shared = 2, False
+    await syncer.sync("t1", source.source_id)
+    [item] = await world.store.list_items("t1", source.source_id)
+    assert item.principals == ["g:board"]  # the source's own grants never replace it
+    assert not [r for r in world.audit.records if r.operation == "permissions"]
+    assert await world.found("deposit outflows")
     world.assert_only_the_app_identity_was_used()
 
 

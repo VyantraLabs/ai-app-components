@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS ai_sources (
     last_sync_at double precision,
     PRIMARY KEY (tenant_id, source_id)
 );
+ALTER TABLE ai_sources ADD COLUMN IF NOT EXISTS schedule_assigned boolean NOT NULL DEFAULT false;
 
 CREATE TABLE IF NOT EXISTS ai_source_items (
     tenant_id  text NOT NULL,

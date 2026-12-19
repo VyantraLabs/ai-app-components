@@ -60,6 +60,7 @@ class AccessInfo(BaseModel):
     public_in_tenant: bool = False
     unmapped: list[AccessEntry] = Field(default_factory=list)
     entries: list[AccessEntry] = Field(default_factory=list)
+    provider: str | None = None  # connector that reported `entries`
 
 
 class ChangeSet(BaseModel):
@@ -77,6 +78,8 @@ class RegisteredSource(BaseModel):
     frozen_at: float | None = None
     last_sync_at: float | None = None
     status: Literal["active", "degraded", "frozen"] = "active"
+    # An assigned source may be synced without its user: set by server code from verified roles.
+    schedule_assigned: bool = False
 
 
 class ItemResult(BaseModel):

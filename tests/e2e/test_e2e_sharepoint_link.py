@@ -19,6 +19,7 @@ from aiplane.retrieval.sources import (
     ConnectorLinkAdapter,
     InMemorySourceStore,
     IntakePolicy,
+    NamespacedIdentityMap,
     SourceRef,
     SourceService,
     StaticIdentityMap,
@@ -118,3 +119,53 @@ async def test_sharepoint_folder_link_is_indexed_with_mirrored_access():
     report = await sources.sync(source.source_id, secretary, user_token="host-jwt", full=True)
     assert "access_updated" in [r.status for r in report.items]
     assert not await found("director")
+
+
+async def test_synced_folder_is_found_by_principals_that_follow_the_naming_convention():
+    manifest = load_manifest(Path(__file__).parents[2] / "config" / "connectors" / "m365.yaml")
+    registry = ManifestRegistry()
+    registry.approve(manifest, "admin")
+    connections = InMemoryConnectionStore([Connection(
+        connection_id="c1", tenant_id="t1", connector=manifest.name, version=manifest.version,
+        allowed_roles=["secretary"], secret_ref="s/c1", settings={"entra_tenant": "contoso"},
+    )])
+    graph = Graph()
+    harness = DefaultConnectorHarness(
+        registry, connections, Broker(), InMemoryAuditSink(), transport=httpx.MockTransport(graph),
+        resolver=_public,
+    )
+    resolver = InMemoryPrincipalResolver({
+        ("t1", "member"): {"entra:user:oid-9", "entra:group:grp-board"},
+        ("t1", "named"): {"entra:user:OID-1"},
+        ("t1", "colleague"): {"entra:domain:contoso"},
+        # the same ids without the prefix, or under the other provider, open nothing
+        ("t1", "outsider"): {"grp-board", "OID-1", "google:group:grp-board", "entra:user:oid-1"},
+    })
+    retrieval = RetrievalService(InMemoryChunkStore(), CachedEmbedder(FakeLLM(), "m"), resolver)
+    sources = SourceService(
+        retrieval, {"link": ConnectorLinkAdapter(harness)}, InMemorySourceStore(), NamespacedIdentityMap(),
+        IntakePolicy(),
+    )
+    secretary = Identity(tenant_id="t1", user_id="sec", roles=["secretary"])
+    source = await sources.register(
+        SourceRef(kind="link", uri=LINK, connection_id="c1"), secretary, user_token="host-jwt"
+    )
+    graph.grants = [
+        {"id": "1", "roles": ["read"], "grantedToV2": {"group": {"id": "grp-board"}}},
+        {"id": "2", "roles": ["read"], "grantedToV2": {"user": {"id": "OID-1"}}},
+        {"id": "3", "link": {"scope": "anonymous", "type": "view"}},
+    ]
+    report = await sources.sync(source.source_id, secretary, user_token="host-jwt", full=True)
+    assert [r.status for r in report.items] == ["ingested"], report
+
+    async def found(user: str) -> bool:
+        await retrieval.invalidate_principals("t1", user)
+        return bool(await retrieval.search(SearchRequest(tenant_id="t1", user_id=user, query="liquidity coverage")))
+
+    assert await found("member") and await found("named")
+    assert not await found("colleague") and not await found("outsider")  # an anonymous link widens nothing
+
+    graph.grants = [{"id": "4", "link": {"scope": "organization", "type": "view"}}]
+    await sources.sync(source.source_id, secretary, user_token="host-jwt", full=True)
+    assert await found("colleague")
+    assert not await found("member") and not await found("outsider")

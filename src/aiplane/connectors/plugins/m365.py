@@ -59,7 +59,10 @@ def map_permissions(perms: list[dict[str, Any]], settings: dict[str, Any]) -> li
             if scope == "anonymous":
                 add("anyone", "anyone", role)
             elif scope == "organization":
-                add("domain", settings.get("domain") or settings.get("entra_tenant") or "organization", role)
+                tenant = settings.get("entra_tenant")
+                # On a multi-tenant connection the domain setting does not say whose organisation the link means.
+                shared = str(tenant).lower() in ("common", "organizations", "consumers")
+                add("domain", (not shared and settings.get("domain")) or tenant or "organization", role)
             for entity in perm.get("grantedToIdentitiesV2") or []:
                 identities(entity, role)
             continue

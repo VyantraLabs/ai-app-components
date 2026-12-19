@@ -14,7 +14,8 @@ from .models import RegisteredSource, SourceItem, SourceRef
 from .registry import ItemState
 
 _SELECT_SOURCE = (
-    "SELECT source_id, tenant_id, ref, registered_by, cursor, frozen_at, last_sync_at FROM ai_sources"
+    "SELECT source_id, tenant_id, ref, registered_by, cursor, frozen_at, last_sync_at, schedule_assigned"
+    " FROM ai_sources"
 )
 _SELECT_ITEM = "SELECT item_key, doc_id, etag, principals, item FROM ai_source_items"
 
@@ -55,13 +56,15 @@ class PostgresSourceStore:
         async with self._tx(source.tenant_id) as conn:
             await conn.execute(
                 "INSERT INTO ai_sources (tenant_id, source_id, ref, registered_by, cursor, frozen_at,"
-                " last_sync_at) VALUES (%s,%s,%s,%s,%s,%s,%s)"
+                " last_sync_at, schedule_assigned) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)"
                 " ON CONFLICT (tenant_id, source_id) DO UPDATE SET ref = EXCLUDED.ref,"
                 " registered_by = EXCLUDED.registered_by, cursor = EXCLUDED.cursor,"
-                " frozen_at = EXCLUDED.frozen_at, last_sync_at = EXCLUDED.last_sync_at",
+                " frozen_at = EXCLUDED.frozen_at, last_sync_at = EXCLUDED.last_sync_at,"
+                " schedule_assigned = EXCLUDED.schedule_assigned",
                 (
                     source.tenant_id, source.source_id, Jsonb(source.ref.model_dump(mode="json")),
                     source.registered_by, source.cursor, source.frozen_at, source.last_sync_at,
+                    source.schedule_assigned,
                 ),
             )
 
@@ -130,20 +133,20 @@ class PostgresSourceStore:
         async with self._tx(tenant_id) as conn:
             cur = await conn.execute(
                 "SELECT s.source_id, s.tenant_id, s.ref, s.registered_by, s.cursor, s.frozen_at, s.last_sync_at,"
-                " i.item_key, i.doc_id, i.etag, i.principals, i.item"
+                " s.schedule_assigned, i.item_key, i.doc_id, i.etag, i.principals, i.item"
                 " FROM ai_source_items i JOIN ai_sources s"
                 " ON s.tenant_id = i.tenant_id AND s.source_id = i.source_id"
                 " WHERE i.tenant_id = %s AND i.doc_id = %s ORDER BY i.source_id, i.item_key LIMIT 1",
                 (tenant_id, doc_id),
             )
             row = await cur.fetchone()
-        return (_source(row[:7]), _item(row[7:])) if row else None
+        return (_source(row[:8]), _item(row[8:])) if row else None
 
 
 def _source(row: Any) -> RegisteredSource:
     return RegisteredSource(
         source_id=row[0], tenant_id=row[1], ref=SourceRef.model_validate(row[2]), registered_by=row[3],
-        cursor=row[4], frozen_at=row[5], last_sync_at=row[6],
+        cursor=row[4], frozen_at=row[5], last_sync_at=row[6], schedule_assigned=row[7],
     )
 
 

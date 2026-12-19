@@ -27,6 +27,7 @@ config:
   workerGracefulShutdownInteractiveS: 100   # must stay below components.worker-interactive.terminationGracePeriodSeconds
   workerGracefulShutdownBulkS: 570          # must stay below components.worker-bulk.terminationGracePeriodSeconds
   workerGracefulShutdownIngestS: 570        # must stay below components.worker-ingest.terminationGracePeriodSeconds
+  sourceAdminRoles: ""    # comma-separated roles that may schedule sources with assigned access (job API)
   # Connector secrets. Empty means `env`: add AIPLANE_SECRET_<REF> entries to a component's secretEnv.
   # Any other store also needs the `vaults` extra in that image. A public vault endpoint is covered by
   # the `connectors` egress rule; a private or in-cluster one needs a network.extraEgress rule.

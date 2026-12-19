@@ -26,7 +26,11 @@ from aiplane.genflow.policies import (
 from aiplane.genflow.ports import ActivityCache, Ingestor, TranscriptSource, TreeStore
 from aiplane.genflow.source_sync import SourceSyncWorkflow
 from aiplane.limiter import TokenLimiter
-from aiplane.retrieval.sources import SourceRef, StaticIdentityMap
+from aiplane.retrieval.sources import (
+    NamespacedIdentityMap,
+    SourceRef,
+    StaticIdentityMap,
+)
 from aiplane.services import compose, worker
 from aiplane.services.compose import Resources
 from aiplane.services.settings import SettingsError
@@ -219,3 +223,15 @@ async def test_a_host_tool_provider_is_used_alone_and_refused_beside_connectors(
     else:
         assert (await compose.build_genflow_deps(res)).tools is host
     await res.aclose()
+
+
+async def test_the_ingest_worker_maps_identities_by_the_naming_convention(
+    dev_settings, m365_manifests, monkeypatch, caplog,
+):
+    seen = []
+    monkeypatch.setattr(worker, "source_sync", lambda *args: seen.append(args[-1]) or ([], []))
+    monkeypatch.setattr(worker, "build_workers", lambda *args: [])
+    _, res = await worker.build(
+        dev_settings(connector_manifest_dir=m365_manifests), "ingest", temporal=FakeTemporalClient())
+    await res.aclose()
+    assert [type(m) for m in seen] == [NamespacedIdentityMap] and "identity map" not in caplog.text

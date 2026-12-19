@@ -44,6 +44,9 @@ data:
   {{- with .Values.config.workerGracefulShutdownIngestS }}
   AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INGEST_S: {{ . | quote }}
   {{- end }}
+  {{- with .Values.config.sourceAdminRoles }}
+  AIPLANE_SOURCE_ADMIN_ROLES: {{ . | quote }}
+  {{- end }}
   {{- with .Values.config.secretStore }}
   AIPLANE_SECRET_STORE: {{ . | quote }}
   {{- end }}

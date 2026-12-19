@@ -2,8 +2,9 @@
 
 The chunk store filters on platform principals (the strings the host's PrincipalResolver
 returns). External grants arrive in the source's own terms (email, object id, group id), so a
-mapping is needed. Anything unmapped is reported, never guessed: an unmapped grant gives
-nobody access. `anyone` links are never turned into tenant-wide access unless the source
+principal string names them: the source's id with its identity provider as a prefix, or an
+explicit table for hosts that need one. Anything unmapped is reported, never guessed: an
+unmapped grant gives nobody access. `anyone` links are never turned into tenant-wide access unless the source
 explicitly opts in, because "anyone with the link" is not "everyone in this tenant".
 """
 from __future__ import annotations
@@ -17,9 +18,43 @@ from .models import AccessInfo
 
 class IdentityMap(Protocol):
     async def to_principals(
-        self, tenant_id: str, entries: list[AccessEntry]
+        self, tenant_id: str, entries: list[AccessEntry], provider: str | None = None
     ) -> tuple[list[str], list[AccessEntry]]:
-        """(mapped platform principals, entries that could not be mapped)."""
+        """(mapped platform principals, entries that could not be mapped). `provider` is the
+        name of the connector that reported the grants."""
+
+
+# Connector name -> identity provider whose ids its grants carry.
+_PROVIDERS = {
+    "m365": "entra", "m365_app": "entra",
+    "google_workspace": "google", "google_workspace_app": "google",
+}
+# What an organisation-wide link names when the connection is not pinned to one directory.
+_SHARED_ENTRA_DOMAINS = {"organization", "common", "organizations", "consumers"}
+
+
+class NamespacedIdentityMap:
+    """`entra:user:<id>`, `google:group:<email>`, `google:domain:<domain>` and so on: the source's
+    id exactly as issued behind a provider prefix. The host's PrincipalResolver returns the same
+    strings. Unmapped: grants from an unknown connector, `anyone` grants, and Entra domains that many
+    organisations share."""
+
+    async def to_principals(
+        self, tenant_id: str, entries: list[AccessEntry], provider: str | None = None
+    ) -> tuple[list[str], list[AccessEntry]]:
+        prefix = _PROVIDERS.get(provider or "")
+        mapped: list[str] = []
+        unmapped: list[AccessEntry] = []
+        for e in entries:
+            shared = (
+                prefix == "entra" and e.principal_type == "domain"
+                and e.principal_id.lower() in _SHARED_ENTRA_DOMAINS
+            )
+            if prefix is None or shared or e.principal_type == "anyone" or not e.principal_id:
+                unmapped.append(e)
+            else:
+                mapped.append(f"{prefix}:{e.principal_type}:{e.principal_id}")
+        return list(dict.fromkeys(mapped)), unmapped
 
 
 class StaticIdentityMap:
@@ -53,7 +88,7 @@ class StaticIdentityMap:
         return None if hit is None else self._as_list(hit)
 
     async def to_principals(
-        self, tenant_id: str, entries: list[AccessEntry]
+        self, tenant_id: str, entries: list[AccessEntry], provider: str | None = None
     ) -> tuple[list[str], list[AccessEntry]]:
         mapped: list[str] = []
         unmapped: list[AccessEntry] = []
@@ -83,7 +118,7 @@ async def resolve_access(
         if any(e.principal_type == "anyone" for e in entries):
             public = True
         entries = [e for e in entries if e.principal_type != "anyone"]
-    mapped, unmapped = await identity_map.to_principals(tenant_id, entries)
+    mapped, unmapped = await identity_map.to_principals(tenant_id, entries, info.provider)
     principals = list(dict.fromkeys([*info.principals, *mapped]))
     return AccessInfo(
         principals=principals, public_in_tenant=public, unmapped=[*info.unmapped, *unmapped], entries=[]

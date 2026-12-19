@@ -18,6 +18,7 @@ from ..connectors.contracts import (
     AuthorizationRequired,
     ConnectorDenied,
     ConnectorError,
+    ConnectorHarness,
 )
 from ..connectors.errors import InvalidArguments, RateLimitExceeded, UpstreamError
 from ..core.models import Identity
@@ -35,7 +36,7 @@ if TYPE_CHECKING:
     from ..core.adapters.registry import HostPorts
     from ..retrieval.sources import RegisteredSource, SourceRef, SourceService
 
-    LinkCheck = Callable[[SourceRef, Identity, str], Awaitable[object]]
+    OpenCheck = Callable[[SourceRef, Identity, str], Awaitable[None]]
 
 log = logging.getLogger("aiplane.services.job_api")
 
@@ -43,14 +44,13 @@ REQUIRED = ("config_path", "host_ports_path", "temporal_address", "redis_url")
 SYNC_INTERVAL_S = 3600
 T = TypeVar("T")
 
-# Why each of these is refused; the only registration that works end to end is a mirrored link.
+# Why each of these is refused. Accepted: a mirrored link, and for a source administrator a link or
+# connector item with assigned access.
 _REFUSED_KINDS = {
-    "connector": "connector items only support assigned access, which scheduled sync refuses",
     "upload": "uploads cannot be registered here: the host cannot check that the caller may open the document",
     "storage": "storage sources have no adapter configured",
 }
 _REFUSED_MODES = {
-    "assigned": "assigned access is refused by scheduled sync for links and connector items",
     "verify_at_query": "verify_at_query is not offered: access is not checked at query time in this deployment",
 }
 
@@ -70,6 +70,9 @@ class SourceCreate(BaseModel):
     uri: str = Field(min_length=1, max_length=2048)
     connection_id: str | None = None
     access_mode: str = "mirror"
+    assigned_principals: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
+        default_factory=list, max_length=100
+    )
     options: LinkOptions = Field(default_factory=LinkOptions)
 
 
@@ -84,10 +87,23 @@ def _view(source: RegisteredSource) -> dict[str, Any]:
     }
 
 
+def opening_check(harness: ConnectorHarness) -> OpenCheck:
+    """Raises unless the caller can open the source with their own token and connection role."""
+    from ..retrieval.sources import ConnectorItemAdapter, ConnectorLinkAdapter
+
+    adapters = {"link": ConnectorLinkAdapter(harness), "connector": ConnectorItemAdapter(harness)}
+
+    async def check(ref: SourceRef, identity: Identity, user_token: str) -> None:
+        await adapters[ref.kind].resolve(ref, identity, user_token)
+
+    return check
+
+
 def source_router(
-    service: SourceService, check: LinkCheck, temporal: Client, token_verifier: TokenVerifier
+    service: SourceService, check: OpenCheck, temporal: Client, token_verifier: TokenVerifier,
+    admin_roles: frozenset[str],
 ) -> APIRouter:
-    """`check` raises unless the caller can open the link with their own token and connection role."""
+    """`check` is `opening_check`. `admin_roles` may register sources with assigned access."""
     from ..retrieval.sources import SourceRef
 
     router = APIRouter(prefix="/v1/sources")
@@ -144,22 +160,29 @@ def source_router(
         who, token = auth
         if reason := _REFUSED_KINDS.get(body.kind) or _REFUSED_MODES.get(body.access_mode):
             raise HTTPException(422, reason)
-        if body.kind != "link" or body.access_mode != "mirror":
-            raise HTTPException(422, "only kind 'link' with access_mode 'mirror' is supported")
+        assigned = body.access_mode == "assigned"
+        if assigned and not admin_roles.intersection(who.roles):
+            # The schedule runs as the application, which may see more than this caller.
+            raise HTTPException(422, "assigned access needs a source administrator for scheduled sync")
+        if body.kind == "connector" and not assigned:
+            raise HTTPException(422, "connector items only support assigned access, which scheduled sync limits to source administrators")
+        if body.kind not in ("link", "connector") or body.access_mode not in ("mirror", "assigned"):
+            raise HTTPException(422, "only links and connector items, mirrored or assigned, are supported")
         ref = SourceRef(
-            kind="link", uri=body.uri, connection_id=body.connection_id, access_mode="mirror",
-            options=body.options.model_dump(),
+            kind=body.kind, uri=body.uri, connection_id=body.connection_id, access_mode=body.access_mode,
+            assigned_principals=body.assigned_principals, options=body.options.model_dump(),
         )
         # A repeat (including a retry after the schedule failed below) reuses the stored source.
         # shortcut: scans the tenant's sources and two concurrent posts can still make two;
         # a unique key in the store fixes both.
         source = next(
             (s for s in await service.list(who)
-             if s.registered_by == who.user_id and s.ref == ref and s.frozen_at is None),
+             if s.registered_by == who.user_id and s.ref == ref and s.frozen_at is None
+             and s.schedule_assigned == assigned),
             None,
         )
         if source is None:
-            source = await opening(service.register(ref, who, token))
+            source = await opening(service.register(ref, who, token, schedule_assigned=assigned))
         else:  # the caller may have lost access since; do not restart the sync for them
             await opening(check(ref, who, token))
         try:
@@ -202,14 +225,10 @@ def source_router(
     return router
 
 
-async def _build_sources(res: Resources, ports: HostPorts) -> tuple[SourceService, LinkCheck] | None:
+async def _build_sources(res: Resources, ports: HostPorts) -> tuple[SourceService, OpenCheck] | None:
     if res.settings.connector_manifest_dir is None or res.settings.config_path is None:
         return None
-    from ..retrieval.sources import (
-        ConnectorLinkAdapter,
-        InMemorySourceStore,
-        StaticIdentityMap,
-    )
+    from ..retrieval.sources import InMemorySourceStore, NamespacedIdentityMap
     from ..retrieval.sources.pgstore import PostgresSourceStore
     from ..wiring import build_source_service
 
@@ -217,17 +236,17 @@ async def _build_sources(res: Resources, ports: HostPorts) -> tuple[SourceServic
     connectors = await compose.build_connectors(res, compose.build_secret_store(res), pool)
     assert connectors is not None  # the manifest dir is set
     store = PostgresSourceStore(connection_factory=pool.connection) if pool else InMemorySourceStore()
-    # No retrieval service and an empty identity map: both are used only by ingest and sync, which
-    # run on the worker, so this process needs no gateway and no access to the chunk tables.
+    # No retrieval service: it and the identity map are used only by ingest and sync, which run on
+    # the worker, so this process needs no gateway and no access to the chunk tables.
     service = build_source_service(
-        connectors.harness, store, None, ports.document_source, StaticIdentityMap()  # type: ignore[arg-type]
+        connectors.harness, store, None, ports.document_source, NamespacedIdentityMap()  # type: ignore[arg-type]
     )
-    return service, ConnectorLinkAdapter(connectors.harness).resolve
+    return service, opening_check(connectors.harness)
 
 
 async def build_app(
     settings: Settings, *, temporal: Client | None = None,
-    sources: tuple[SourceService, LinkCheck] | None = None,
+    sources: tuple[SourceService, OpenCheck] | None = None,
 ) -> tuple[FastAPI, Resources]:
     """Test seams: `temporal` (Temporal has no in-memory stand-in) and `sources`."""
     if settings.mode == "production":
@@ -244,7 +263,8 @@ async def build_app(
         app = create_app(client, ports.token_verifier, config, on_job_created=on_created)
         built = sources if sources is not None else await _build_sources(res, ports)
         if built is not None:
-            app.include_router(source_router(*built, client, ports.token_verifier))
+            admin_roles = frozenset(r.strip() for r in settings.source_admin_roles.split(",") if r.strip())
+            app.include_router(source_router(*built, client, ports.token_verifier, admin_roles))
         add_health_routes(app, res)
         add_correlation(app)
     return app, res

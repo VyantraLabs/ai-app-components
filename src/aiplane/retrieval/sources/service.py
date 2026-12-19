@@ -99,15 +99,18 @@ class SourceService:
     # ------------------------------------------------------------ register
 
     async def register(
-        self, ref: SourceRef, identity: Identity, user_token: str | None = None
+        self, ref: SourceRef, identity: Identity, user_token: str | None = None, *,
+        schedule_assigned: bool = False,
     ) -> RegisteredSource:
+        """`schedule_assigned` lets a scheduled sync serve this assigned source. Pass it only after
+        checking the registrar's verified roles; never copy it from a request."""
         validate_ref(ref)
         adapter = self._adapter(ref)
         # With the caller's own identity and token: what the user cannot open is refused here.
         await adapter.resolve(ref, identity, user_token)
         source = RegisteredSource(
             source_id=self._new_id(), tenant_id=identity.tenant_id, ref=ref,
-            registered_by=identity.user_id,
+            registered_by=identity.user_id, schedule_assigned=schedule_assigned,
             frozen_at=self._clock() if ref.frozen else None,
             status="frozen" if ref.frozen else "active",
         )

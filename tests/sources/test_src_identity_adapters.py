@@ -7,9 +7,12 @@ from src_world import (
 )
 
 from aiplane.connectors.contracts import AccessEntry, ConnectorError
+from aiplane.connectors.plugins.m365 import map_permissions
 from aiplane.core.models import DocumentBlob
+from aiplane.genflow.source_sync import SyncRefused
 from aiplane.retrieval.sources import (
     InMemoryObjectStore,
+    NamespacedIdentityMap,
     ObjectStorageAdapter,
     SourceRef,
     StaticIdentityMap,
@@ -18,6 +21,7 @@ from aiplane.retrieval.sources import (
 from aiplane.retrieval.sources.identity_map import resolve_access
 from aiplane.retrieval.sources.models import AccessInfo
 from aiplane.retrieval.sources.service import validate_ref
+from aiplane.wiring import SourceServiceSyncer
 
 
 def E(t, i):
@@ -129,3 +133,51 @@ async def test_connector_item_adapter(world):
         await a.resolve(nobytes, ALICE)
     with pytest.raises(ValueError):
         await a.resolve(ref.model_copy(update={"uri": "https://example.com"}), ALICE)
+
+
+@pytest.mark.parametrize("provider,prefix", [
+    ("m365", "entra"), ("m365_app", "entra"), ("google_workspace", "google"), ("google_workspace_app", "google"),
+])
+async def test_namespaced_map_prefixes_ids_exactly_as_issued(provider, prefix):
+    entries = [E("user", "Ab:C@X.com"), E("group", "G-1"), E("domain", "Contoso"), E("anyone", "anyone")]
+    mapped, unmapped = await NamespacedIdentityMap().to_principals("t1", entries, provider=provider)
+    assert mapped == [f"{prefix}:user:Ab:C@X.com", f"{prefix}:group:G-1", f"{prefix}:domain:Contoso"]
+    assert [e.principal_type for e in unmapped] == ["anyone"]
+
+
+@pytest.mark.parametrize("provider", [None, "", "dropbox", "m365x"])
+async def test_namespaced_map_never_emits_an_unprefixed_principal(provider):
+    entries = [E("user", "u"), E("group", "g"), E("domain", "d")]
+    assert await NamespacedIdentityMap().to_principals("t1", entries, provider=provider) == ([], entries)
+
+
+async def test_namespaced_map_anyone_widens_only_with_the_option():
+    info = AccessInfo(entries=[E("anyone", "anyone"), E("group", "g")], provider="m365")
+    closed = await resolve_access(NamespacedIdentityMap(), "t1", info)
+    assert not closed.public_in_tenant and closed.principals == ["entra:group:g"]
+    opened = await resolve_access(NamespacedIdentityMap(), "t1", info, allow_anyone_links=True)
+    assert opened.public_in_tenant
+
+
+@pytest.mark.parametrize("tenant", ["organizations", "Common", "consumers", None])
+async def test_namespaced_map_refuses_a_domain_shared_by_many_organisations(tenant):
+    entries = map_permissions([{"link": {"scope": "organization"}}], {"entra_tenant": tenant} if tenant else {})
+    assert entries[0].principal_type == "domain"
+    for provider in ("m365", "m365_app"):
+        assert await NamespacedIdentityMap().to_principals("t1", entries, provider=provider) == ([], entries)
+
+
+async def test_an_assigned_upload_is_not_synced_on_a_schedule_without_eligibility(world):
+    world.documents.add(DocumentBlob(
+        tenant_id="t1", doc_id="d1", filename="a.md", media_type="text/markdown", data=b"# A\n\nBody.\n"))
+    ref = SourceRef(kind="upload", uri="d1", access_mode="assigned", assigned_principals=["g:x"])
+    source = await world.service.register(ref, ALICE)
+    with pytest.raises(SyncRefused, match="assigned_source_needs_user"):
+        await SourceServiceSyncer(world.service, world.store).sync("t1", source.source_id)
+    assert await world.store.list_items("t1", source.source_id) == []
+
+
+@pytest.mark.parametrize("tenant", ["organizations", "Common", "consumers"])
+def test_org_link_ignores_the_domain_setting_on_a_multi_tenant_connection(tenant):
+    [entry] = map_permissions([{"link": {"scope": "organization"}}], {"domain": "contoso.com", "entra_tenant": tenant})
+    assert entry.principal_id == tenant  # which NamespacedIdentityMap leaves unmapped
