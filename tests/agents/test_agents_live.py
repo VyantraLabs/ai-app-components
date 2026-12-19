@@ -142,3 +142,13 @@ async def test_a_fact_that_is_not_a_trigger_does_not_fire_and_the_title_fact_nam
     gen = LiveInsightGenerator(ModelCaller(llm, InMemoryTokenLimiter(), cfg), retriever, t)
     art = await gen.run(ev, ID, LiveContext())
     assert retriever.requests[0].query == "Capital plan" and art.type == "insights"
+
+
+async def test_returning_to_an_item_hits_the_cache_even_if_other_facts_changed(cfg):
+    llm = FakeLLM(lambda m, model, schema: {"insights": []})
+    t, _ = trig(cfg, min_interval_s=0)
+    gen = LiveInsightGenerator(ModelCaller(llm, InMemoryTokenLimiter(), cfg), FakeRetriever([passage(1)]), t)
+    for item, presenter in (("a1", "Dana"), ("a2", "Dana"), ("a1", "Lee")):
+        ev = await t.on_context_change("t1", "s1", {"agenda_item_id": item, "presenter": presenter})
+        assert await gen.run(ev, ID, LiveContext("x"))
+    assert len(llm.calls) == 2

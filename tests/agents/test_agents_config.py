@@ -57,9 +57,11 @@ async def test_the_chat_runtime_gets_the_session_context_of_the_host_spec(tmp_pa
 @pytest.mark.parametrize(("path", "value"), [
     (("regenerate", "agenda"), "no_such_type"),
     (("live_insight", "job_type"), "no_such_type"),
+    (("live_insight", "items_key"), "no_such_property"),
+    (("live_insight", "trigger_facts"), []),
     (("context_patterns",), ["(unclosed"]),
     (("fact_answers",), [{"fact": "slide", "match": "slide", "answer": "{other}"}]),
-], ids=["regenerate-type", "live-type", "pattern", "template"])
+], ids=["regenerate-type", "live-type", "items-key", "no-triggers", "pattern", "template"])
 def test_bad_agent_configuration_stops_the_load(tmp_path, path, value):
     raw = yaml.safe_load(CONFIG_PATH.read_text())
     node = raw["agents"]

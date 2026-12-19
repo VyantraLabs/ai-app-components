@@ -113,6 +113,11 @@ def _validate_agents(cfg: PlatformConfig) -> None:
         types.append(agents.live_insight.job_type)
     if unknown := sorted(set(types) - cfg.artifact_types.keys()):
         raise ValueError(f"agents names unknown artifact types: {', '.join(unknown)}")
+    if live := agents.live_insight:
+        if live.items_key not in cfg.artifact_types[live.job_type].output_schema.get("properties", {}):
+            raise ValueError("agents.live_insight.items_key is not a property of the job type's output_schema")
+        if not live.trigger_facts:
+            raise ValueError("agents.live_insight.trigger_facts must not be empty")
     patterns = [*agents.context_patterns, *agents.regenerate, *(f.match for f in agents.fact_answers)]
     try:
         for pattern in patterns:
