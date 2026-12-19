@@ -119,14 +119,19 @@ class SourceService:
 
     async def freeze(self, source_id: str, identity: Identity) -> RegisteredSource:
         source = await self.get(source_id, identity)
+        if source.status == "removing":
+            return source
         source.frozen_at = source.frozen_at or self._clock()
         source.status = "frozen"
-        await self._store.put_source(source)
+        if not await self._store.update_source(source):
+            raise KeyError(source_id)
         return source
 
     async def remove(self, source_id: str, identity: Identity) -> None:
         """Forget the source and delete every document it produced."""
         source = await self.get(source_id, identity)
+        # First, so no running sync writes anything back; it stays retryable if a delete fails.
+        await self._store.mark_removing(source.tenant_id, source.source_id)
         for state in await self._store.list_items(source.tenant_id, source.source_id):
             await self._retrieval.delete_document(source.tenant_id, state.doc_id)
         await self._store.delete_source(source.tenant_id, source.source_id)
@@ -158,18 +163,21 @@ class SourceService:
             return []
         return list(info.principals) or [NOBODY]
 
-    # ------------------------------------------------------------ freeze
+    # ------------------------------------------------------------ freeze and remove
 
-    async def _frozen_meanwhile(self, source: RegisteredSource) -> bool:
-        """Read from the store: `freeze` may have run since this sync loaded `source`."""
+    async def _stopped(self, source: RegisteredSource) -> str | None:
+        """"removed" or "frozen" when the run must stop changing the index. Read from the store:
+        `remove` or `freeze` may have run since this sync loaded `source`."""
         # shortcut: not atomic with the write that follows, so a freeze landing during one item's
         # indexing or deletion does not stop that item; closing it needs a lock shared with freeze.
         current = await self._store.get_source(source.tenant_id, source.source_id)
-        return current is not None and current.frozen_at is not None
+        if current is None or current.status == "removing":
+            return "removed"
+        return "frozen" if current.frozen_at is not None else None
 
     @staticmethod
-    def _held(key: str, name: str = "") -> ItemResult:
-        return ItemResult(item_key=key, name=name, status="unchanged", detail="frozen")
+    def _held(key: str, why: str, name: str = "") -> ItemResult:
+        return ItemResult(item_key=key, name=name, status="unchanged", detail=why)
 
     # ------------------------------------------------------------ item pipeline
 
@@ -180,8 +188,8 @@ class SourceService:
         ref = source.ref
         prior = await self._store.get_item(source.tenant_id, source.source_id, item.item_key)
         try:
-            if await self._frozen_meanwhile(source):
-                return self._held(item.item_key, item.name)
+            if why := await self._stopped(source):
+                return self._held(item.item_key, why, item.name)
             blob = await self._adapter(ref).fetch(item, ref, identity, user_token)
             doc_id = doc_id_for(source.tenant_id, source.source_id, item.item_key)
             blob = blob.model_copy(update={
@@ -191,19 +199,27 @@ class SourceService:
             })
             decision = await self._intake.check(blob)
             if not decision.ok:
-                if await self._frozen_meanwhile(source):
-                    return self._held(item.item_key, item.name)
+                if why := await self._stopped(source):
+                    return self._held(item.item_key, why, item.name)
                 if prior is not None:  # do not keep serving content that no longer passes
                     await self._retrieval.delete_document(source.tenant_id, doc_id)
                     await self._store.delete_item(source.tenant_id, source.source_id, item.item_key)
                 return ItemResult(item_key=item.item_key, name=item.name, status="rejected", detail=decision.reason)
             acl = await self._effective_acl(source, item, identity, user_token, report)
-            if await self._frozen_meanwhile(source):
-                return self._held(item.item_key, item.name)
-            await self._retrieval.ingest(self._with_acl(blob, acl))
-            await self._store.put_item(source.tenant_id, source.source_id, ItemState(
-                item_key=item.item_key, doc_id=doc_id, etag=item.etag, principals=acl, item=item,
-            ))
+            if why := await self._stopped(source):
+                return self._held(item.item_key, why, item.name)
+            try:
+                await self._retrieval.ingest(self._with_acl(blob, acl))
+                written = await self._store.put_item(source.tenant_id, source.source_id, ItemState(
+                    item_key=item.item_key, doc_id=doc_id, etag=item.etag, principals=acl, item=item,
+                ))
+                if not written:  # removed while indexing: take the document out again
+                    await self._retrieval.delete_document(source.tenant_id, doc_id)
+                    return self._held(item.item_key, "removed", item.name)
+            except BaseException:  # cancellation too: the document may be (partly) indexed
+                if await self._stopped(source) == "removed":
+                    await self._retrieval.delete_document(source.tenant_id, doc_id)
+                raise
             return ItemResult(item_key=item.item_key, name=item.name, status="ingested")
         except Exception as e:  # noqa: BLE001 - per-item isolation, reported not raised
             log.warning("source %s item %s failed: %s", source.source_id, item.item_key, type(e).__name__)
@@ -215,8 +231,8 @@ class SourceService:
 
     async def _delete_item(self, source: RegisteredSource, key: str) -> ItemResult:
         try:
-            if await self._frozen_meanwhile(source):
-                return self._held(key)
+            if why := await self._stopped(source):
+                return self._held(key, why)
             state = await self._store.get_item(source.tenant_id, source.source_id, key)
             if state is not None:
                 await self._retrieval.delete_document(source.tenant_id, state.doc_id)
@@ -260,16 +276,17 @@ class SourceService:
             return None
 
     async def _finish(self, source: RegisteredSource, report: SourceIngestReport, cursor: str | None) -> None:
-        if await self._frozen_meanwhile(source):
-            report.frozen = True
+        if why := await self._stopped(source):
+            report.frozen = why == "frozen"
             return
         failed = report.count("failed") > 0
-        if not failed and cursor is not None:
+        advance = not failed and cursor is not None
+        if advance:
             source.cursor = cursor
-            report.cursor_stored = True
         source.last_sync_at = self._clock()
         source.status = "degraded" if failed else "active"
-        await self._store.put_source(source)
+        if await self._store.update_source(source):
+            report.cursor_stored = advance
 
     def _frozen_report(self, source: RegisteredSource) -> SourceIngestReport:
         return SourceIngestReport(source_id=source.source_id, frozen=True)
@@ -282,6 +299,8 @@ class SourceService:
         """Index everything the source currently denotes. Unchanged items (same etag) are not
         fetched again. One failing item never stops the others."""
         source = await self.get(source_id, identity)
+        if source.status == "removing":
+            return SourceIngestReport(source_id=source_id)
         if source.frozen_at is not None:
             return self._frozen_report(source)
         report = SourceIngestReport(source_id=source_id)
@@ -310,6 +329,8 @@ class SourceService:
         Access is refreshed for every known item in mirror modes even when content is unchanged.
         The cursor advances only when no item failed."""
         source = await self.get(source_id, identity)
+        if source.status == "removing":
+            return SourceIngestReport(source_id=source_id)
         if source.frozen_at is not None:
             return self._frozen_report(source)
         report = SourceIngestReport(source_id=source_id)

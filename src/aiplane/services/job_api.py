@@ -226,7 +226,7 @@ def source_router(
         source = next(
             (s for s in await service.list(who)
              if s.registered_by == who.user_id and s.ref == ref and s.frozen_at is None
-             and s.schedule_assigned == assigned),
+             and s.status != "removing" and s.schedule_assigned == assigned),
             None,
         )
         if source is None:

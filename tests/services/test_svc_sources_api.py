@@ -358,3 +358,10 @@ async def test_without_connectors_there_are_no_source_routes(dev_settings):
     app, res = await job_api.build_app(dev_settings(), temporal=Schedules())
     assert not any(getattr(r, "path", "").startswith("/v1/sources") for r in app.routes)
     await res.aclose()
+
+
+async def test_a_registration_does_not_reuse_a_source_that_is_being_removed(http, world):
+    first = (await register(http)).json()["source_id"]
+    await world.store.mark_removing("t1", first)
+    again = await register(http)
+    assert again.status_code == 201 and again.json()["source_id"] != first

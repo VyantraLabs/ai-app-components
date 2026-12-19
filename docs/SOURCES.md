@@ -88,6 +88,10 @@ lets it through.
   Freezing is permanent: the stores never clear it. A sync already running stops changing the index
   (its remaining items report `unchanged` with detail `frozen`), except that an item being indexed or
   deleted at the moment of the freeze is still completed.
+- `remove`: marks the source `removing` first, so a running sync cannot write it back or leave documents
+  indexed. If a deletion fails the source stays `removing` (sync and ingest do nothing); call `remove` again.
+  A process that dies between indexing an item and recording it, or a clean-up deletion that fails, can
+  leave that document indexed with no source.
 - Every method checks the tenant and raises `KeyError` for another tenant's source id, same as not found.
 
 ## Not verified / not done
