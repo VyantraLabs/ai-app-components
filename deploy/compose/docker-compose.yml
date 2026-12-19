@@ -1,5 +1,5 @@
 # Local development stack for aiplane. NOT production: single nodes, dev secrets.
-# UNVERIFIED BY EXECUTION: written without Docker available; YAML syntax is checked by a test.
+# Start with `docker compose up -d --wait`. Ports listen on loopback only (the secrets are public).
 # Override every secret through the environment or a .env file next to this file.
 services:
   postgres:
@@ -8,17 +8,17 @@ services:
       POSTGRES_USER: aiplane
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aiplane-dev}
       POSTGRES_DB: aiplane
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:${POSTGRES_PORT:-5432}:5432"]
     volumes: ["pgdata:/var/lib/postgresql/data"]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U aiplane"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U aiplane"]
       interval: 5s
       timeout: 3s
       retries: 10
 
   redis:
-    image: redis:7-alpine
-    ports: ["6379:6379"]
+    image: redis:7.4.12-alpine
+    ports: ["127.0.0.1:6379:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -26,16 +26,20 @@ services:
       retries: 10
 
   temporal:
-    # Dev server with in-memory state. Tag scheme of this image is UNVERIFIED: pin the
-    # exact release you test with before sharing this file.
-    image: temporalio/temporal:latest
+    # Dev server with in-memory state.
+    image: temporalio/temporal:1.11.0
     command: ["server", "start-dev", "--ip", "0.0.0.0"]
     ports:
-      - "7233:7233"   # gRPC frontend
-      - "8233:8233"   # web UI (see Temporal docs)
+      - "127.0.0.1:7233:7233"   # gRPC frontend
+      - "127.0.0.1:8233:8233"   # web UI (see Temporal docs)
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   centrifugo:
-    image: centrifugo/centrifugo:v6
+    image: centrifugo/centrifugo:v6.10.6
     command: ["centrifugo", "-c", "/centrifugo/config.json"]
     environment:
       # Secrets and addresses come from env vars (CENTRIFUGO_<OPTION_PATH>).
@@ -43,30 +47,46 @@ services:
       CENTRIFUGO_HTTP_API_KEY: ${CENTRIFUGO_API_KEY:-dev-api-key-change-me}
       CENTRIFUGO_ENGINE_REDIS_ADDRESS: redis://redis:6379
     volumes: ["./centrifugo/config.json:/centrifugo/config.json:ro"]
-    ports: ["8000:8000"]
+    ports: ["127.0.0.1:8000:8000"]
     ulimits:
       nofile: {soft: 262144, hard: 262144}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     depends_on:
       redis: {condition: service_healthy}
 
   nats:
-    image: nats:2-alpine
+    image: nats:2.15.4-alpine
     command: ["-js", "-m", "8222"]
     ports:
-      - "4222:4222"
-      - "8222:8222"
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   minio:
-    # MinIO publishes date-based release tags, not major versions: pin one before sharing.
-    image: minio/minio:latest
+    # minio/minio is no longer pullable. This is Chainguard's build, RELEASE.2026-12-14T00-10-59Z,
+    # pinned by digest because its free tier has no release tags.
+    image: cgr.dev/chainguard/minio@sha256:e4d7e793dd1057d6b5c1157100022f00b3f78ca562aded06e88a6c32f75cb9a6
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-aiplane}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-aiplane-dev-secret}
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes: ["miniodata:/data"]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 volumes:
   pgdata:
