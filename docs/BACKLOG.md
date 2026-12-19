@@ -23,10 +23,10 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
   Note: Opus review findings fixed with tests; the fixes themselves were not re-reviewed.
 - [x] **T9 Persistent stores** (implementer). PostgreSQL implementations of the connection store, manifest approvals, source registry and item state, conversation store, segment store, and tree store. Done: integration tests; row-level security on `tenant_id` for each table.
   Note: Opus review findings fixed with tests; the fixes themselves were not re-reviewed.
-- [ ] **T10 Dockerfiles** (implementer). One slim image per component using its optional-dependency group; non-root user; no build tools in the final layer. Done: images build; each entrypoint runs in its image.
-  Status: written, never built/rendered
-- [ ] **T11 Helm charts** (implementer). One deployment per row of the scaling table in the design doc; KEDA scalers on Temporal queue backlog for workers; HPA for APIs; values files for Azure, AWS and on-premises. Done: `helm lint` and `helm template` clean for all three values files.
-  Status: written, never built/rendered
+- [x] **T10 Dockerfiles** (implementer). One slim image per component using its optional-dependency group; non-root user; no build tools in the final layer. Done: images build; each entrypoint runs in its image.
+  Status: six images build and entrypoints run (arm64, local Docker); PDF models not in the worker image; amd64 not built.
+- [x] **T11 Helm charts** (implementer). One deployment per row of the scaling table in the design doc; KEDA scalers on Temporal queue backlog for workers; HPA for APIs; values files for Azure, AWS and on-premises. Done: `helm lint` and `helm template` clean for all three values files.
+  Status: helm lint and template clean for all three values files, KEDA on and off; never installed on a cluster.
 - [x] **T12 Source sync scheduling** (implementer). A Temporal schedule and workflow that runs `SourceService.sync` per source with the stored cursor. Done: workflow test; a failed sync leaves the cursor unchanged.
   Status: library and tests done; not wired into the worker, blocked on unattended user-token design (architect)
 
@@ -84,6 +84,8 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T42 Channel names for email-style user ids** (architect first). A user id containing `.`, `:`, `*`, `>`, `#` or a space has no user channel, so chat answers and job notifications are not delivered to them. Done: such a user receives both.
 - [ ] **T43 Audience and connector search in artifacts** (architect). Connector search during generation is chosen by the requester's roles, so role-limited organisation content can reach a shared artifact. Done: a decision, and tests for it.
 - [ ] **T44 Orphaned documents after a crash or failed clean-up** (implementer). If the process dies between indexing and recording an item, or a clean-up delete fails, the document stays searchable and `remove` cannot find it. Done: a pending item row or a sweep, with a failing test first.
+- [ ] **T45 PDF models in the worker image** (needs user). Docling downloads its models on first use, so PDF parsing fails when egress is blocked. Default proposed: bake them into the image. Done: a PDF parses in the worker image with no network.
+- [ ] **T46 NATS outage shutdown** (implementer). A worker or bridge that cannot reach NATS takes about two minutes to exit and ignores SIGTERM. Done: exits promptly on SIGTERM.
 
 ## Open decisions that need the user
 
