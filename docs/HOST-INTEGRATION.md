@@ -69,6 +69,14 @@ Rules:
 
 A source with `access_mode: assigned` is readable by the `assigned_principals` given at registration, whatever the source system says. A scheduled sync runs as the application, which may see files the registering user cannot open, so the job API accepts `assigned` only from a user whose verified token carries a role listed in `AIPLANE_SOURCE_ADMIN_ROLES` (comma-separated, empty by default: nobody). That decision is stored on the source. Removing the role or the setting later does not undo it; freeze the source to stop its sync. Without the role, a host can still sync such a source itself, calling `SourceService.sync` when the user asks, with that user's token.
 
+## Connector authorisation callback
+
+For connectors using the authorisation-code flow (`google_workspace`), the connection's `redirect_uri` is a page the host serves:
+
+- It requires the host's sign-in. After signing the user in, it posts `{"state": ..., "code": ...}` from the query string to `POST /v1/connector-authorizations` on the job API with that user's bearer token. 204 means connected; on 400 start again from a new authorize URL.
+- It never logs `state` or `code` (check access logs, analytics and error reporting too) and sends `Referrer-Policy: no-referrer`.
+- A redirect carrying `error=` (the user refused, or the provider failed) sends nothing to aiplane.
+
 ## Correlation id
 
 The chat, job and retrieval APIs accept an `X-Correlation-Id` header. It must match `^[A-Za-z0-9._:-]{1,128}$`, otherwise the request gets 422. aiplane never generates or rewrites it, and sends none if the host sends none. The id is carried into job events, connector audit records and log lines, so a host can follow one request across modules.

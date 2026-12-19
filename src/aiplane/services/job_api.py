@@ -1,7 +1,8 @@
 """Job API process: generation jobs and source endpoints. Run with `python -m aiplane.services.job_api`.
 
 The source routes only register, schedule, freeze and read: ingest and sync run on the ingest
-worker. They are mounted when connector manifests and a platform config are configured.
+worker. They and the connector authorisation route are mounted when connector manifests and a
+platform config are configured.
 """
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from temporalio.client import Client
 from temporalio.service import RPCError, RPCStatusCode
@@ -33,6 +34,7 @@ from .serve import run_api, run_main
 from .settings import Settings
 
 if TYPE_CHECKING:
+    from ..connectors.harness import DefaultConnectorHarness
     from ..core.adapters.registry import HostPorts
     from ..retrieval.sources import RegisteredSource, SourceRef, SourceService
 
@@ -76,6 +78,63 @@ class SourceCreate(BaseModel):
     options: LinkOptions = Field(default_factory=LinkOptions)
 
 
+class AuthorizationComplete(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    state: str = Field(min_length=1, max_length=4096)
+    code: str = Field(min_length=1, max_length=2048)
+
+
+# Room for the largest `state` and `code` the model accepts.
+_MAX_AUTHORIZATION_BODY = 8192
+
+
+def bearer_caller(token_verifier: TokenVerifier) -> Callable[..., Awaitable[tuple[Identity, str]]]:
+    """Dependency giving the verified identity and the token it came from."""
+
+    async def caller(authorization: str | None = Header(default=None)) -> tuple[Identity, str]:
+        if not authorization or not authorization.lower().startswith("bearer "):
+            raise HTTPException(401, "missing bearer token")
+        token = authorization[7:].strip()
+        try:
+            return await token_verifier.verify(token), token
+        except PermissionError:
+            raise HTTPException(401, "invalid token") from None
+
+    return caller
+
+
+def authorization_router(harness: DefaultConnectorHarness, token_verifier: TokenVerifier) -> APIRouter:
+    """The host's signed-in callback page forwards `state` and `code` here; there is no open callback."""
+    router = APIRouter(prefix="/v1/connector-authorizations")
+    signed_in = Depends(bearer_caller(token_verifier))
+
+    @router.post("", status_code=204)
+    async def complete(request: Request, auth: tuple[Identity, str] = signed_in) -> None:
+        # Parsed here because FastAPI's own validation error echoes the input, which holds the code.
+        refused = HTTPException(400, "invalid_authorization")
+        unanswered = HTTPException(502, "the source system did not answer")
+        raw = b""
+        async for chunk in request.stream():  # counted as it arrives: content-length may be absent or wrong
+            raw += chunk
+            if len(raw) > _MAX_AUTHORIZATION_BODY:
+                raise refused
+        try:
+            body = AuthorizationComplete.model_validate_json(raw)
+        except ValidationError:
+            raise refused from None
+        try:
+            await harness.complete_authorization(auth[0], body.state, body.code)
+        except ConnectorDenied:
+            raise refused from None
+        except UpstreamError as exc:
+            raise (refused if exc.status == 400 else unanswered) from None
+        except ConnectorError:
+            raise unanswered from None
+
+    return router
+
+
 def _view(source: RegisteredSource) -> dict[str, Any]:
     ref = source.ref
     return {
@@ -106,17 +165,8 @@ def source_router(
 
     router = APIRouter(prefix="/v1/sources")
 
-    async def caller(authorization: str | None = Header(default=None)) -> tuple[Identity, str]:
-        if not authorization or not authorization.lower().startswith("bearer "):
-            raise HTTPException(401, "missing bearer token")
-        token = authorization[7:].strip()
-        try:
-            return await token_verifier.verify(token), token
-        except PermissionError:
-            raise HTTPException(401, "invalid token") from None
-
     # A default, not a local Annotated alias: postponed annotations cannot resolve a local name.
-    signed_in = Depends(caller)
+    signed_in = Depends(bearer_caller(token_verifier))
 
     async def owned(source_id: str, who: Identity) -> RegisteredSource:
         """The caller's own source, or the same 404 whether it is missing or someone else's."""
@@ -223,7 +273,9 @@ def source_router(
     return router
 
 
-async def _build_sources(res: Resources, ports: HostPorts) -> tuple[SourceService, OpenCheck] | None:
+async def _build_sources(
+    res: Resources, ports: HostPorts
+) -> tuple[tuple[SourceService, OpenCheck], DefaultConnectorHarness] | None:
     if res.settings.connector_manifest_dir is None or res.settings.config_path is None:
         return None
     from ..retrieval.sources import InMemorySourceStore, NamespacedIdentityMap
@@ -239,14 +291,15 @@ async def _build_sources(res: Resources, ports: HostPorts) -> tuple[SourceServic
     service = build_source_service(
         connectors.harness, store, None, ports.document_source, NamespacedIdentityMap()  # type: ignore[arg-type]
     )
-    return service, opening_check(connectors.harness)
+    return (service, opening_check(connectors.harness)), connectors.harness
 
 
 async def build_app(
     settings: Settings, *, temporal: Client | None = None,
     sources: tuple[SourceService, OpenCheck] | None = None,
+    authorizer: DefaultConnectorHarness | None = None,
 ) -> tuple[FastAPI, Resources]:
-    """Test seams: `temporal` (Temporal has no in-memory stand-in) and `sources`."""
+    """Test seams: `temporal` (Temporal has no in-memory stand-in), `sources` and `authorizer`."""
     if settings.mode == "production":
         settings.require(*REQUIRED)
     res = Resources(settings)
@@ -259,10 +312,13 @@ async def build_app(
         client = temporal if temporal is not None else await compose.connect_temporal(res)
         on_created = jobwatch.remember(redis) if redis is not None else None
         app = create_app(client, ports.token_verifier, config, on_job_created=on_created)
-        built = sources if sources is not None else await _build_sources(res, ports)
-        if built is not None:
+        if sources is None and authorizer is None and (made := await _build_sources(res, ports)):
+            sources, authorizer = made
+        if sources is not None:
             admin_roles = frozenset(r.strip() for r in settings.source_admin_roles.split(",") if r.strip())
-            app.include_router(source_router(*built, client, ports.token_verifier, admin_roles))
+            app.include_router(source_router(*sources, client, ports.token_verifier, admin_roles))
+        if authorizer is not None:
+            app.include_router(authorization_router(authorizer, ports.token_verifier))
         add_health_routes(app, res)
         add_correlation(app)
     return app, res

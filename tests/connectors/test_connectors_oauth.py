@@ -26,7 +26,7 @@ from aiplane.connectors.contracts import (
 from aiplane.connectors.egress import client_factory_for
 from aiplane.connectors.errors import UpstreamError
 from aiplane.connectors.manifests import load_manifest
-from aiplane.connectors.oauth import TokenBroker
+from aiplane.connectors.oauth import TokenBroker, peek_state
 from aiplane.connectors.secrets import InMemorySecretStore
 
 CLIENT_ID, CLIENT_SECRET, USER_TOKEN = "app-id-111", "SECRET-VALUE-xyz-987", "eyJ.USER.ASSERTION-abc"
@@ -206,8 +206,8 @@ async def test_authorize_url_has_pkce_state_and_extra_params():
     assert CLIENT_SECRET not in parts.query
 
 
-async def complete(broker, m, c, state, code="CODE-1"):
-    await broker.complete_authorization(m, c, state, code)
+async def complete(broker, m, c, state, code="CODE-1", user="u1"):
+    await broker.complete_authorization(m, c, state, code, user_id=user)
 
 
 async def test_full_auth_code_flow_then_refresh_and_cache():
@@ -257,7 +257,38 @@ async def test_state_tamper_expiry_replay_and_scope():
     _, q2 = parse(await get_authorize(broker, m, c, Identity(tenant_id="t1", user_id="bob", roles=["member"])))
     clock.t += 601
     with pytest.raises(ConnectorDenied):                       # expired
-        await complete(broker, m, c, q2["state"])
+        await complete(broker, m, c, q2["state"], user="bob")
+
+
+async def test_another_user_is_refused_and_the_pending_flow_survives():
+    m, c, broker, idp, _store = g_setup()
+    _, q = parse(await get_authorize(broker, m, c))
+    with pytest.raises(ConnectorDenied):
+        await complete(broker, m, c, q["state"], user="mallory")
+    assert idp.posts == []
+    await complete(broker, m, c, q["state"])
+    assert len(idp.posts) == 1
+
+
+async def test_a_second_broker_completes_and_the_first_cannot_replay():
+    m, c, first, idp, store = g_setup()
+    second = TokenBroker(store, client_factory_for(httpx.MockTransport(idp), public), Clock())
+    _, q = parse(await get_authorize(first, m, c))
+    await complete(second, m, c, q["state"])
+    with pytest.raises(ConnectorDenied):
+        await complete(first, m, c, q["state"])
+    assert len(idp.posts) == 1
+
+
+def test_peek_state_reads_connection_and_user_without_trusting_anything_else():
+    def state(data):
+        return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=") + ".sig"
+
+    assert peek_state(state({"c": "c1", "u": "u1"})) == ("c1", "u1")
+    deep = base64.urlsafe_b64encode(b"[" * 3000).decode() + ".sig"
+    for bad in ("", "garbage", "a.b", "a.b.c", "é.x", deep, state([1]), state({"c": "c1"}),
+                state({"c": 1, "u": "u1"}), state({"c": "c\x001", "u": "u1"})):
+        assert peek_state(bad) is None, bad
 
 
 async def test_state_cannot_cross_tenant():
