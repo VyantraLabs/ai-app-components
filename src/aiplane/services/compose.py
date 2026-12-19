@@ -591,11 +591,18 @@ async def build_genflow_deps(res: Resources) -> GenflowDeps:
         cache = PostgresActivityCache(pool)
         trees = PostgresTreeStore(connection_factory=pool.connection)
         segments = PostgresSegmentStore(connection_factory=pool.connection)
+    _tool_provider(ports, res.connectors)  # only for its "both configured" refusal; host tools are chat only
+    tools = None
+    if res.connectors is not None:  # artifacts are shared: never the interactive harness here
+        from ..connectors.tools import ConnectorToolProvider
+
+        c = res.connectors
+        tools = ConnectorToolProvider(c.harness.generation_view(), c.manifests, c.connections)
     return GenflowDeps(
         llm=llm, limiter=limiter, config=config, bus=bus,
         documents=ports.document_source, results=ports.result_sink, notifications=ports.notification_sink,
         ingestor=RetrievalIngestor(retrieval), retriever=retrieval, cache=cache,
-        transcripts=SegmentTranscripts(segments), trees=trees, tools=_tool_provider(ports, res.connectors),
+        transcripts=SegmentTranscripts(segments), trees=trees, tools=tools,
         extractors=packs.extractors, item_sources=packs.item_sources,
     )
 

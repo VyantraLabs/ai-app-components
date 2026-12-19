@@ -8,6 +8,7 @@ from e2e.test_e2e_scheduled_sync import SECRETARY, World
 from genflow.fake_temporal import FakeTemporalClient
 from temporalio.testing import ActivityEnvironment
 
+from aiplane.connectors.harness import GenerationHarness
 from aiplane.core.adapters.memory import InMemoryDocumentSource
 from aiplane.core.ports import (
     DocumentSource,
@@ -187,7 +188,9 @@ async def test_insights_and_source_sync_share_one_connectors_instance(dev_settin
     settings = dev_settings(connector_manifest_dir=m365_manifests)
     [deps], res = await worker.build(settings, "all", temporal=FakeTemporalClient())
     [connectors] = built
-    assert deps.tools is connectors.tools and harnesses == [connectors.harness]
+    # generation gets the restricted view of that harness, never the interactive one the chat API uses
+    assert isinstance(deps.tools._harness, GenerationHarness) and deps.tools._harness._harness is connectors.harness
+    assert harnesses == [connectors.harness]
     await res.aclose()
 
 
@@ -203,7 +206,7 @@ class HostTools:
 
 
 @pytest.mark.parametrize("with_connectors", [False, True])
-async def test_a_host_tool_provider_is_used_alone_and_refused_beside_connectors(
+async def test_a_host_tool_provider_never_feeds_generation_and_is_refused_beside_connectors(
     dev_settings, m365_manifests, monkeypatch, with_connectors
 ):
     real, host = compose.build_host_ports, HostTools()
@@ -217,5 +220,5 @@ async def test_a_host_tool_provider_is_used_alone_and_refused_beside_connectors(
         with pytest.raises(SettingsError, match="use one of them"):
             await compose.build_genflow_deps(res)
     else:
-        assert (await compose.build_genflow_deps(res)).tools is host
+        assert (await compose.build_genflow_deps(res)).tools is None  # host tools are chat only
     await res.aclose()

@@ -154,6 +154,20 @@ personas:
       You are a compliance advisor to a board. Point out regulatory and policy
       obligations and gaps. Use only the provided evidence and cite it as [E1], [E2].
       If the evidence does not answer the question, say so plainly.
+  # Example of connector search in insight generation. No shipped manifest offers an organisation-identity
+  # search, so the deployment must add one named `knowledge_base` (auth_mode api_key or service_account,
+  # with a `search` operation), approve it, and add a connection with settings.shared_in_artifacts: true.
+  - persona_id: research
+    name: Research Advisor
+    status: published
+    version: "1"
+    model_tier: large
+    retrieval_profile: {k: 8, use_parent: true, connector_tools: true}
+    allowed_tools: [knowledge_base.search]
+    system_prompt: >-
+      You are a research advisor to a board. Relate the documents to what the organisation
+      already knows. Use only the provided evidence and cite it as [E1], [E2]. If the
+      evidence does not answer the question, say so plainly.
 
 prompts:
   agenda: >-

@@ -202,6 +202,14 @@ The interactive harness refuses app-only connections. Only `harness.scheduled_vi
 
 These manifests fail conformance by design, and the approval path for them is undecided, so they cannot be approved yet. See `docs/DECISIONS.md`, 2026-12-19.
 
+## Connectors in artifact generation
+
+An artifact is visible to every reader of its session, so generation uses `harness.generation_view()` instead of the interactive harness. It accepts a connection only if the manifest authenticates as the organisation (`api_key`, or `service_account` with no per-user grant) and the connection has `settings.shared_in_artifacts: true` (the boolean). A tenant administrator sets that flag, and by doing so states that anything the connection can search may appear in an artifact. Delegated-user connections are always refused. Only `search` operations run, no user token is used, and roles, persona, approval, rate limit, circuit breaker and audit apply as in chat. Chat ignores the flag.
+
+Before flagging an `api_key` connection, check whose key it is. If it is one person's personal token, the flag puts that person's access into artifacts. Artifact readers may also lack the connection's `allowed_roles`: roles are checked for the user who runs generation, not for who reads the result. Setting the flag is the administrator's statement that both are acceptable.
+
+A `service_account` connection stays refused in chat even when flagged. An `api_key` connection with `allowed_roles` is usable in both.
+
 ## Conformance kit
 
 ```python

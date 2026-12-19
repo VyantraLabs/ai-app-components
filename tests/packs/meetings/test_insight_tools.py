@@ -8,9 +8,11 @@ import re
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 from temporalio.testing import ActivityEnvironment
 
+from aiplane.connectors.contracts import ConnectorManifest, OperationSpec
 from aiplane.connectors.tools import ConnectorToolProvider
 from aiplane.core.models import Citation, Passage, Persona
 from aiplane.core.ports import Tool
@@ -43,17 +45,30 @@ def cite_everything(stack):
     override(stack, "insights", reply)
 
 
-def connect(stack, *, connections=None):
-    manifest, graph, broker = m365_manifest(), Graph(), StubBroker()
-    harness, audit, registry, store = build(manifest, graph, connections=connections, broker=broker)
-    stack.deps.tools = ConnectorToolProvider(harness, registry, store)
+def org_manifest():
+    """m365 search under the organisation's identity; only that may feed a shared artifact."""
+    base = m365_manifest()
+    oauth = base.oauth.model_copy(update={"flow": "client_credentials"})
+    return base.model_copy(update={"auth_mode": "service_account", "oauth": oauth})
+
+
+def shared(manifest, **kw):
+    return conn(manifest, shared_in_artifacts=True, **kw)
+
+
+def connect(stack, *, manifest=None, connections=None):
+    manifest, graph, broker = manifest or org_manifest(), Graph(), StubBroker()
+    harness, audit, registry, store = build(
+        manifest, graph, connections=connections or [shared(manifest)], broker=broker
+    )
+    stack.deps.tools = ConnectorToolProvider(harness.generation_view(), registry, store)
     return graph, audit, broker
 
 
-async def generate(acts, stack, *, user="u1", roles=("member",), summaries=None):
+async def generate(acts, stack, *, user="u1", roles=("member",), summaries=None, persona="tooled"):
     await ActivityEnvironment().run(acts.fetch_and_parse, TENANT, "docA")
     return await ActivityEnvironment().run(
-        acts.map_item, TENANT, SESSION, "insights", INSIGHTS, "tooled", ITEM, ["docA"], summaries, user,
+        acts.map_item, TENANT, SESSION, "insights", INSIGHTS, persona, ITEM, ["docA"], summaries, user,
         None if roles is None else list(roles),
     )
 
@@ -89,7 +104,7 @@ async def test_tool_passage_is_cited_and_audited_for_the_requester(acts, stack):
 )
 async def test_no_connector_call(acts, stack, persona, connection, call):
     add_persona(stack, **persona)
-    graph, audit, _ = connect(stack, connections=[conn(m365_manifest(), **connection)])
+    graph, audit, _ = connect(stack, connections=[shared(org_manifest(), **connection)])
     art = await generate(acts, stack, **call)
     assert graph.requests == [] and audit.records == []
     assert external(art) == [] and art.content["tool_errors"] == []
@@ -98,12 +113,42 @@ async def test_no_connector_call(acts, stack, persona, connection, call):
 @pytest.mark.parametrize(("user", "role", "connection"), [("u1", "member", "c1"), ("u2", "admin", "c2")])
 async def test_each_user_searches_only_their_connections(acts, stack, user, role, connection):
     add_persona(stack)
-    manifest = m365_manifest()
+    manifest = org_manifest()
     _, audit, _ = connect(stack, connections=[
-        conn(manifest), conn(manifest, cid="c2", roles=("admin",)),
+        shared(manifest), shared(manifest, cid="c2", roles=("admin",)),
     ])
     await generate(acts, stack, user=user, roles=(role,))
     assert [(r.user_id, r.connection_id) for r in audit.records] == [(user, connection)]
+
+
+@pytest.mark.parametrize("delegated", [True, False], ids=["delegated", "unflagged"])
+async def test_generation_never_searches_an_unshared_connection(acts, stack, delegated):
+    add_persona(stack)
+    manifest = m365_manifest() if delegated else org_manifest()
+    row = shared(manifest) if delegated else conn(manifest)
+    graph, audit, broker = connect(stack, manifest=manifest, connections=[row])
+    art = await generate(acts, stack)
+    assert graph.requests == [] and broker.calls == [] and audit.records == []
+    assert external(art) == [] and art.content["tool_errors"] == []
+
+
+async def test_the_pack_example_persona_searches_the_shared_knowledge_base(acts, stack):
+    manifest = ConnectorManifest(
+        name="knowledge_base", version="1", binding="rest", auth_mode="api_key",
+        base_url="https://kb.example.com", allowed_hosts=["kb.example.com"],
+        operations=[OperationSpec(
+            name="search", kind="search", binding_config={"path": "/search"},
+            input_schema={"type": "object", "additionalProperties": False,
+                          "properties": {"query": {"type": "string"}}},
+        )],
+    )
+    harness, audit, registry, store = build(
+        manifest, lambda request: httpx.Response(200, json={}), connections=[shared(manifest)]
+    )
+    stack.deps.tools = ConnectorToolProvider(harness.generation_view(), registry, store)
+    art = await generate(acts, stack, persona="research")
+    assert [(r.connector, r.operation, r.outcome) for r in audit.records] == [("knowledge_base", "search", "ok")]
+    assert art.content["tool_errors"] == []
 
 
 async def test_cached_model_reply_does_not_cache_tool_results(acts, stack):
