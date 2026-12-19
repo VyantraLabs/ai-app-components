@@ -9,7 +9,7 @@ Names come from `aiplane.core.events`: `{namespace}:{tenant}.{session}[.{suffix}
 
 | class | namespace | history / recovery | used for |
 |---|---|---|---|
-| durable | `durable` | history 2000 messages, 12h, recovery and positioning forced | transcript, chat, slides, insights, per-user job notifications (`durable:{tenant}.user.{user}`) |
+| durable | `durable` | history 2000 messages, 12h, recovery and positioning forced | session updates named by the pack's role suffixes (the meetings pack uses transcript, chat, slides, insights), per-user job notifications (`durable:{tenant}.user.{user}`) |
 | ephemeral | `ephemeral` | none | interim captions, presence, chat tokens |
 
 Neither namespace allows client publish, and neither allows subscribing without a token
@@ -24,7 +24,7 @@ configuration (a domain pack supplies `realtime.role_suffixes`).
 - `RealtimeTokenIssuer(secret, ttl_s=900, clock)`: `connection_token(identity)` (HS256, `sub`, `iat`, `exp`),
   `allowed_channels(identity, session_id)`, `subscription_token(identity, channel, session_id=None)`
   (claims `sub`, `channel`, `iat`, `exp`; `PermissionError` outside tenant or policy). The host's login or
-  "join meeting" endpoint calls these and returns tokens plus the channel list. Ids containing `. : * > #` or spaces are rejected by `core.events`.
+  host's session-join endpoint calls these and returns tokens plus the channel list. Ids containing `. : * > #` or spaces are rejected by `core.events`.
 - `RealtimePublisher(api_url, api_key, transport=None)`: `publish`, `publish_durable`, `publish_ephemeral`,
   `notify_user`. Each publish wraps the payload in an `Envelope`, sends `POST {api_url}/api/publish` with the
   `X-API-Key` header and a per-call `idempotency_key` reused on retries. Retries (3 attempts, 0.2s then 0.4s backoff,
@@ -42,11 +42,10 @@ configuration (a domain pack supplies `realtime.role_suffixes`).
 2. Reconnect with exponential backoff and jitter (the Centrifugo SDKs do this by default; keep it on).
 3. Recovery by stream offset is automatic in Centrifugo SDKs for `durable` channels. When a subscribed event reports
    `recovered: false` (history expired or too many missed messages), the client MUST refetch state from the host API
-   (transcript so far, slides, chat) and then continue from live messages. Ephemeral channels are never recovered.
+   (the session state the host serves) and then continue from live messages. Ephemeral channels are never recovered.
 4. De-duplicate by `segment_id` / message id: the same item can arrive from recovery and from the refetch.
-5. Never publish from the client. Presenter commands: client -> host API (authorised, validated) -> host publishes
-   to `durable:{tenant}.{session}.slides` (or relevant suffix) -> all clients, including the presenter, update from the
-   published event.
+5. Never publish from the client. Client commands: client -> host API (authorised, validated) -> host publishes
+   to `durable:{tenant}.{session}.{suffix}` -> all clients, including the sender, update from the published event.
 
 ## Envoy route notes
 
