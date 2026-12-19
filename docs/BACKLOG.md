@@ -71,8 +71,9 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T28 Conformance profile for app-only manifests** (implementer). Decision point 5. Done: both shipped app-only manifests pass the `scheduled` profile; docs updated.
 - [ ] **T29 Sync correctness bugs** (implementer). A sync already running must not undo a freeze on its source; the PostgreSQL source store must keep a source's status. Done: a failing test first for each.
 - [ ] **T30 Google authorisation completion** (implementer). An endpoint that receives the authorisation callback and calls the broker's completion step, with state verification. Done: API test of the full flow against the fake provider; a tampered or replayed state is refused.
-- [ ] **T31 Memory limits for PowerPoint and Word files** (implementer). The same XML element and expansion caps the spreadsheet parser has. Done: crafted-file tests; a note in `docs/SOURCES.md` on the limits and that a heavily formatted real file can hit them.
+- [x] **T31 Memory limits for PowerPoint and Word files** (implementer). The same XML element and expansion caps the spreadsheet parser has. Done: crafted-file tests; a note in `docs/SOURCES.md` on the limits and that a heavily formatted real file can hit them.
 - [ ] **T32 Housekeeping** (chore). Remove merged squad worktrees under `.claude/worktrees/` with `git worktree remove`; add to `deploy/README.md`: roll out workers before the job API.
+- [ ] **T38 Table expansion limits for Word and PowerPoint** (architect first: the limit). A small file within the current caps can still exhaust memory through `w:gridSpan` or a very large table grid. Done: crafted-file tests for `DocxParser`, `PptxParser` and `DoclingParser`.
 
 
 ## Open decisions that need the user
