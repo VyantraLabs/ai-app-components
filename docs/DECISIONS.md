@@ -485,3 +485,9 @@ Reverse if: missing content becomes a complaint, or very large audiences make pe
 ## 2026-12-20 Source removal status (T39)
 
 Source status `removing` is permanent and is set before documents are deleted. `SourceStore.put_item` writes only for an existing source that is not being removed. Upgrade all workers and the job API before relying on this: old workers can still write a removed source back.
+
+## 2026-12-20 Compose MinIO image (T4)
+
+Context: `minio/minio` could no longer be pulled (the registry denies `minio/minio:latest`).
+Decision: `deploy/compose` uses Chainguard's MinIO build, pinned by digest in `docker-compose.yml`.
+Consequences: a new MinIO release needs a new digest, chosen by hand.
