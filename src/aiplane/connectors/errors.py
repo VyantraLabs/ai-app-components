@@ -38,3 +38,7 @@ class ManifestNotApproved(ConnectorDenied):
 
 class ManifestChanged(ConnectorDenied):
     """The manifest differs from the approved, pinned definition."""
+
+
+class StateRefused(ConnectorDenied):
+    """An authorization state that is forged, foreign, expired or already used."""

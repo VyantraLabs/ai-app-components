@@ -68,14 +68,13 @@ def _build_source_sync(res: Resources, deps: GenflowDeps) -> tuple[list[type], l
     connectors = res.connectors
     if connectors is None:
         return [], []
-    from ..retrieval.sources import InMemorySourceStore, StaticIdentityMap
+    from ..retrieval.sources import InMemorySourceStore, NamespacedIdentityMap
     from ..retrieval.sources.pgstore import PostgresSourceStore
 
     store = (
         PostgresSourceStore(connection_factory=res.pg_pool.connection) if res.pg_pool else InMemorySourceStore()
     )
-    log.warning("no identity map is configured: access mirrored from a source is visible to nobody")
-    return source_sync(connectors.harness, store, deps.retriever, deps.documents, StaticIdentityMap())
+    return source_sync(connectors.harness, store, deps.retriever, deps.documents, NamespacedIdentityMap())
 
 
 async def _check_mcp(connectors: compose.Connectors, settings: Settings) -> None:

@@ -29,10 +29,12 @@ def test_every_env_var_maps_to_its_field():
         "AIPLANE_CENTRIFUGO_API_URL": "http://centrifugo", "AIPLANE_CENTRIFUGO_API_KEY": "cf-key",
         "AIPLANE_WORKER_MAX_CONCURRENT_ACTIVITIES": "16", "AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INTERACTIVE_S": "60",
         "AIPLANE_WORKER_GRACEFUL_SHUTDOWN_BULK_S": "61", "AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INGEST_S": "62",
+        "AIPLANE_SOURCE_ADMIN_ROLES": "kb-owner,source-admin",
     }
     s = load_settings(env)
     assert (s.mode, s.log_level, s.http_port, s.health_port) == ("dev", "DEBUG", 9000, 9001)
     assert s.connector_approval_ttl_s == 5.0 and s.connector_mcp_check_interval_s == 90.0
+    assert s.source_admin_roles == "kb-owner,source-admin" and Settings().source_admin_roles == ""
     assert s.config_path == Path("/etc/aiplane/config.yaml") and s.connector_manifest_dir == Path("/etc/aiplane/connectors")
     assert (s.secret_store, s.pg_pool_max, s.embedding_dim) == ("vault", 3, 1536)
     assert (s.secret_store_prefix, s.secret_store_azure_vault_url, s.secret_store_aws_region) == ("prod-eu", "https://kv", "eu-west-1")

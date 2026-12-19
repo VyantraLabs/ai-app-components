@@ -53,9 +53,10 @@ from .errors import (
     InvalidArguments,
     ManifestChanged,
     RateLimitExceeded,
+    StateRefused,
     UpstreamError,
 )
-from .oauth import TokenSource
+from .oauth import TokenSource, peek_state
 from .registry import ConnectionStore, ManifestRegistry
 
 log = logging.getLogger("aiplane.connectors.harness")
@@ -200,6 +201,34 @@ class DefaultConnectorHarness:
             user_token=user_token, confirmation=confirmation, persona_allowed=persona_allowed,
             include_raw=include_raw,
         )
+
+    async def complete_authorization(self, identity: Identity, state: str, code: str) -> None:
+        """Finish the caller's own authorisation-code flow. One audit record, never the state or the code."""
+        started = self._clock()
+        seen: dict[str, Any] = {"connector": "", "kind": None}
+        connection_id, outcome, detail = "", "error", "cancelled"  # what stands if neither branch below runs
+        try:
+            claimed = peek_state(state)
+            if claimed is None:
+                raise StateRefused("invalid authorization state")
+            if claimed[1] != identity.user_id:
+                raise _Deny("user_mismatch")  # the claimed connection id is unverified: not audited
+            connection_id = claimed[0]
+            conn, manifest = await self._admit_user(identity, connection_id, "authorize", None, None, seen)
+            if manifest.oauth is None or manifest.oauth.flow != "auth_code":
+                raise StateRefused("invalid authorization state")
+            await self._broker.complete_authorization(manifest, conn, state, code, user_id=identity.user_id)
+            outcome, detail = "ok", "ok"
+        except Exception as exc:
+            outcome, detail = self._classify(exc)
+            outcome = "error" if outcome == "timeout" else outcome
+            detail = "state_refused" if isinstance(exc, StateRefused) else detail
+            if isinstance(exc, ConnectorError):
+                raise
+            log.error("connector internal error type=%s", type(exc).__name__)
+            raise ConnectorError("connector internal error") from None
+        finally:
+            await self._record(identity, connection_id, "authorize", seen, args_hash({}), outcome, detail, 0, started)
 
     async def _invoke(
         self, admit: Admit, identity: Identity, connection_id: str, operation: str, args: dict[str, Any], *,

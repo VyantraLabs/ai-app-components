@@ -37,25 +37,45 @@ Document mapping keys: `table`, `tenant_column`, `doc_column`, `filename_column`
 
 ## Identity
 
-Identity is whatever the identity provider issues. The host passes the provider's ids through: the user's id and the group ids the provider says the user belongs to. There is no mapping table from the host's users or groups to aiplane's.
+Identity is whatever the identity provider issues. The host passes the provider's ids through; there is no mapping table from users or groups of the source to the host's. `TokenVerifier` returns the `Identity`. `PrincipalResolver.principals(tenant_id, user_id)` returns the strings the search filters on. Access mirrored from a source is stored under the same strings (`NamespacedIdentityMap`, the default in the job API and the ingest worker), so content is findable only if the resolver returns them.
 
-What the code does today:
+For a user who signs in with Microsoft Entra:
 
-- `TokenVerifier` returns the `Identity`; `PrincipalResolver` returns the principal strings that the search filters on.
-- Access mirrored from a source is mapped by `StaticIdentityMap`. The job API and the worker create it with no entries, so mirrored access reaches nobody (the worker logs this at start-up).
-- `NamespacedIdentityMap` does not exist yet. Until T27 builds it, nothing in the platform matches a source's grant to a user.
+| string | one for | value |
+|---|---|---|
+| `entra:user:<object id>` | the user | the token's `oid` claim (not `sub`, not the email) |
+| `entra:group:<object id>` | each group the user belongs to | the group object ids of the `groups` claim; when the token omits the claim (too many groups), the host reads them from Microsoft Graph |
+| `entra:domain:<value>` | only a member whose token `tid` is the connection's directory, not a guest (for example by the `acct` claim) | the connection's `settings.domain`, else its `settings.entra_tenant` (`settings.domain` is ignored when `entra_tenant` is `common`, `organizations` or `consumers`); the values `organization`, `common`, `organizations` and `consumers` name no single directory and match nobody |
 
-Target (T27, not yet in code): a source's grant carries its provider prefix, and the host's `PrincipalResolver` returns the same strings for the signed-in user:
+For a user who signs in with Google:
 
-| source grant | principal string |
-|---|---|
-| Entra user | `entra:user:<object id>` |
-| Entra group | `entra:group:<object id>` |
-| Google user | `google:user:<email>` |
-| Google group | `google:group:<email>` |
-| Google domain | `google:domain:<domain>` |
+| string | one for | value |
+|---|---|---|
+| `google:user:<email>` | the user | the account's email address |
+| `google:group:<email>` | each group the user belongs to | the group's email address, read by the host from the Google directory |
+| `google:domain:<domain>` | the account's Workspace domain | for example `example.com`; none for a consumer account |
 
-"Anyone with the link" grants never widen access to the whole tenant on their own.
+Rules:
+
+- Matching is exact and case-sensitive. Use each id as the provider issues it.
+- Email matching is case-sensitive too: a `google:` email that differs only in capitals from the one the source reports matches nothing.
+- `entra:domain:` is what a Microsoft "people in your organisation" link grants; `google:domain:` is what a Drive domain permission grants.
+- "Anyone with the link" grants never widen access to the whole tenant on their own.
+- A grant that names something the provider's token cannot (a SharePoint site group or site user id, a Microsoft user known only by email) matches nobody. So does a grant reported by a connector other than `m365`, `m365_app`, `google_workspace` or `google_workspace_app`.
+- A user with both providers gets the strings of both.
+- A host whose principals do not follow this convention builds its own `SourceService` with `StaticIdentityMap` or its own `IdentityMap`. The shipped job API and worker always use `NamespacedIdentityMap`.
+
+## Sources with assigned access
+
+A source with `access_mode: assigned` is readable by the `assigned_principals` given at registration, whatever the source system says. A scheduled sync runs as the application, which may see files the registering user cannot open, so the job API accepts `assigned` only from a user whose verified token carries a role listed in `AIPLANE_SOURCE_ADMIN_ROLES` (comma-separated, empty by default: nobody). That decision is stored on the source. Removing the role or the setting later does not undo it; freeze the source to stop its sync. Without the role, a host can still sync such a source itself, calling `SourceService.sync` when the user asks, with that user's token.
+
+## Connector authorisation callback
+
+For connectors using the authorisation-code flow (`google_workspace`), the connection's `redirect_uri` is a page the host serves:
+
+- It requires the host's sign-in. After signing the user in, it posts `{"state": ..., "code": ...}` from the query string to `POST /v1/connector-authorizations` on the job API with that user's bearer token. 204 means connected; on 400 start again from a new authorize URL.
+- It never logs `state` or `code` (check access logs, analytics and error reporting too) and sends `Referrer-Policy: no-referrer`.
+- A redirect carrying `error=` (the user refused, or the provider failed) sends nothing to aiplane.
 
 ## Correlation id
 

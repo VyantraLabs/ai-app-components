@@ -99,15 +99,18 @@ class SourceService:
     # ------------------------------------------------------------ register
 
     async def register(
-        self, ref: SourceRef, identity: Identity, user_token: str | None = None
+        self, ref: SourceRef, identity: Identity, user_token: str | None = None, *,
+        schedule_assigned: bool = False,
     ) -> RegisteredSource:
+        """`schedule_assigned` lets a scheduled sync serve this assigned source. Pass it only after
+        checking the registrar's verified roles; never copy it from a request."""
         validate_ref(ref)
         adapter = self._adapter(ref)
         # With the caller's own identity and token: what the user cannot open is refused here.
         await adapter.resolve(ref, identity, user_token)
         source = RegisteredSource(
             source_id=self._new_id(), tenant_id=identity.tenant_id, ref=ref,
-            registered_by=identity.user_id,
+            registered_by=identity.user_id, schedule_assigned=schedule_assigned,
             frozen_at=self._clock() if ref.frozen else None,
             status="frozen" if ref.frozen else "active",
         )
@@ -155,6 +158,19 @@ class SourceService:
             return []
         return list(info.principals) or [NOBODY]
 
+    # ------------------------------------------------------------ freeze
+
+    async def _frozen_meanwhile(self, source: RegisteredSource) -> bool:
+        """Read from the store: `freeze` may have run since this sync loaded `source`."""
+        # shortcut: not atomic with the write that follows, so a freeze landing during one item's
+        # indexing or deletion does not stop that item; closing it needs a lock shared with freeze.
+        current = await self._store.get_source(source.tenant_id, source.source_id)
+        return current is not None and current.frozen_at is not None
+
+    @staticmethod
+    def _held(key: str, name: str = "") -> ItemResult:
+        return ItemResult(item_key=key, name=name, status="unchanged", detail="frozen")
+
     # ------------------------------------------------------------ item pipeline
 
     async def _index_item(
@@ -164,6 +180,8 @@ class SourceService:
         ref = source.ref
         prior = await self._store.get_item(source.tenant_id, source.source_id, item.item_key)
         try:
+            if await self._frozen_meanwhile(source):
+                return self._held(item.item_key, item.name)
             blob = await self._adapter(ref).fetch(item, ref, identity, user_token)
             doc_id = doc_id_for(source.tenant_id, source.source_id, item.item_key)
             blob = blob.model_copy(update={
@@ -173,11 +191,15 @@ class SourceService:
             })
             decision = await self._intake.check(blob)
             if not decision.ok:
+                if await self._frozen_meanwhile(source):
+                    return self._held(item.item_key, item.name)
                 if prior is not None:  # do not keep serving content that no longer passes
                     await self._retrieval.delete_document(source.tenant_id, doc_id)
                     await self._store.delete_item(source.tenant_id, source.source_id, item.item_key)
                 return ItemResult(item_key=item.item_key, name=item.name, status="rejected", detail=decision.reason)
             acl = await self._effective_acl(source, item, identity, user_token, report)
+            if await self._frozen_meanwhile(source):
+                return self._held(item.item_key, item.name)
             await self._retrieval.ingest(self._with_acl(blob, acl))
             await self._store.put_item(source.tenant_id, source.source_id, ItemState(
                 item_key=item.item_key, doc_id=doc_id, etag=item.etag, principals=acl, item=item,
@@ -193,6 +215,8 @@ class SourceService:
 
     async def _delete_item(self, source: RegisteredSource, key: str) -> ItemResult:
         try:
+            if await self._frozen_meanwhile(source):
+                return self._held(key)
             state = await self._store.get_item(source.tenant_id, source.source_id, key)
             if state is not None:
                 await self._retrieval.delete_document(source.tenant_id, state.doc_id)
@@ -236,6 +260,9 @@ class SourceService:
             return None
 
     async def _finish(self, source: RegisteredSource, report: SourceIngestReport, cursor: str | None) -> None:
+        if await self._frozen_meanwhile(source):
+            report.frozen = True
+            return
         failed = report.count("failed") > 0
         if not failed and cursor is not None:
             source.cursor = cursor

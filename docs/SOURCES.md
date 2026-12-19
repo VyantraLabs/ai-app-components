@@ -30,7 +30,8 @@ replaces), opaque and tenant-scoped.
 | `collection_id`, `frozen` | collection for retrieval scoping; register already frozen |
 
 Allowed modes: upload = mirror or assigned; link = all three; storage and connector = assigned only
-(rejected at registration otherwise).
+(rejected at registration otherwise). A scheduled sync serves an assigned source only when server code registered it with
+`register(..., schedule_assigned=True)` after checking the registrar's roles (`AIPLANE_SOURCE_ADMIN_ROLES`).
 
 Link routing uses the parsed hostname and exact-suffix matching: `*.sharepoint.com`, `onedrive.live.com`,
 `1drv.ms` go to `m365`; `docs.google.com`, `drive.google.com` to `google_workspace`. Only https, default
@@ -40,7 +41,7 @@ port, no userinfo. `sharepoint.com.evil.example` and the bare apex `sharepoint.c
 
 | mode | indexed ACL | refreshed | cost | exposure after a revocation at the source |
 |---|---|---|---|---|
-| `mirror` | source grants mapped through `IdentityMap` | every `sync` (even when content is unchanged) | one `permissions` call per item per sync | until the next sync |
+| `mirror` | source grants mapped through `IdentityMap` (the services use `NamespacedIdentityMap`) | every `sync` (even when content is unchanged) | one `permissions` call per item per sync | until the next sync |
 | `verify_at_query` | same as mirror | every sync, plus a live check on each returned document (TTL cache, default 30 s) | adds source calls on the query path | the cache TTL; any error drops the passage |
 | `assigned` | `assigned_principals` | never changes | none | n/a (the host owns the rule) |
 
@@ -49,7 +50,8 @@ Rules that apply to the mirror modes:
   so an unmapped source must produce an invisible document, never a visible one.
 - `anyone` grants are never mapped to tenant-wide automatically; they are reported (`anyone_link_not_widened`
   warning) and give nobody access. `options.allow_anyone_links=True` makes them tenant-wide (never cross-tenant).
-- `domain` maps to `StaticIdentityMap(domain_principal=...)` if set, otherwise it is unmapped.
+- `NamespacedIdentityMap` prefixes each id with its provider (`entra:group:<id>`, `google:domain:<domain>`; see
+  `docs/HOST-INTEGRATION.md`). With `StaticIdentityMap`, `domain` maps to `domain_principal` if set, otherwise it is unmapped.
 - Unmapped users and groups are reported, not guessed.
 - If reading access fails during sync, the previous ACL is kept and the item is reported `failed`: a
   transient error neither widens nor blanks access.
@@ -83,6 +85,9 @@ lets it through.
 - The cursor is stored only when no item failed. A baseline cursor is read before the first ingest.
 - `freeze`: sets `frozen_at`; `sync` and `ingest` return `frozen=True` and touch nothing. The index keeps the
   last state (including its ACL), so a frozen source no longer reflects revocations: use it for snapshots.
+  Freezing is permanent: the stores never clear it. A sync already running stops changing the index
+  (its remaining items report `unchanged` with detail `frozen`), except that an item being indexed or
+  deleted at the moment of the freeze is still completed.
 - Every method checks the tenant and raises `KeyError` for another tenant's source id, same as not found.
 
 ## Not verified / not done

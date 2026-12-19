@@ -29,7 +29,11 @@ from aiplane.genflow.policies import (
 from aiplane.genflow.ports import ActivityCache, Ingestor, TranscriptSource, TreeStore
 from aiplane.genflow.source_sync import SourceSyncWorkflow
 from aiplane.limiter import TokenLimiter
-from aiplane.retrieval.sources import SourceRef, StaticIdentityMap
+from aiplane.retrieval.sources import (
+    NamespacedIdentityMap,
+    SourceRef,
+    StaticIdentityMap,
+)
 from aiplane.services import compose, worker
 from aiplane.services.compose import Resources
 from aiplane.services.settings import SettingsError
@@ -272,3 +276,15 @@ async def test_an_ingest_worker_without_connectors_says_it_checks_nothing(dev_se
     _, res = await worker.build(dev_settings(), pool, temporal=FakeTemporalClient())
     await res.aclose()
     assert ("MCP manifests are not checked" in caplog.text) == warns
+
+
+async def test_the_ingest_worker_maps_identities_by_the_naming_convention(
+    dev_settings, m365_manifests, monkeypatch, caplog,
+):
+    seen = []
+    monkeypatch.setattr(worker, "source_sync", lambda *args: seen.append(args[-1]) or ([], []))
+    monkeypatch.setattr(worker, "build_workers", lambda *args: [])
+    _, res = await worker.build(
+        dev_settings(connector_manifest_dir=m365_manifests), "ingest", temporal=FakeTemporalClient())
+    await res.aclose()
+    assert [type(m) for m in seen] == [NamespacedIdentityMap] and "identity map" not in caplog.text

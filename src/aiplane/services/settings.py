@@ -54,6 +54,7 @@ class Settings(BaseModel):
     connector_manifest_dir: Path | None = None
     connector_approval_ttl_s: float = 60.0
     connector_mcp_check_interval_s: float = 3600.0
+    source_admin_roles: str = ""  # comma-separated roles that may schedule sources with assigned access
     secret_store: Literal["env", "file", "azure_keyvault", "aws_secrets_manager", "vault"] = "env"
     secret_file_path: Path | None = None
     secret_store_prefix: str | None = None
@@ -110,6 +111,7 @@ _TABLE: tuple[tuple[str, str, Callable[[str], Any], str], ...] = (
     ("connector_manifest_dir", "AIPLANE_CONNECTOR_MANIFEST_DIR", Path, "a path"),
     ("connector_approval_ttl_s", "AIPLANE_CONNECTOR_APPROVAL_TTL_S", float, "a number"),
     ("connector_mcp_check_interval_s", "AIPLANE_CONNECTOR_MCP_CHECK_INTERVAL_S", _interval, "a number above 0"),
+    ("source_admin_roles", "AIPLANE_SOURCE_ADMIN_ROLES", str, "a comma-separated list of roles"),
     (
         "secret_store", "AIPLANE_SECRET_STORE",
         _choice("env", "file", "azure_keyvault", "aws_secrets_manager", "vault"),

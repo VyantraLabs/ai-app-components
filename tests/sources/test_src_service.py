@@ -263,6 +263,54 @@ async def test_frozen_source_is_untouched(world):
     assert frozen_at_reg.frozen_at is not None
 
 
+def freeze_during(world, monkeypatch, source_id, method):
+    """Freeze the source while the sync is inside the given adapter call."""
+    adapter = world.adapters["link"]
+    real = getattr(adapter, method)
+
+    async def call(*args):
+        result = await real(*args)
+        await world.service.freeze(source_id, ALICE)
+        return result
+
+    monkeypatch.setattr(adapter, method, call)
+
+
+async def assert_stayed_frozen(world, source_id, report):
+    got = await world.service.get(source_id, ALICE)
+    assert report.frozen and not report.cursor_stored
+    assert got.status == "frozen" and got.frozen_at == world.now
+    assert await world.has(ALICE, "revenue grew") and await world.has(ALICE, "cyber risk")
+
+
+async def test_freeze_during_listing_stops_the_running_sync(world, monkeypatch):
+    src, _ = await registered(world)
+    world.harness.update("f1", md("Revenue shrank in cloud"), "e-f1-2")
+    world.harness.remove("m365", "f2")
+    freeze_during(world, monkeypatch, src.source_id, "resolve")
+    downloads = world.harness.op_count("download")
+    r = await world.service.sync(src.source_id, ALICE, full=True)
+    await assert_stayed_frozen(world, src.source_id, r)
+    assert world.harness.op_count("download") == downloads
+
+
+@pytest.mark.parametrize("new_content", [md("Revenue shrank in cloud"), b"\x00\x01binary"])
+async def test_freeze_during_a_download_neither_replaces_nor_removes_the_document(world, monkeypatch, new_content):
+    src, _ = await registered(world)
+    world.harness.update("f1", new_content, "e-f1-2")
+    freeze_during(world, monkeypatch, src.source_id, "fetch")
+    r = await world.service.sync(src.source_id, ALICE, full=True)
+    await assert_stayed_frozen(world, src.source_id, r)
+
+
+async def test_freeze_during_an_access_read_keeps_the_previous_access(world, monkeypatch):
+    src, _ = await registered(world)
+    world.harness.perms["f1"] = []
+    freeze_during(world, monkeypatch, src.source_id, "access")
+    r = await world.service.sync(src.source_id, ALICE)
+    await assert_stayed_frozen(world, src.source_id, r)
+
+
 async def test_remove_deletes_documents(world):
     src, _ = await registered(world)
     await world.service.remove(src.source_id, ALICE)

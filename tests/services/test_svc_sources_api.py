@@ -18,6 +18,7 @@ from aiplane.connectors.contracts import (
 from aiplane.connectors.errors import RateLimitExceeded, UpstreamError
 from aiplane.genflow.source_sync import schedule_id
 from aiplane.retrieval.sources import (
+    ConnectorItemAdapter,
     ConnectorLinkAdapter,
     InMemorySourceStore,
     IntakePolicy,
@@ -88,7 +89,8 @@ class World:
         self.harness.link(URL, self.harness.add("m365", "root", "Board", folder=True))
         self.store = InMemorySourceStore()
         self.service = SourceService(
-            None, {"link": ConnectorLinkAdapter(self.harness)}, self.store, StaticIdentityMap(), IntakePolicy()
+            None, {"link": ConnectorLinkAdapter(self.harness), "connector": ConnectorItemAdapter(self.harness)},
+            self.store, StaticIdentityMap(), IntakePolicy(),
         )
         self.temporal = Schedules()
 
@@ -105,10 +107,11 @@ async def http(world, dev_settings, tmp_path):
         f"    tok-{user}: {{tenant_id: {tenant}, user_id: {user}}}"
         for tenant, user in (("t1", "alice"), ("t1", "bob"), ("t2", "carol"))
     )
+    users += "\n    tok-root: {tenant_id: t1, user_id: root, roles: [staff, source-admin]}"
     ports.write_text(DEV_PORTS.replace("  tokens:\n", f"  tokens:\n{users}\n"))
     app, res = await job_api.build_app(
-        dev_settings(host_ports_path=ports), temporal=world.temporal,
-        sources=(world.service, ConnectorLinkAdapter(world.harness).resolve),
+        dev_settings(host_ports_path=ports, source_admin_roles="kb-owner, source-admin"), temporal=world.temporal,
+        sources=(world.service, job_api.opening_check(world.harness)),
     )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
         yield client
@@ -165,7 +168,7 @@ async def test_auth_is_required(http, headers):
 
 
 @pytest.mark.parametrize("extra", [
-    {"tenant_id": "t2"}, {"user_id": "bob"}, {"registered_by": "bob"}, {"frozen": True},
+    {"tenant_id": "t2"}, {"user_id": "bob"}, {"schedule_assigned": True}, {"roles": ["source-admin"]}, {"registered_by": "bob"}, {"frozen": True},
     {"assigned_principals": ["u:alice"]}, {"collection_id": "col-1"},
     {"options": {"include_globs": ["a" * 201]}},
     {"options": {"allow_anyone_links": True}}, {"options": {"known_item_keys": []}},
@@ -305,6 +308,49 @@ async def test_dev_mode_composes_the_routes_from_the_shipped_manifests(dev_setti
         r = await client.post("/v1/sources", json=BODY, headers=bearer)
         assert r.status_code == 422 and r.json()["detail"] == "unknown connection"
         assert (await client.get("/v1/sources/x", headers=bearer)).status_code == 404
+    await res.aclose()
+
+
+ASSIGNED = {"access_mode": "assigned", "assigned_principals": ["entra:group:g1"]}
+CONNECTOR = {"kind": "connector", "uri": "connector://c-m365/download?drive_id=d1&item_id=paper",
+             "connection_id": None}
+
+
+@pytest.mark.parametrize("extra", [{}, CONNECTOR])
+async def test_a_source_administrator_can_schedule_assigned_access(http, world, extra):
+    world.harness.add("m365", "paper", "paper.md", b"# Paper")
+    r = await register(http, "root", **ASSIGNED, **extra)
+    assert r.status_code == 201, r.text
+    source = await world.store.get_source("t1", r.json()["source_id"])
+    assert source.schedule_assigned and source.ref.assigned_principals == ["entra:group:g1"]
+    assert list(world.temporal.schedules) == [schedule_id("t1", source.source_id)]
+    again = await register(http, "root", **ASSIGNED, **extra)  # the repeat rechecks with the right adapter
+    assert again.status_code == 201 and again.json()["source_id"] == source.source_id
+
+
+@pytest.mark.parametrize("extra", [{}, CONNECTOR])
+async def test_assigned_access_is_refused_without_a_source_administrator_role(http, world, extra):
+    r = await register(http, **ASSIGNED, **extra)
+    assert r.status_code == 422 and "source administrator" in r.json()["detail"]
+    assert await world.store.list_sources("t1") == [] and world.temporal.schedules == {}
+
+
+async def test_assigned_access_needs_principals_and_mirror_sources_are_not_marked(http, world):
+    assert (await register(http, "root", access_mode="assigned")).status_code == 422
+    r = await register(http, "root")
+    assert not (await world.store.get_source("t1", r.json()["source_id"])).schedule_assigned
+
+
+async def test_without_the_setting_nobody_may_schedule_assigned_access(world, dev_settings, tmp_path):
+    ports = tmp_path / "ports.yaml"
+    ports.write_text(DEV_PORTS.replace("session_id: s1}", "session_id: s1, roles: [source-admin]}"))
+    app, res = await job_api.build_app(
+        dev_settings(host_ports_path=ports), temporal=world.temporal,
+        sources=(world.service, job_api.opening_check(world.harness)),
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+        r = await client.post("/v1/sources", json={**BODY, **ASSIGNED}, headers={"authorization": "Bearer dev-token"})
+        assert r.status_code == 422 and "source administrator" in r.json()["detail"]
     await res.aclose()
 
 

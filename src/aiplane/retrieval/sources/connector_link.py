@@ -212,7 +212,7 @@ class ConnectorLinkAdapter:
         if item.file is None:
             raise ConnectorError("item has no file reference")
         result = await self._invoke(ref, identity, user_token, "permissions", self._args(connector, item.file))
-        return AccessInfo(entries=list(result.access))
+        return AccessInfo(entries=list(result.access), provider=result.connector)
 
     async def changes(
         self, ref: SourceRef, cursor: str | None, identity: Identity, user_token: str | None = None

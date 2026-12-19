@@ -538,7 +538,7 @@ async def test_auth_code_flow_end_to_end_on_a_vault_adapter(purge_protection):
     state = parse_qs(ei.value.authorize_url.split("?", 1)[1])["state"][0]
     pending_before = len(client.live)
 
-    await broker.complete_authorization(manifest, connection, state, "CODE-1")
+    await broker.complete_authorization(manifest, connection, state, "CODE-1", user_id="u1")
     assert len(client.live) == pending_before  # pending record removed, refresh token added
     assert await store.get(f"s/c1/users/{hashlib.sha256(b'u1').hexdigest()}/refresh") == "REFRESH-from-idp"
     assert bool(client.deleted) is purge_protection  # soft-deleted pending record stays reserved
@@ -546,7 +546,7 @@ async def test_auth_code_flow_end_to_end_on_a_vault_adapter(purge_protection):
     assert await broker.access_token(manifest, connection, IDENT) == "AT-2"
     assert posts[1]["grant_type"] == "refresh_token" and posts[1]["refresh_token"] == "REFRESH-from-idp"
     with pytest.raises(ConnectorDenied):  # replaying the state fails: the pending record is gone
-        await broker.complete_authorization(manifest, connection, state, "CODE-1")
+        await broker.complete_authorization(manifest, connection, state, "CODE-1", user_id="u1")
 
 
 # ---------------------------------------------------------------- real vaults (skip unless configured)

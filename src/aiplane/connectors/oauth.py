@@ -33,7 +33,7 @@ from .contracts import (
     ConnectorManifest,
     OAuthConfig,
 )
-from .errors import ConnectorTimeout, UpstreamError
+from .errors import ConnectorTimeout, StateRefused, UpstreamError
 
 log = logging.getLogger("aiplane.connectors.oauth")
 
@@ -49,6 +49,10 @@ class TokenSource(Protocol):
     async def access_token(
         self, manifest: ConnectorManifest, connection: Connection, identity: Any, *, user_token: str | None = None
     ) -> str: ...
+
+    async def complete_authorization(
+        self, manifest: ConnectorManifest, connection: Connection, state: str, code: str, *, user_id: str
+    ) -> None: ...
 
 
 class TokenEndpointError(UpstreamError):
@@ -67,6 +71,18 @@ def _unb64(text: str) -> bytes:
 
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def peek_state(state: str) -> tuple[str, str] | None:
+    """(connection_id, user_id) as the state claims them. Unverified: only to pick a connection and label audit."""
+    try:
+        payload, _sig = state.split(".")
+        data = json.loads(_unb64(payload))
+        found = data["c"], data["u"]
+    except Exception:  # noqa: BLE001 - any malformed state is nothing
+        return None
+    # Unprintable text would break the audit write of the very attempt being refused.
+    return found if all(isinstance(v, str) and v.isprintable() for v in found) else None
 
 
 class TokenBroker:
@@ -115,20 +131,22 @@ class TokenBroker:
         return await self._cached(key, fetch)
 
     async def complete_authorization(
-        self, manifest: ConnectorManifest, connection: Connection, state: str, code: str
+        self, manifest: ConnectorManifest, connection: Connection, state: str, code: str, *, user_id: str
     ) -> None:
         oauth = self._need_oauth(manifest, "auth_code")
         ref = self._need_ref(connection)
         payload = await self._verify_state(ref, state)
         if payload["t"] != connection.tenant_id or payload["c"] != connection.connection_id:
-            raise ConnectorDenied("invalid authorization state")
+            raise StateRefused("invalid authorization state")
         if payload["e"] < self._clock():
-            raise ConnectorDenied("authorization state expired")
+            raise StateRefused("authorization state expired")
+        if payload["u"] != user_id:  # before consuming: a refused attempt must not end the real user's flow
+            raise StateRefused("invalid authorization state")
         pending_ref = f"{ref}/pending/{payload['n']}"
         async with self._state_lock:
             raw = await self._secrets.get(pending_ref)
             if raw is None:
-                raise ConnectorDenied("authorization state already used or unknown")
+                raise StateRefused("authorization state already used or unknown")
             await self._secrets.delete(pending_ref)
         verifier = json.loads(raw)["verifier"]
         form = {
@@ -253,7 +271,7 @@ class TokenBroker:
         return hmac.new(await self._state_key(ref), payload.encode(), hashlib.sha256).digest()
 
     async def _verify_state(self, ref: str, state: str) -> dict[str, Any]:
-        bad = ConnectorDenied("invalid authorization state")
+        bad = StateRefused("invalid authorization state")
         try:
             payload, sig = state.split(".")
             expected = await self._sign(ref, payload)
@@ -263,7 +281,7 @@ class TokenBroker:
             if not all(k in data for k in ("t", "c", "u", "n", "e")):
                 raise bad
             return data
-        except ConnectorDenied:
+        except StateRefused:
             raise
         except Exception:  # noqa: BLE001 - any malformed state is invalid
             raise bad from None
