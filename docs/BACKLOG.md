@@ -27,7 +27,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
   Status: written, never built/rendered
 - [ ] **T11 Helm charts** (implementer). One deployment per row of the scaling table in the design doc; KEDA scalers on Temporal queue backlog for workers; HPA for APIs; values files for Azure, AWS and on-premises. Done: `helm lint` and `helm template` clean for all three values files.
   Status: written, never built/rendered
-- [ ] **T12 Source sync scheduling** (implementer). A Temporal schedule and workflow that runs `SourceService.sync` per source with the stored cursor. Done: workflow test; a failed sync leaves the cursor unchanged.
+- [x] **T12 Source sync scheduling** (implementer). A Temporal schedule and workflow that runs `SourceService.sync` per source with the stored cursor. Done: workflow test; a failed sync leaves the cursor unchanged.
   Status: library and tests done; not wired into the worker, blocked on unattended user-token design (architect)
 
 ## Phase 3: close functional gaps
@@ -51,6 +51,29 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [x] **T23 Wire scheduled sync into the ingest worker** (implementer). Register `SourceSyncWorkflow` and its activities; build the syncer with the app-only identity; create the schedule on registration, remove it on freeze. Done: worker test; a failed sync leaves the cursor unchanged; README item 11 updated.
   Status: wired; synced content stays invisible until an identity map is configured
 - [x] **T24 Source endpoints on the job API** (implementer). `POST /v1/sources`, `POST /v1/sources/{id}/sync`, `POST /v1/sources/{id}/freeze`, `GET /v1/sources/{id}`; identity from the verified token; a link the caller cannot open is refused. Done: API tests including tenant isolation.
+
+
+
+## Phase 6: generic building blocks (decided 2026-12-19, see DECISIONS). Runs BEFORE Phase 5.
+
+- [ ] **T33 Contracts and domain-noun guard** (architect to confirm the exact field changes, then implementer). `Segment.source` to `primary | excluded`; optional `correlation_id` on `JobRequest`, `JobEvent`, `AuditRecord`; a test that fails on agenda, minutes, meeting, board, slide or presenter anywhere under `src/aiplane`. Done: suite green with the guard listing only files that T34 to T36 will clean, each named in an explicit, shrinking allow-list.
+- [ ] **T34 Recipe-driven generation and the meetings pack** (implementer). The four recipe workflows; ports `StructureExtractor`, `ItemSource`, `EvidenceSource`; new package `aiplane_packs/meetings` with the artifact types, prompts, personas, agenda extractor and item sources. Done: the old agenda, insights and minutes tests pass against the pack; a second tiny pack in tests (for example "case notes") produces an artifact with configuration only, no new workflow code; allow-list from T33 shrinks.
+- [ ] **T35 Generic session context in agents** (implementer). `SessionContextSource`; routing rules from pack configuration; live trigger on generic context-change events. Done: agents tests pass with the meetings pack supplying context; allow-list shrinks.
+- [ ] **T36 Speech and retrieval wording** (implementer). `ExcludedSpans` with a reason; move the agenda detector out of `retrieval/outline.py` into the pack behind `StructureExtractor`. Done: allow-list is empty and deleted; the guard test stands alone.
+- [ ] **T37 Docs for adopters** (chore, then reviewer). `README.md` and `docs/` describe the modules as building blocks for any agentic application; a "choose your modules" table (what each needs, what it gives); a short guide to writing a pack; `docs/HOST-INTEGRATION.md` states that identity is whatever the identity provider issues, passed through, with no mapping.
+
+
+## Phase 5: follow-ups from the first squad run (decided 2026-12-19, see DECISIONS)
+
+- [ ] **T25 Shared connections only in insights** (implementer). Enforce decision point 1 in the harness path used by generation; finish T17 by enabling `connector_tools` for one example persona. Done: tests prove a delegated connection and an unflagged shared connection are both refused in insight generation and allowed in chat; then tick T17.
+- [ ] **T26 Scheduled MCP drift check that blocks** (implementer). Decision point 3. Done: a drifted manifest is denied on the next call after the check; re-approval clears it; docs reworded; then tick T18.
+- [ ] **T27 Pass-through identity** (implementer). Identity provider ids for users and groups are used as issued, with only a provider prefix added; no mapping table (see the generic-building-blocks decision, point 7). Includes `AIPLANE_SOURCE_ADMIN_ROLES`. Done: end-to-end test from a synced SharePoint folder to a search by a user whose principals come from the documented convention; `docs/HOST-INTEGRATION.md` states exactly what the host's principal resolver must return.
+- [ ] **T28 Conformance profile for app-only manifests** (implementer). Decision point 5. Done: both shipped app-only manifests pass the `scheduled` profile; docs updated.
+- [ ] **T29 Sync correctness bugs** (implementer). A sync already running must not undo a freeze on its source; the PostgreSQL source store must keep a source's status. Done: a failing test first for each.
+- [ ] **T30 Google authorisation completion** (implementer). An endpoint that receives the authorisation callback and calls the broker's completion step, with state verification. Done: API test of the full flow against the fake provider; a tampered or replayed state is refused.
+- [ ] **T31 Memory limits for PowerPoint and Word files** (implementer). The same XML element and expansion caps the spreadsheet parser has. Done: crafted-file tests; a note in `docs/SOURCES.md` on the limits and that a heavily formatted real file can hit them.
+- [ ] **T32 Housekeeping** (chore). Remove merged squad worktrees under `.claude/worktrees/` with `git worktree remove`; add to `deploy/README.md`: roll out workers before the job API.
+
 
 ## Open decisions that need the user
 

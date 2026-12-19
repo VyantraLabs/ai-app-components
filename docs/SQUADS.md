@@ -4,12 +4,13 @@ One squad per lane. A squad is a `squad-lead` subagent that runs its own explore
 
 | Lane | Tasks, in order | Owns | Needs |
 | --- | --- | --- | --- |
-| `proof` | T1, T2, T4, T7 (start every service against the compose stack) | `tests/genflow/test_workflows_temporal.py`, `deploy/compose/`, fixes anywhere the real services expose a bug | Docker running, network for the Temporal test server |
+| `generic` | T33, T34, T35, T36, T37. Runs FIRST and ALONE: it reshapes genflow, agents, speech and the contracts, so no other lane starts until it is merged | `src/aiplane/core/models.py` (contract changes approved in DECISIONS), `src/aiplane/genflow/`, `src/aiplane/agents/`, `src/aiplane/speech/`, `src/aiplane/retrieval/outline.py`, `aiplane_packs/`, `config/`, their tests, docs | nothing external |
+| `proof` | T32, T4, T7 (start every service against the compose stack) | `tests/genflow/test_workflows_temporal.py`, `deploy/compose/`, fixes anywhere the real services expose a bug | Docker running, network for the Temporal test server |
 | `deploy` | T10 (build images), T11 (helm lint and template) | `deploy/docker/`, `deploy/helm/`, `tests/deploy/` | Docker, Helm |
-| `sync` | T22, T23, T24 | `src/aiplane/connectors/`, `src/aiplane/genflow/source_sync.py`, `src/aiplane/services/worker.py`, `src/aiplane/services/job_api.py`, `src/aiplane/wiring.py`, their tests | nothing external |
-| `parsing` | T16 | `src/aiplane/retrieval/parsing.py`, `src/aiplane/retrieval/sources/intake.py`, their tests | network to install Docling and its models |
-| `insights` | T17 | `src/aiplane/genflow/activities.py`, `src/aiplane/genflow/deps.py`, their tests | nothing external |
-| `protocols` | T18, then T19 | `src/aiplane/connectors/bindings/`, their tests | nothing external |
+| `sync` | T27, T29, T30, T28 | `src/aiplane/connectors/`, `src/aiplane/genflow/source_sync.py`, `src/aiplane/services/worker.py`, `src/aiplane/services/job_api.py`, `src/aiplane/wiring.py`, their tests | nothing external |
+| `parsing` | T31 | `src/aiplane/retrieval/parsing.py`, `src/aiplane/retrieval/sources/intake.py`, their tests | network to install Docling and its models |
+| `insights` | T25 (then tick T17) | `src/aiplane/genflow/activities.py`, `src/aiplane/genflow/deps.py`, their tests | nothing external |
+| `protocols` | T26 (then tick T18) | `src/aiplane/connectors/bindings/`, their tests | nothing external |
 
 Rules:
 - `sync` and `protocols` both live under `src/aiplane/connectors/`: `protocols` owns only `bindings/`; `sync` owns the rest. Neither edits the other's files.

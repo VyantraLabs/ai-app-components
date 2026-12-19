@@ -314,7 +314,7 @@ Context: four questions were left open after the first build waves. The product 
 
 Consequences: connector manifests gain an optional app-only credential used for scheduled sync only; the worker registers the sync workflow; the job API gains the source endpoints; T21 is closed and replaced by T22 to T24 in the backlog.
 
-## 2026-12-19 Connector search in insight generation (T17) — PROPOSED, awaiting user answers
+## 2026-12-19 Connector search in insight generation (T17) — accepted with the restriction in "Five open points settled" below
 
 Context: personas should use approved connector search operations during insight generation, with the same policy and audit as chat. Generation runs in the genflow worker, which receives no roles; the harness needs them. Fixed contracts must not change.
 Decision: `generate_insight` pre-fetches like chat. It runs tools only after document passages are found, when the retrieval profile has `connector_tools: true`, `GenflowDeps.tools` is set, roles and user id are present, and the tool is in `persona.allowed_tools` (empty means none). Roles come from the verified token via `InsightsInput.roles`. Each tool runs in parallel under its own timeout (listing tools: 5 s); failures are recorded in `content["tool_errors"]` as name and exception type only and never fail the item. The worker uses the same harness as chat, so policy and audit are identical. No user token is carried, so on-behalf-of connectors are denied. Tool results are never cached. This amends the 2026-12-18 composition entry: the harness also runs in genflow workers, with identity captured at job creation.
@@ -328,7 +328,7 @@ Open (needs user):
 1. Who may see artifacts built from one user's connector content. No persona enables `connector_tools` until decided.
 2. Confirm running the connector harness in generation workers.
 
-## 2026-12-19 MCP client binding (T18) — drift re-approval rule awaiting user approval
+## 2026-12-19 MCP client binding (T18) — accepted with the scheduled drift check in "Five open points settled" below
 
 Context: `binding: mcp` raises NotImplementedError. Only `src/aiplane/connectors/bindings/` and its tests may change; contracts, harness, manifests and conformance are fixed. No MCP SDK is installed. Current MCP revision is 2026-07-28 (stateless Streamable HTTP, no initialize, no sessions).
 
@@ -365,3 +365,33 @@ Decision: each provider gets a second manifest (m365_app, google_workspace_app),
 Options rejected: an app-only field on ConnectorManifest (fixed-contract change); a "scheduled" flag or reserved role (any caller could set it).
 Consequences: no contract change. Admins create and pair app connections and approve the new manifests.
 Reverse if: pairings must be enforced by type, or a feature needs app-only access interactively (both need the user).
+
+## 2026-12-19 Five open points settled with the recommended option
+
+Context: the first squad run ended with five questions. The product owner's standing instruction is to take the recommended approach.
+
+1. **Insights may use shared connections only.** An insight is a session artifact that every reader of the session can see, so it must never contain content fetched with one person's access. In insight generation the harness accepts a connection only when it authenticates as the organisation (service account, app-only or API key) AND a tenant administrator has set `settings.shared_in_artifacts: true` on that connection. Delegated-user connections are always refused there, whatever the persona allows. No fixed contract changes: the flag lives in `Connection.settings`. Rejected: leaving it to the host to restrict artifacts (moves a security rule out of the component that can enforce it); private per-user artifacts (changes a fixed contract and breaks the shared-session model).
+2. **The connector harness may run in the generation workers**, limited to the shared connections of point 1. Workers never hold or receive a user token. This amends the 2026-12-18 composition decision, which limited the harness to the chat API and the ingest worker.
+3. **MCP: pinned definitions on every call, plus a scheduled drift check that blocks.** The call path keeps using only the pinned tool definitions, so a changed description or schema on the server never reaches a model. In addition the ingest worker runs the existing `check` for every approved MCP manifest on a schedule (default hourly); a drifted manifest is marked blocked in the approval store and every call is denied until it is re-pinned and re-approved. `docs/CONNECTORS.md` is reworded to: "only reviewed definitions are ever used; a changed server is blocked within the check interval". Rejected: fetching the tool list on every call (doubles latency and load for no extra protection of what the model sees).
+4. **Identity mapping is a naming convention, not a table.** Source grants map to namespaced principals: `entra:user:<object id>`, `entra:group:<object id>`, `google:user:<email>`, `google:group:<email>`, `google:domain:<domain>`. The host's `PrincipalResolver` returns the same strings for a user (from the Entra token's `oid` and group claims, or the Google account email and groups), so synced content is findable with no per-tenant map to maintain. `NamespacedIdentityMap` becomes the default in the job API and ingest worker; `StaticIdentityMap` stays for hosts that need explicit mapping. "Anyone with the link" grants still never widen access automatically. Sources with manually assigned access are synced on a schedule only when the person who registered them holds a role listed in `AIPLANE_SOURCE_ADMIN_ROLES`; otherwise they sync only when a user triggers it.
+5. **App-only manifests pass their own conformance profile.** The conformance kit gains a `scheduled` profile that checks what matters for an unattended identity: every interactive call is refused, only `list` and `fetch` operations exist, no `action` operations, the allow-list is honoured, and the audit record names the app identity. The docs require a pass of the profile that matches the manifest, so no waiver is needed.
+
+Consequences: tasks T25 to T31 in the backlog.
+
+## 2026-12-19 Generic building blocks: no domain logic in the modules
+
+Context: the product owner clarified the purpose. These modules are building blocks for any agentic AI application (retrieval, durable jobs, agents, real-time, speech, connectors), not a board-governance product. Applications pick the modules they need. Modules stay loosely coupled, carry no business logic, and relate things through opaque ids. This instruction is the approval to change the fixed contracts as listed below.
+
+Decision:
+1. **No domain nouns in `aiplane`.** Agenda, minutes, meeting, board, slide and presenter are concepts of one application. They leave the module code, the contracts, the default config and the docs of the modules. A test scans `src/aiplane` for them and fails the build.
+2. **Domain packs hold what is application-specific.** A new top-level package in this repository, `aiplane_packs/meetings`, holds the meeting application's artifact types, prompts, personas, its structure extractor (today's agenda detector), its item sources and its session-context adapter. It is the reference pack and the proof that a pack needs only configuration plus small plug-ins. `aiplane` never imports a pack.
+3. **Generation is recipe-driven.** The four recipes already in the contracts become the only workflows: `ExtractOrGenerateWorkflow`, `MapReduceWorkflow`, `PerItemWorkflow`, `TranslateWorkflow`. A job type is an artifact type name from configuration. Three plug-in ports let a pack supply what is specific: `StructureExtractor` (find a structure that already exists in a document tree), `ItemSource` (the items a recipe iterates over: outline entries, transcript windows, rows), and `EvidenceSource` (retrieval by default). `AgendaWorkflow`, `InsightsWorkflow` and `MinutesWorkflow` are removed; the meetings pack declares the same three outputs as artifact types on the recipes.
+4. **Agents use a generic session context.** `MeetingStateSource` becomes `SessionContextSource`: named facts and an optional rolling text window for a session id. Routing rules that mention application concepts move to pack configuration. The live trigger reacts to generic context-change events and text-window drift.
+5. **Speech is transcription, not meetings.** `AssistantSpans` becomes `ExcludedSpans` with a reason label. `Segment.source` changes from `meeting | assistant` to `primary | excluded` (contract change).
+6. **Correlation by opaque ids only.** `tenant_id`, `user_id`, `session_id` and `doc_id` stay opaque strings owned by the host; `session_id` means any unit of work the host chooses (a meeting, a case, a ticket, a chat). An optional `correlation_id` is added to `JobRequest`, `JobEvent`, `AuditRecord` and log records and is passed through unchanged, so a host can follow one request across modules (contract addition, backward compatible).
+7. **Identity comes from the identity provider, with no mapping table.** The user signs in through single sign-on; the host passes the provider's ids for that user and for the groups the provider says they belong to. Content from a source in the same provider is tagged with the same ids, so access matches without mapping source users or groups to application users. This replaces the "identity map" wording of the earlier decision: `NamespacedIdentityMap` is a pass-through that only adds the provider prefix.
+8. **Each module installs and deploys alone.** A module depends on `aiplane.core` and on nothing else at import time except the documented `limiter` and `ctxbuild` libraries. The import-boundary test stays; the pack depends on modules, never the reverse.
+
+Rejected: keeping meeting concepts built into speech, agents and generation (the earlier position); it made every other application carry one product's vocabulary and workflows.
+
+Consequences: tasks T33 to T37 run before any further feature work, because T25 to T31 would otherwise be built on code that is about to change shape. Existing tests for agenda, insights and minutes move to the meetings pack and must keep passing there.
