@@ -75,6 +75,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [x] **T31 Memory limits for PowerPoint and Word files** (implementer). The same XML element and expansion caps the spreadsheet parser has. Done: crafted-file tests; a note in `docs/SOURCES.md` on the limits and that a heavily formatted real file can hit them.
 - [x] **T32 Housekeeping** (chore). Remove merged squad worktrees under `.claude/worktrees/` with `git worktree remove`; add to `deploy/README.md`: roll out workers before the job API.
 - [ ] **T38 Parse every document under process limits** (implementer). Child process with a wall-clock limit (default 60 s), memory limit (default 1 GB) and the existing element caps; on breach kill the child and reject with `parse_limit_exceeded`. One mechanism for all formats; remove per-format special cases it makes redundant. Done: crafted-file tests (including `w:gridSpan` and a very large table grid) for every parser.
+  Status: built and reviewed on branch squad/t38 (404a336), not merged: at the 1 GB default every PDF is rejected (model loading alone is about 1.07 GiB on Linux). Waiting for the user's choice of limits.
 - [x] **T39 Removing a source during a running sync** (implementer). `remove()` during a running sync can write the deleted source back and index its documents. Done: a failing test first.
 
 
