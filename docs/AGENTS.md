@@ -28,6 +28,7 @@ Extra: one summary call, only when the unsummarised conversation exceeds `recent
   conversation (4). Answer cites `[E#]`; ids are verified, invalid ones are dropped from `citations` and the text.
   No passages or best score below `min_evidence_score` -> fixed "The documents do not cover this.", no model call,
   `grounded=False`. Only grounded answers are cached.
+  The services set the threshold to 0 when no `reranker_url` is configured, so an off-topic question costs a model call.
 - external: tools from `ToolProvider.tools(identity)`, filtered by persona `allowed_tools` (no persona: all tools the
   provider returns), run in parallel, each under `asyncio.wait_for(tool.timeout_s)`. Failures are listed in
   `tool_errors`; results become evidence with `external_source` set.

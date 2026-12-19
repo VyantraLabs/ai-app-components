@@ -273,13 +273,15 @@ async def test_service_role_with_insert_and_select_only_is_denied_update_and_del
     pg_admin_conninfo, conninfo, tenants
 ):
     import psycopg
-    from psycopg.conninfo import make_conninfo
+    from psycopg import sql
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
     ta, _ = tenants
     role = f"svc_{uuid.uuid4().hex[:8]}"
     db = psycopg.conninfo.conninfo_to_dict(conninfo)["dbname"]
     async with await psycopg.AsyncConnection.connect(make_conninfo(pg_admin_conninfo, dbname=db), autocommit=True) as admin:
-        await admin.execute(f"CREATE ROLE {role} LOGIN")
+        password = conninfo_to_dict(conninfo).get("password")
+        await admin.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(role), sql.Literal(password)))
         await admin.execute(f"GRANT INSERT, SELECT ON ai_connector_audit TO {role}")
         await admin.execute(f"GRANT USAGE ON SEQUENCE ai_connector_audit_id_seq TO {role}")
     service = PostgresAuditSink(make_conninfo(conninfo, user=role))

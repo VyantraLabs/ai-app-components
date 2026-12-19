@@ -4,6 +4,9 @@
       "http://localhost:3000"
     ]
   },
+  "health": {
+    "enabled": true
+  },
   "engine": {
     "type": "redis"
   },
