@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS ai_connections (
 -- definition shared by every tenant, so one approval (pinned by fingerprint) covers all of
 -- them. There is deliberately no tenant_id column and no row-level security here. Data-plane
 -- roles are granted SELECT only; INSERT and UPDATE belong to an admin role that approves manifests.
+-- One exception: the ingest worker's role may UPDATE the blocked_at column alone, to block an
+-- approval whose remote server no longer matches the reviewed definitions. A blocked row is not
+-- an approval until the manifest is approved again.
 CREATE TABLE IF NOT EXISTS ai_manifest_approvals (
     name        text NOT NULL,
     version     text NOT NULL,
@@ -29,6 +32,7 @@ CREATE TABLE IF NOT EXISTS ai_manifest_approvals (
     approved_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (name, version)
 );
+ALTER TABLE ai_manifest_approvals ADD COLUMN IF NOT EXISTS blocked_at timestamptz;
 
 -- Append-only audit trail, one row per AuditRecord and nothing else (no arguments, no results).
 -- The role the service connects as must be granted INSERT and SELECT only, for example:

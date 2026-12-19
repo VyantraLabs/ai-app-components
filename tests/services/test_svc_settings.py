@@ -15,6 +15,7 @@ def test_every_env_var_maps_to_its_field():
         "AIPLANE_HEALTH_PORT": "9001", "AIPLANE_CONFIG_PATH": "/etc/aiplane/config.yaml",
         "AIPLANE_HOST_PORTS_PATH": "/etc/aiplane/ports.yaml", "AIPLANE_RATE_LIMITS_PATH": "/etc/aiplane/rates.yaml",
         "AIPLANE_CONNECTOR_MANIFEST_DIR": "/etc/aiplane/connectors", "AIPLANE_CONNECTOR_APPROVAL_TTL_S": "5", "AIPLANE_SECRET_STORE": "vault",
+        "AIPLANE_CONNECTOR_MCP_CHECK_INTERVAL_S": "90",
         "AIPLANE_SECRET_FILE_PATH": "/var/secrets.bin", "AIPLANE_SECRET_STORE_PREFIX": "prod-eu",
         "AIPLANE_SECRET_STORE_AZURE_VAULT_URL": "https://kv", "AIPLANE_SECRET_STORE_AWS_REGION": "eu-west-1",
         "AIPLANE_SECRET_STORE_VAULT_ADDRESS": "https://vault:8200", "AIPLANE_SECRET_STORE_VAULT_TOKEN_FILE": "/vt",
@@ -31,7 +32,7 @@ def test_every_env_var_maps_to_its_field():
     }
     s = load_settings(env)
     assert (s.mode, s.log_level, s.http_port, s.health_port) == ("dev", "DEBUG", 9000, 9001)
-    assert s.connector_approval_ttl_s == 5.0
+    assert s.connector_approval_ttl_s == 5.0 and s.connector_mcp_check_interval_s == 90.0
     assert s.config_path == Path("/etc/aiplane/config.yaml") and s.connector_manifest_dir == Path("/etc/aiplane/connectors")
     assert (s.secret_store, s.pg_pool_max, s.embedding_dim) == ("vault", 3, 1536)
     assert (s.secret_store_prefix, s.secret_store_azure_vault_url, s.secret_store_aws_region) == ("prod-eu", "https://kv", "eu-west-1")
@@ -56,7 +57,13 @@ def test_defaults_and_ignored_variables():
     assert (s.temporal_namespace, s.gateway_timeout_s, s.secret_store, s.pg_url) == ("default", 60.0, "env", None)
     assert (s.worker_graceful_shutdown_interactive_s, s.worker_graceful_shutdown_bulk_s,
             s.worker_graceful_shutdown_ingest_s) == (100, 570, 570)
-    assert s.connector_approval_ttl_s == 60.0
+    assert s.connector_approval_ttl_s == 60.0 and s.connector_mcp_check_interval_s == 3600.0
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
+def test_the_mcp_check_cannot_be_switched_off(value):
+    with pytest.raises(SettingsError, match="AIPLANE_CONNECTOR_MCP_CHECK_INTERVAL_S must be a number above 0"):
+        load_settings({"AIPLANE_CONNECTOR_MCP_CHECK_INTERVAL_S": value})
 
 
 @pytest.mark.parametrize(

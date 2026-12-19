@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import timedelta
 
@@ -8,6 +9,7 @@ from e2e.test_e2e_scheduled_sync import SECRETARY, World
 from genflow.fake_temporal import FakeTemporalClient
 from temporalio.testing import ActivityEnvironment
 
+from aiplane.connectors.bindings import mcp
 from aiplane.core.adapters.memory import InMemoryDocumentSource
 from aiplane.core.ports import (
     DocumentSource,
@@ -219,3 +221,51 @@ async def test_a_host_tool_provider_is_used_alone_and_refused_beside_connectors(
     else:
         assert (await compose.build_genflow_deps(res)).tools is host
     await res.aclose()
+
+
+@pytest.mark.parametrize(("pool", "starts"), [("ingest", True), ("all", True), ("interactive", False)])
+async def test_only_the_ingest_queue_runs_the_mcp_check(dev_settings, m365_manifests, monkeypatch, pool, starts):
+    calls = []
+
+    async def sweep(*args):
+        calls.append(args)
+
+    monkeypatch.setattr(mcp, "sweep", sweep)
+    monkeypatch.setattr(worker, "build_workers", lambda *args: [])
+    settings = dev_settings(connector_manifest_dir=m365_manifests)
+    _, res = await worker.build(settings, pool, temporal=FakeTemporalClient())
+    async with asyncio.timeout(5):
+        while starts and not calls:
+            await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)  # a wrongly started check needs a turn of the loop to show up
+    connectors = res.connectors
+    await res.aclose()
+    assert calls == ([(connectors.manifests, connectors.approvals, connectors.secrets)] if starts else [])
+
+
+async def test_a_failing_mcp_check_pass_is_logged_and_retried(dev_settings, m365_manifests, monkeypatch, caplog):
+    calls = []
+
+    async def sweep(*args):
+        calls.append(args)
+        raise ConnectionError("database down")
+
+    monkeypatch.setattr(mcp, "sweep", sweep)
+    monkeypatch.setattr(worker, "build_workers", lambda *args: [])
+    settings = dev_settings(connector_manifest_dir=m365_manifests, connector_mcp_check_interval_s=0.01)
+    _, res = await worker.build(settings, "ingest", temporal=FakeTemporalClient())
+    async with asyncio.timeout(5):
+        while len(calls) < 2:
+            await asyncio.sleep(0.01)
+    await res.aclose()
+    stopped = len(calls)
+    await asyncio.sleep(0.05)
+    assert len(calls) == stopped and "checking MCP manifests failed: ConnectionError" in caplog.text
+
+
+@pytest.mark.parametrize(("pool", "warns"), [("ingest", True), ("interactive", False)])
+async def test_an_ingest_worker_without_connectors_says_it_checks_nothing(dev_settings, monkeypatch, caplog, pool, warns):
+    monkeypatch.setattr(worker, "build_workers", lambda *args: [])
+    _, res = await worker.build(dev_settings(), pool, temporal=FakeTemporalClient())
+    await res.aclose()
+    assert ("MCP manifests are not checked" in caplog.text) == warns

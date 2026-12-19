@@ -12,6 +12,7 @@ from pydantic import SecretStr
 
 from aiplane.connectors.errors import ManifestChanged, ManifestNotApproved
 from aiplane.connectors.manifests import load_manifest, manifest_fingerprint
+from aiplane.connectors.pgstores import PostgresApprovalStore
 from aiplane.connectors.registry import InMemoryApprovalStore, ManifestRegistry
 from aiplane.services import approve, compose, migrate
 from aiplane.services.compose import Resources
@@ -110,6 +111,14 @@ async def test_approve_prints_the_fingerprint_and_writes_the_row_and_revoke_remo
     assert (manifest.name, manifest.version, "rishi") in approvals(owner_settings)
     assert (manifest.name, manifest.version, "rishi") in approvals(owner_settings, SERVICE_ROLE)
 
+    assert await approve.run(owner_settings, approve.parse_args(["--revoke", manifest.name, manifest.version])) == (
+        f"revoked {manifest.name} {manifest.version}"
+    )
+    assert approvals(owner_settings) == set()
+
+    await approve.run(owner_settings, approve.parse_args([str(path), "--approved-by", "rishi"]))
+    store = PostgresApprovalStore(owner_settings.pg_migrate_url.get_secret_value())
+    assert await store.block(manifest.name, manifest.version, manifest_fingerprint(manifest))
     assert await approve.run(owner_settings, approve.parse_args(["--revoke", manifest.name, manifest.version])) == (
         f"revoked {manifest.name} {manifest.version}"
     )

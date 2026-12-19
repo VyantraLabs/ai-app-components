@@ -24,6 +24,13 @@ class StartupError(Exception):
     """A required dependency could not be reached at startup. The message never carries the library's own text."""
 
 
+def _interval(raw: str) -> float:
+    value = float(raw)
+    if not 0 < value < float("inf"):
+        raise ValueError(raw)
+    return value
+
+
 def _choice(*options: str) -> Callable[[str], str]:
     def parse(raw: str) -> str:
         if raw not in options:
@@ -46,6 +53,7 @@ class Settings(BaseModel):
     rate_limits_path: Path | None = None
     connector_manifest_dir: Path | None = None
     connector_approval_ttl_s: float = 60.0
+    connector_mcp_check_interval_s: float = 3600.0
     secret_store: Literal["env", "file", "azure_keyvault", "aws_secrets_manager", "vault"] = "env"
     secret_file_path: Path | None = None
     secret_store_prefix: str | None = None
@@ -101,6 +109,7 @@ _TABLE: tuple[tuple[str, str, Callable[[str], Any], str], ...] = (
     ("rate_limits_path", "AIPLANE_RATE_LIMITS_PATH", Path, "a path"),
     ("connector_manifest_dir", "AIPLANE_CONNECTOR_MANIFEST_DIR", Path, "a path"),
     ("connector_approval_ttl_s", "AIPLANE_CONNECTOR_APPROVAL_TTL_S", float, "a number"),
+    ("connector_mcp_check_interval_s", "AIPLANE_CONNECTOR_MCP_CHECK_INTERVAL_S", _interval, "a number above 0"),
     (
         "secret_store", "AIPLANE_SECRET_STORE",
         _choice("env", "file", "azure_keyvault", "aws_secrets_manager", "vault"),

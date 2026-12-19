@@ -7,6 +7,11 @@ is sent: the call path never reads tools/list. Authoring and drift detection are
     python -m aiplane.connectors.bindings.mcp check <manifest.yaml>
 
 Both send AIPLANE_MCP_BEARER_TOKEN as the bearer token when it is set.
+
+`sweep` is the scheduled form of `check`: it blocks the approval of a drifted manifest. It never
+reads that variable or a tenant connection's credential; its only token is the optional secret
+`mcp-check/<manifest name>/bearer`. A check that fails (server unreachable or answering badly)
+blocks nothing.
 """
 from __future__ import annotations
 
@@ -15,6 +20,7 @@ import asyncio
 import base64
 import copy
 import json
+import logging
 import os
 import re
 import sys
@@ -34,18 +40,23 @@ from ..contracts import (
     FileRef,
     OperationResult,
     OperationSpec,
+    SecretStore,
 )
 from ..egress import EgressGuard, Resolver, guarded_client
 from ..errors import ResponseTooLarge, UpstreamError
-from ..manifests import load_manifest
+from ..manifests import load_manifest, manifest_fingerprint
+from ..registry import ApprovalStore, ManifestRegistry
 from . import jsonrpc
 from .base import BindingConfigError, validate_args
+
+log = logging.getLogger("aiplane.connectors.mcp")
 
 PROTOCOL_VERSION = "2026-07-28"
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 _MAX_PAGES = 50
 _PAGE_BYTES = 5_000_000
 _PAGE_TIMEOUT_S = 30.0
+CHECK_TIMEOUT_S = 300.0  # one manifest's whole scheduled check
 
 
 def check_manifest(manifest: ConnectorManifest) -> None:
@@ -167,10 +178,10 @@ def _map(result: OperationResult, item: Any) -> None:
 # ---------------------------------------------------------------- authoring commands
 
 async def _list_tools(
-    url: str, transport: httpx.AsyncBaseTransport | None, resolver: Resolver | None
+    url: str, token: str | None, transport: httpx.AsyncBaseTransport | None, resolver: Resolver | None
 ) -> list[dict[str, Any]]:
     guard = EgressGuard([urlsplit(url).hostname or ""], resolver)
-    headers = _headers("tools/list", os.environ.get("AIPLANE_MCP_BEARER_TOKEN"))
+    headers = _headers("tools/list", token)
     tools: list[dict[str, Any]] = []
     cursor: str | None = None
     async with guarded_client(guard, transport) as client:
@@ -215,6 +226,45 @@ def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+def _drifted(manifest: ConnectorManifest, tools: list[dict[str, Any]]) -> list[str]:
+    """Pinned tools that are missing, differ or are listed twice. Extra server tools are not drift."""
+    live: dict[str, list[dict[str, Any]]] = {}
+    for t in tools:
+        live.setdefault(t["name"], []).append(t)
+    return [
+        op.binding_config["tool"] for op in manifest.operations
+        if _canonical(live.get(op.binding_config["tool"])) != _canonical([op.binding_config["definition"]])
+    ]
+
+
+async def sweep(
+    registry: ManifestRegistry, store: ApprovalStore, secrets: SecretStore, *,
+    resolver: Resolver | None = None, transport: httpx.AsyncBaseTransport | None = None,
+) -> None:
+    """Block the approval of every approved MCP manifest whose server has drifted from it."""
+    for (name, version_), (fingerprint, _) in (await store.load()).items():
+        manifest = registry.registered(name, version_)
+        if manifest is None or manifest_fingerprint(manifest) != fingerprint:
+            log.warning("mcp check skipped: %s %s is approved but this worker does not hold that manifest", name, version_)
+            continue
+        if manifest.binding != "mcp":
+            continue
+        try:
+            check_manifest(manifest)
+            async with asyncio.timeout(CHECK_TIMEOUT_S):
+                token = await secrets.get(f"mcp-check/{name}/bearer")
+                tools = await _list_tools(str(manifest.base_url), token, transport, resolver)
+            if drifted := _drifted(manifest, tools):
+                await store.block(name, version_, fingerprint)
+                await registry.load_approvals(store)
+                log.warning("blocked mcp manifest %s %s: tools drifted: %s", name, version_, ", ".join(drifted))
+        except Exception as exc:  # noqa: BLE001 - one manifest must not end the sweep; no text, it may echo the peer
+            log.warning(
+                "checking mcp manifest %s %s failed: %s (status %s)",
+                name, version_, type(exc).__name__, getattr(exc, "status", None),
+            )
+
+
 def main(
     argv: Sequence[str] | None = None, *, transport: httpx.AsyncBaseTransport | None = None,
     resolver: Resolver | None = None,
@@ -225,9 +275,10 @@ def main(
     commands.add_parser("pin", help="print manifest operations for a server's tools").add_argument("url")
     commands.add_parser("check", help="compare pinned definitions with the live ones").add_argument("manifest")
     args = parser.parse_args(argv)
+    token = os.environ.get("AIPLANE_MCP_BEARER_TOKEN")
     try:
         if args.command == "pin":
-            tools = asyncio.run(_list_tools(args.url, transport, resolver))
+            tools = asyncio.run(_list_tools(args.url, token, transport, resolver))
             operations = [_operation(t) for t in tools]
             names = [o["name"] for o in operations]
             if clashes := sorted({n for n in names if names.count(n) > 1}):
@@ -237,14 +288,11 @@ def main(
             return 0
         manifest = load_manifest(args.manifest)
         check_manifest(manifest)
-        live = {t["name"]: t for t in asyncio.run(_list_tools(str(manifest.base_url), transport, resolver))}
+        live = asyncio.run(_list_tools(str(manifest.base_url), token, transport, resolver))
     except (ConnectorError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    drifted = [
-        op.binding_config["tool"] for op in manifest.operations
-        if _canonical(live.get(op.binding_config["tool"])) != _canonical(op.binding_config["definition"])
-    ]
+    drifted = _drifted(manifest, live)
     for name in drifted:
         print(name)
     return 1 if drifted else 0

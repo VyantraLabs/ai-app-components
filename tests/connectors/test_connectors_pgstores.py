@@ -177,6 +177,24 @@ async def test_a_deleted_approval_is_gone_after_the_registry_reloads(approval_st
         registry.get(manifest.name, manifest.version)
 
 
+async def test_a_block_hides_the_approval_until_it_is_saved_again(approval_store):
+    key = (f"blk-{uuid.uuid4().hex[:8]}", "1")
+    await approval_store.save(*key, "old", "admin")
+    assert not await approval_store.block(*key, "another")  # a newer approval is never blocked
+    assert key in await approval_store.load()
+
+    assert await approval_store.block(*key, "old")
+    assert not await approval_store.block(*key, "old")
+    assert key not in await approval_store.load()
+
+    await approval_store.save(*key, "old", "admin")
+    assert (await approval_store.load())[key] == ("old", "admin")
+
+    await approval_store.block(*key, "old")
+    assert await approval_store.delete(*key)  # a blocked approval can still be revoked
+    assert not await approval_store.delete(*key)
+
+
 # ---------------------------------------------------------------- audit
 
 

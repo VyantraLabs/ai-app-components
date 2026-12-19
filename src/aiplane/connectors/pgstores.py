@@ -107,7 +107,9 @@ class PostgresApprovalStore(_Database):
 
     async def load(self) -> dict[tuple[str, str], tuple[str, str]]:
         async with self.tx() as conn:
-            cur = await conn.execute("SELECT name, version, fingerprint, approved_by FROM ai_manifest_approvals")
+            cur = await conn.execute(
+                "SELECT name, version, fingerprint, approved_by FROM ai_manifest_approvals WHERE blocked_at IS NULL"
+            )
             rows = await cur.fetchall()
         return {(n, v): (fp, by) for n, v, fp, by in rows}
 
@@ -116,14 +118,26 @@ class PostgresApprovalStore(_Database):
             await conn.execute(
                 "INSERT INTO ai_manifest_approvals (name, version, fingerprint, approved_by)"
                 " VALUES (%s,%s,%s,%s) ON CONFLICT (name, version) DO UPDATE SET"
-                " fingerprint = EXCLUDED.fingerprint, approved_by = EXCLUDED.approved_by, approved_at = now()",
+                " fingerprint = EXCLUDED.fingerprint, approved_by = EXCLUDED.approved_by, approved_at = now(), blocked_at = NULL",
                 (name, version, fingerprint, approved_by),
             )
 
-    async def delete(self, name: str, version: str) -> None:
+    async def block(self, name: str, version: str, fingerprint: str) -> bool:
+        async with self.tx() as conn:
+            cur = await conn.execute(
+                "UPDATE ai_manifest_approvals SET blocked_at = now()"
+                " WHERE name = %s AND version = %s AND fingerprint = %s AND blocked_at IS NULL",
+                (name, version, fingerprint),
+            )
+        return cur.rowcount == 1
+
+    async def delete(self, name: str, version: str) -> bool:
         """Needs DELETE, which only the admin role has."""
         async with self.tx() as conn:
-            await conn.execute("DELETE FROM ai_manifest_approvals WHERE name = %s AND version = %s", (name, version))
+            cur = await conn.execute(
+                "DELETE FROM ai_manifest_approvals WHERE name = %s AND version = %s", (name, version)
+            )
+        return cur.rowcount == 1
 
 
 class PostgresAuditSink(_Database):
