@@ -20,6 +20,8 @@ from aiplane.connectors.contracts import (
     OperationResult,
     OperationSpec,
 )
+from aiplane.connectors.egress import EgressGuard
+from aiplane.connectors.harness import DefaultConnectorHarness
 from aiplane.connectors.manifests import load_manifest
 from aiplane.connectors.registry import InMemoryConnectionStore, ManifestRegistry
 from aiplane.connectors.tools import ConnectorToolProvider
@@ -209,11 +211,100 @@ async def test_conformance_google():
     assert failures(findings) == []
 
 
-async def test_conformance_does_not_pass_app_only_manifests_it_cannot_run():
+async def test_conformance_interactive_profile_does_not_pass_app_only_manifests():
     robot = load_manifest(CONFIG / "m365_app.yaml")
     findings = await run_conformance(robot, M365_SAMPLES, httpx.MockTransport(Graph()))
     assert [f.check for f in failures(findings)] == ["app_only"]
     assert {f.check for f in findings} == {"manifest_valid", "app_only"}
+
+
+# ---------------------------------------------------------------- conformance: scheduled profile
+
+SCHEDULED_CHECKS = {
+    "manifest_valid", "app_only_identity", "only_list_and_fetch", "no_actions", "egress_guard",
+    "interactive_refused", "allow_list_honoured", "audit_names_app_identity", "rejects_bad_args",
+    "egress_redirect", "response_cap", "timeout_reported", "results_are_data", "no_secrets_in_results",
+}
+
+
+async def scheduled(manifest=None, fake=Graph, samples=M365_SAMPLES):
+    manifest = manifest or load_manifest(CONFIG / "m365_app.yaml")
+    return await run_conformance(manifest, samples, httpx.MockTransport(fake()), profile="scheduled")
+
+
+def failed_checks(findings):
+    return {f.check for f in failures(findings)}
+
+
+@pytest.mark.parametrize("name,fake,samples", [
+    ("m365_app", Graph, M365_SAMPLES), ("google_workspace_app", Drive, GOOGLE_SAMPLES),
+])
+async def test_shipped_app_manifests_pass_the_scheduled_profile(name, fake, samples):
+    manifest = load_manifest(CONFIG / f"{name}.yaml")
+    findings = await scheduled(manifest, fake, samples)
+    assert failures(findings) == []
+    assert {f.check for f in findings} == SCHEDULED_CHECKS
+    for check in ("interactive_refused", "audit_names_app_identity", "results_are_data"):
+        assert {f.operation for f in findings if f.check == check} == {o.name for o in manifest.operations}
+
+
+@pytest.mark.parametrize("change", [
+    {"auth_mode": "delegated_user", "flow": "auth_code"},
+    {"auth_mode": "service_account", "flow": "obo"},  # app-only to the harness, but sync refuses it
+])
+async def test_scheduled_profile_refuses_a_manifest_without_the_sync_identity(change):
+    base = load_manifest(CONFIG / "m365_app.yaml")
+    oauth = base.oauth.model_copy(update={"flow": change["flow"], "authorize_url": base.oauth.token_url})
+    findings = await scheduled(base.model_copy(update={"auth_mode": change["auth_mode"], "oauth": oauth}))
+    assert failed_checks(findings) == {"app_only_identity"}
+
+
+@pytest.mark.parametrize("kind,expected", [
+    ("action", {"only_list_and_fetch", "no_actions"}), ("search", {"only_list_and_fetch"}),
+])
+async def test_scheduled_profile_allows_only_list_and_fetch(kind, expected):
+    base = load_manifest(CONFIG / "m365_app.yaml")
+    extra = base.operations[0].model_copy(update={"name": "extra", "kind": kind})
+    findings = await scheduled(base.model_copy(update={"operations": [*base.operations, extra]}))
+    assert failed_checks(findings) == expected
+    assert {f.operation for f in failures(findings)} == {"extra"}
+
+
+async def test_scheduled_profile_does_not_pass_a_manifest_with_no_operations():
+    base = load_manifest(CONFIG / "m365_app.yaml")
+    findings = await scheduled(base.model_copy(update={"operations": []}))
+    assert failed_checks(findings) == {"only_list_and_fetch"}
+
+
+async def test_scheduled_profile_fails_if_interactive_calls_are_let_through(monkeypatch):
+    monkeypatch.setattr(DefaultConnectorHarness, "_app_only", lambda self, conn: False)
+    assert failed_checks(await scheduled()) == {"interactive_refused"}
+
+
+async def test_scheduled_profile_fails_if_the_allow_list_is_not_enforced(monkeypatch):
+    async def anything(self, url):
+        return None
+
+    monkeypatch.setattr(EgressGuard, "check", anything)
+    assert {"allow_list_honoured", "egress_guard", "egress_redirect"} <= failed_checks(await scheduled())
+
+
+async def test_scheduled_profile_fails_if_the_audit_record_does_not_name_the_app_identity(monkeypatch):
+    monkeypatch.setattr("aiplane.connectors.harness.SYNC_USER", "somebody")
+    assert failed_checks(await scheduled()) == {"audit_names_app_identity"}
+
+
+async def test_scheduled_profile_runs_the_generic_checks():
+    manifest = load_manifest(CONFIG / "google_workspace_app.yaml")
+    manifest.operation("delta").input_schema = {}                        # accepts anything
+    findings = await scheduled(manifest, Drive, GOOGLE_SAMPLES)
+    assert [(f.check, f.operation) for f in failures(findings)] == [("rejects_bad_args", "delta")]
+    assert "sample_call" in failed_checks(await scheduled(samples={}))
+
+
+async def test_conformance_rejects_an_unknown_profile():
+    with pytest.raises(ValueError):
+        await run_conformance(m365_manifest(), {}, httpx.MockTransport(Graph()), profile="scheduld")
 
 
 async def test_conformance_catches_a_bad_connector():

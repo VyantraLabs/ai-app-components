@@ -59,7 +59,7 @@ tools = ConnectorToolProvider(harness, registry, connections, user_token_lookup=
 1. Write `config/connectors/<name>.yaml` (reference below). Prefer `binding: rest`. If one or two operations need code, use `binding: plugin` and keep every simple operation declarative (the plugin delegates to the REST executor when an operation has no `handler`).
 2. List every host the connector may reach in `allowed_hosts`: the API host, the OAuth hosts and any download or redirect host. `base_url` and OAuth URLs must match it or the manifest will not load.
 3. Mark mutating operations `kind: action` and give them an `input_schema`. Every `input_schema` should set `additionalProperties: false`.
-4. Run the conformance kit (below) in a test. All findings must be ok.
+4. Run the conformance kit (below) in a test, with the profile that matches the manifest. All findings must be ok.
 5. Review the manifest diff, then approve it (see "Approving and revoking in a deployment" below; in code, `registry.approve(manifest, approved_by)` and persist `registry.approvals()`). Any later change to the manifest is blocked until it is approved again.
 6. Create one `Connection` per tenant (`allowed_roles`, `secret_ref`, `settings`) and put the credentials in the SecretStore under `{secret_ref}/client_id`, `{secret_ref}/client_secret` (or `{secret_ref}/api_key`).
 
@@ -198,9 +198,9 @@ UNVERIFIED:
 
 Scheduled sync uses a second manifest per provider, not an app-only field on the delegated one: `m365_app` and `google_workspace_app` (auth_mode `service_account`, flow `client_credentials`, read operations only). A tenant enables it as a connection with `allowed_roles []`, so no interactive caller can use it. The delegated connection names it in `settings.sync_connection_id`; both must agree on `domain` and `entra_tenant`. Google service accounts use the JWT-bearer grant when `{secret_ref}/private_key` exists.
 
-The interactive harness refuses app-only connections. Only `harness.scheduled_view()`, called from `services/worker.py`, uses them.
+The interactive harness refuses app-only connections. Only `harness.scheduled_view()`, called from `services/worker.py`, uses them (the conformance kit also calls it, on its own harness with a stub token broker).
 
-These manifests fail conformance by design, and the approval path for them is undecided, so they cannot be approved yet. See `docs/DECISIONS.md`, 2026-12-19.
+Before approving one, it must pass the `scheduled` conformance profile (below); no waiver is needed.
 
 ## Conformance kit
 
@@ -209,7 +209,11 @@ findings = await run_conformance(manifest, sample_calls, transport)
 assert all(f.ok for f in findings)
 ```
 
-`sample_calls` maps each operation to valid arguments; `transport` is an `httpx.AsyncBaseTransport` that answers them with realistic documented-shape responses. Checks per connector or operation: manifest valid; egress guard refuses a foreign host, plain http and the metadata address; unexpected arguments rejected with zero traffic; a redirect to a foreign host is blocked; oversize responses are capped without reading past the cap; timeouts surface as `timeout` in the audit; hostile instruction-like text injected into `name`, `title`, `summary` and `description` fields stays inside passage text and file names and changes neither the number of requests, the hosts contacted nor any other result field; the token does not appear in results or audit. Both shipped connectors pass it (`tests/connectors/test_connectors_tools_plugins_conformance.py`).
+Run the profile that matches the manifest; a manifest run under the other one fails. The default is `interactive`, for connectors a user calls. App-only manifests need `run_conformance(manifest, sample_calls, transport, profile="scheduled")`.
+
+The `scheduled` profile first requires an app-only `client_credentials` manifest (`app_only_identity`) with only `list` and `fetch` operations (`only_list_and_fetch`, `no_actions`), and stops there if not. It then calls each operation as source sync does, through `harness.scheduled_view()` from a delegated connection to its app-only twin (the kit builds both), and checks that interactive calls on the app connection are refused before any traffic (`interactive_refused`), that requests reach `allowed_hosts` only, including when redirected (`allow_list_honoured`), and that the audit record names the app connection, its connector and `__source_sync__` (`audit_names_app_identity`). All the checks below run too, over the same path. Both shipped app-only manifests pass it.
+
+`sample_calls` maps each operation to valid arguments; `transport` is an `httpx.AsyncBaseTransport` that answers them with realistic documented-shape responses. It must be a fake (for example `httpx.MockTransport`), never a live transport. Checks per connector or operation: manifest valid; egress guard refuses a foreign host, plain http and the metadata address; unexpected arguments rejected with zero traffic; a redirect to a foreign host is blocked; oversize responses are capped without reading past the cap; timeouts surface as `timeout` in the audit; hostile instruction-like text injected into `name`, `title`, `summary` and `description` fields stays inside passage text and file names and changes neither the number of requests, the hosts contacted nor any other result field; the token does not appear in results or audit. Both shipped delegated connectors pass the `interactive` profile (`tests/connectors/test_connectors_tools_plugins_conformance.py`).
 
 ## Shipped connectors
 

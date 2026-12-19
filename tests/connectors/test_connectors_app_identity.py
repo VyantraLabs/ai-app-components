@@ -150,4 +150,15 @@ def test_only_the_worker_may_build_a_scheduled_view():
         if (isinstance(node, ast.Attribute) and node.attr == "scheduled_view")
         or (isinstance(node, ast.Constant) and node.value == "scheduled_view")
     }
-    assert callers <= {"services/worker.py"}
+    # The conformance kit only calls it on a harness it builds itself, with a stub token broker.
+    assert callers <= {"services/worker.py", "connectors/conformance.py"}
+    # It calls it on whatever harness it is given, so nothing in the product may import the kit.
+    importers = {
+        path.relative_to(SRC).as_posix()
+        for path in SRC.rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text("utf-8")))
+        if isinstance(node, ast.Import | ast.ImportFrom)
+        for name in [getattr(node, "module", None) or "", *(a.name for a in node.names)]
+        if "conformance" in name.split(".")
+    }
+    assert not importers
