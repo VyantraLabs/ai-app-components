@@ -244,7 +244,7 @@ async def test_minutes_wait_for_corrected_transcript_then_draft(monkeypatch, act
             stack.transcripts.segments = [
                 segment("s1", "Approve budget", start=0, end=3000),
                 segment("s2", "Cyber risk discussed", start=4500, end=8000),
-                segment("s3", "assistant noise", source="assistant", start=100, end=200),
+                segment("s3", "assistant noise", source="excluded", start=100, end=200),
             ]
 
     shim.on_attempt = on_attempt

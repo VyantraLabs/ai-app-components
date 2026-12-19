@@ -114,7 +114,7 @@ async def test_assistant_segments_stored_but_never_published():
     lt, pub, store, bus = make_live(script, spans)
     await lt.run("t1", "s1", await lt.start("s1"))
     segs = await store.list("t1", "s1")
-    assert [s.source for s in segs] == ["assistant", "meeting"]
+    assert [s.source for s in segs] == ["excluded", "primary"]
     assert [m.payload["text"] for m in pub.messages] == ["we continue"]
     assert all(m.type == "segment" for m in pub.messages)
     assert len(bus.published) == 1

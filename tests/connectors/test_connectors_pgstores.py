@@ -86,7 +86,7 @@ def audit_record(tenant, **kw):
     base = {
         "ts": 1700000000.25, "tenant_id": tenant, "user_id": "u1", "connection_id": "c1", "connector": "m365",
         "operation": "search_files", "kind": "search", "args_hash": "ab" * 32, "outcome": "ok", "detail": "",
-        "result_bytes": 120, "duration_ms": 7,
+        "result_bytes": 120, "duration_ms": 7, "correlation_id": "req-1",
     }
     return AuditRecord(**{**base, **kw})
 
@@ -184,7 +184,7 @@ async def test_audit_keeps_every_field_in_write_order_per_tenant(audit, tenants)
     sink, read = audit
     ta, tb = tenants
     first = audit_record(ta)
-    second = audit_record(ta, outcome="denied", detail="role_denied", connection_id=None, kind=None, ts=1700000001.5)
+    second = audit_record(ta, outcome="denied", detail="role_denied", connection_id=None, kind=None, ts=1700000001.5, correlation_id=None)
     await sink.record(first)
     await sink.record(audit_record(tb, user_id="other"))
     await sink.record(second)

@@ -1,6 +1,6 @@
-"""Time spans in which the assistant (not a meeting participant) is speaking or being addressed.
+"""Time spans in which the assistant (not a session participant) is speaking or being addressed.
 
-Why: the wake word and the assistant's spoken reply must never become minutes or insight
+Why: the wake word and the assistant's spoken reply must never become generated output or insight
 input. Spans are recorded as they happen and consulted for every transcript segment.
 """
 from __future__ import annotations

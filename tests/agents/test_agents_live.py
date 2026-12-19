@@ -14,7 +14,7 @@ from aiplane.limiter import InMemoryTokenLimiter
 ID = Identity(tenant_id="t1", user_id="u1", session_id="s1")
 
 
-def seg(text, source="meeting", n=None):
+def seg(text, source="primary", n=None):
     if n is None:
         n = [0]
     n[0] += 1
@@ -92,7 +92,7 @@ async def test_debounce_in_flight_budget_and_assistant(cfg):
     t3, _ = trig(cfg, min_interval_s=0)
     await t3.on_segments("t1", "s1", [seg("capital ratio buffer"), seg("capital ratio stress")])
     shifted = await t3.on_segments(
-        "t1", "s1", [seg("hey assistant cyber", "assistant"), seg("assistant breach", "assistant")]
+        "t1", "s1", [seg("hey assistant cyber", "excluded"), seg("assistant breach", "excluded")]
     )
     assert shifted is None and t3._state[("t1", "s1")].buffer == []
 

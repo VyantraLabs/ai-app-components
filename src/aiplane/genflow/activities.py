@@ -625,7 +625,7 @@ class GenflowActivities:
         segment_window: dict[str, Any] | None = None,
     ) -> dict:
         segments = await self.deps.transcripts.corrected_segments(tenant_id, session_id)
-        segments = [s for s in segments if s.source != "assistant"]  # assistant speech is never minuted
+        segments = [s for s in segments if s.source != "excluded"]  # excluded speech is never minuted
         corrected = [
             s for s in segments
             if s.pass_ == "corrected" and s.is_final

@@ -24,7 +24,7 @@ Every model-calling activity goes through `modelcall.structured_call`, which bui
 
 A hit returns the stored result with no model call. Because the hash covers the exact prompt text, changing one section, the persona prompt, the prompt version or the model changes only the affected keys. Artifact ids are deterministic, so `ResultSink.store` must upsert by `artifact_id` (it is at-least-once). `fetch_and_parse` is cached on the document bytes, so unchanged documents are not re-parsed.
 
-Other rules: one repair attempt on schema failure, then a non-retryable error; `RateLimited` becomes a retryable error carrying `retry_after`; citations are verified against the passages the model actually saw, invalid ids are dropped, and agenda or insight items left with no valid citation are discarded and counted in `uncited_dropped`. Minutes drop `source == "assistant"` segments first, use only `pass_ == "corrected"`, cite transcript segments (`Citation.external_source = "transcript"`, `block_id` = segment id), and are always `draft`.
+Other rules: one repair attempt on schema failure, then a non-retryable error; `RateLimited` becomes a retryable error carrying `retry_after`; citations are verified against the passages the model actually saw, invalid ids are dropped, and agenda or insight items left with no valid citation are discarded and counted in `uncited_dropped`. Minutes drop `source == "excluded"` segments first, use only `pass_ == "corrected"`, cite transcript segments (`Citation.external_source = "transcript"`, `block_id` = segment id), and are always `draft`.
 
 Large data stays out of Temporal payloads: trees go to `TreeStore`, section summaries to `ActivityCache`; workflows pass ids and cache keys.
 

@@ -133,7 +133,7 @@ class LiveInsightTrigger:
         """Feed a batch of final segments. Embeds at most once per call."""
         st = self._st(tenant_id, session_id)
         fresh = [
-            s.text for s in segments if s.is_final and s.source != "assistant" and s.text.strip()
+            s.text for s in segments if s.is_final and s.source != "excluded" and s.text.strip()
         ]
         if fresh:
             st.buffer = (st.buffer + fresh)[-self.window :]

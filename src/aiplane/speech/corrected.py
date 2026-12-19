@@ -1,6 +1,6 @@
 """Corrected pass: a slower, better transcript of the whole recording, with voice groups.
 
-Why: live captions favour latency. After the meeting a batch engine re-transcribes the audio;
+Why: live captions favour latency. After the session a batch engine re-transcribes the audio;
 this module drops assistant speech, clusters speakers into voice groups, names the groups it
 can match to enrolled voices, and lets the secretary name the rest once per group.
 """
@@ -98,4 +98,4 @@ class CorrectedPass:
 
     async def corrected_segments(self, tenant_id: str, session_id: str) -> list[Segment]:
         segs = await self.store.list(tenant_id, session_id, "corrected")
-        return [s for s in segs if s.source != "assistant"]
+        return [s for s in segs if s.source != "excluded"]

@@ -133,12 +133,12 @@ class PostgresAuditSink(_Database):
         async with self.tx(record.tenant_id) as conn:
             await conn.execute(
                 "INSERT INTO ai_connector_audit (tenant_id, ts, user_id, connection_id, connector, operation,"
-                " kind, args_hash, outcome, detail, result_bytes, duration_ms)"
-                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                " kind, args_hash, outcome, detail, result_bytes, duration_ms,"
+                " correlation_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (
                     record.tenant_id, record.ts, record.user_id, record.connection_id, record.connector,
                     record.operation, record.kind, record.args_hash, record.outcome, record.detail,
-                    record.result_bytes, record.duration_ms,
+                    record.result_bytes, record.duration_ms, record.correlation_id,
                 ),
             )
 
@@ -146,7 +146,7 @@ class PostgresAuditSink(_Database):
         async with self.tx(tenant_id) as conn:
             cur = await conn.execute(
                 "SELECT ts, tenant_id, user_id, connection_id, connector, operation, kind, args_hash, outcome,"
-                " detail, result_bytes, duration_ms FROM ai_connector_audit WHERE tenant_id = %s ORDER BY id",
+                " detail, result_bytes, duration_ms, correlation_id FROM ai_connector_audit WHERE tenant_id = %s ORDER BY id",
                 (tenant_id,),
             )
             rows = await cur.fetchall()
@@ -154,6 +154,7 @@ class PostgresAuditSink(_Database):
             AuditRecord(
                 ts=r[0], tenant_id=r[1], user_id=r[2], connection_id=r[3], connector=r[4], operation=r[5],
                 kind=r[6], args_hash=r[7], outcome=r[8], detail=r[9], result_bytes=r[10], duration_ms=r[11],
+                correlation_id=r[12],
             )
             for r in rows
         ]

@@ -13,7 +13,7 @@ Engines are adopted, not built. This package holds the logic that must not chang
 - `store.py`: `SegmentStore` port plus in-memory; deterministic `segment_id(tenant, session, pass, start_ms)`;
   `last_acked_offset_ms`; secretary-given group names.
 - `pipeline.py` `LiveTranscriber`: interim -> ephemeral `captions` only. Final -> stored `Segment`; assistant segments are
-  stored with `source="assistant"` and never published or put on the bus. Speaker from `VoiceRegistry.match`, else
+  stored with `source="excluded"` and never published or put on the bus. Speaker from `VoiceRegistry.match`, else
   `speaker_id=None` and `voice_group_id` = engine label. Upsert makes reprocessing idempotent (no second publish when
   unchanged). A new worker resumes audio at `resume_offset_ms`.
 - `captions.py` `CaptionTranslator`: finals translated only into languages with subscribers, small tier, cached by

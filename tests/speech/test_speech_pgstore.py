@@ -67,7 +67,7 @@ async def test_upsert_reports_new_changed_and_unchanged(segments, tenant):
 
 async def test_segment_fields_round_trip(segments, tenant):
     original = seg(tenant, 1200, text="مرحبا hello", language="ar", confidence=0.1 + 0.2,
-                   is_final=False, source="assistant", voice_group_id="g2", speaker_id="sp9")
+                   is_final=False, source="excluded", voice_group_id="g2", speaker_id="sp9")
     await segments.upsert(original)
     assert await segments.list(tenant, "s1") == [original]
 

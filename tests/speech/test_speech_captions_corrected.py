@@ -112,7 +112,7 @@ async def test_corrected_segments_exclude_live_and_assistant():
     await store.upsert(Segment(segment_id="live1", tenant_id="t1", session_id="s1", start_ms=0,
                                end_ms=10, text="live", pass_="live"))
     await store.upsert(Segment(segment_id="asst1", tenant_id="t1", session_id="s1", start_ms=1,
-                               end_ms=10, text="assistant", pass_="corrected", source="assistant"))
+                               end_ms=10, text="assistant", pass_="corrected", source="excluded"))
     texts = [s.text for s in await cp.corrected_segments("t1", "s1")]
     assert "live" not in texts and "assistant" not in texts and len(texts) == 3
     assert await cp.corrected_segments("t2", "s1") == []

@@ -95,7 +95,7 @@ class LiveTranscriber:
             speaker_id=speaker_id,
             confidence=result.confidence,
             pass_="live",
-            source="assistant" if assistant else "meeting",
+            source="excluded" if assistant else "primary",
         )
         changed = await self.store.upsert(seg)
         if not assistant and changed:

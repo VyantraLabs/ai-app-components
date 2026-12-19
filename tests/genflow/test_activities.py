@@ -360,7 +360,7 @@ async def test_translation_rejects_other_tenant(acts):
 async def test_minutes_exclude_assistant_segments(acts, stack):
     stack.transcripts.segments = [
         segment("s1", "We approve the budget."),
-        segment("s2", "ASSISTANT SECRET REPLY", source="assistant", start=1000, end=2000),
+        segment("s2", "ASSISTANT SECRET REPLY", source="excluded", start=1000, end=2000),
         segment("s3", "Live only line", pass_="live", start=2000, end=3000),
     ]
     out = await run(acts.minutes_for_item, TENANT, SESSION, {"id": "1", "title": "Budget"},
@@ -375,7 +375,7 @@ async def test_minutes_exclude_assistant_segments(acts, stack):
 async def test_minutes_refuse_live_only_transcript_with_retryable_error(acts, stack):
     stack.transcripts.segments = [
         segment("s1", "live words", pass_="live"),
-        segment("s2", "assistant words", source="assistant"),
+        segment("s2", "assistant words", source="excluded"),
     ]
     with pytest.raises(ApplicationError) as err:
         await run(acts.minutes_for_item, TENANT, SESSION, {"title": "Budget"}, None)
