@@ -80,6 +80,12 @@ env:
 
 Then set `config.centrifugoApiUrl` to its in-cluster API address and keep the API off the public ingress.
 
+## MCP drift check
+
+- Run `migrate` before starting new services. Older processes keep allowing a blocked manifest until they are replaced.
+- The ingest worker needs the same manifest directory as callers and network access to the MCP hosts.
+- `AIPLANE_CONNECTOR_MCP_CHECK_INTERVAL_S` sets the sweep interval (default 3600).
+
 ## Checked offline
 
 `.venv/bin/pytest tests/deploy -q`: every `python -m` module and argument in the chart and Dockerfile is in the entrypoint table; image extras equal the table's and exist in `pyproject.toml`; every `.Values.` path used by a template exists in `values.yaml`; platform files only override existing keys; secrets are references only; `AIPLANE_MODE` is pinned; hardening fields are present; each image's entrypoint (and each migrate step module) imports in a subprocess with every package outside that image's extras blocked; the platform files satisfy the network guards and the templates contain those guards, the `AIPLANE_MODE` guard, the ExternalSecret hook annotations, the bridge `required`, `preStop` and Ingress TLS; the encodings baked into the Dockerfile equal the tokenizers in `config/default.yaml`; KEDA trigger fields are among those documented; template blocks are balanced. The tests that run `helm lint` and `helm template` (all three values files, plus one that checks the render refuses open policies, an `AIPLANE_MODE` override and a missing bridge URL) skip when `helm` is missing; they have not run. The template guards are checked as template text only.

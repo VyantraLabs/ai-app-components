@@ -418,3 +418,13 @@ Reverse if: a pack needs its own evidence source (security review), or an output
 ## 2026-12-19 Shared connections in generation (T25)
 
 Organisation identity means manifest `auth_mode` `api_key`, or `service_account` with the `client_credentials` flow. Generation runs `search` operations only, through `harness.generation_view()`. Host-supplied tool providers are used in chat only. No shipped manifest has an organisation-identity search operation; a deployment adds one (the example persona names `knowledge_base.search`).
+
+## 2026-12-19 Scheduled MCP drift check that blocks (T26)
+
+Context: point 3 of "Five open points settled".
+
+Decision: `ai_manifest_approvals.blocked_at` (nullable). `ApprovalStore.block` matches the checked fingerprint, `load()` hides blocked rows, `save()` clears the block; no harness or contract change. The ingest worker (pools `ingest`, `all`) sweeps at startup, then every interval, with no off switch. It authenticates only with the optional secret `mcp-check/<manifest>/bearer`, never the env token or a tenant connection's token. A failed check (network, HTTP, invalid response, 300 s timeout) logs and does not block. A missing, changed or twice-listed pinned tool is drift. `aiplane_worker` gets `UPDATE (blocked_at)` only.
+
+Rejected: a separate deny code; reading the store on every MCP call; a Temporal schedule; one shared env token; blocking when the check fails.
+
+Consequences: other processes deny within the approval reload interval; every ingest replica sweeps; the worker role could also clear a block; the TokenBroker must never add a `bearer` secret suffix.
