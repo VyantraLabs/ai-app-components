@@ -8,18 +8,9 @@ from ..core.models import Identity
 from .llmcall import ModelCaller
 from .models import ChatTurn, Route, RouteDecision
 
-_LONG_TASK = re.compile(
-    r"\b(regenerate|re-generate|rebuild|refresh|redo|recreate)\b.*\b(insights?|minutes|agenda|summar(y|ies))\b",
-    re.IGNORECASE,
-)
-_MEETING_STATE = re.compile(
-    r"\bwhat(?:'s| is)? (?:the )?(?:current )?(?:slide|page)\b|\bwhich (?:slide|agenda item|item)\b"
-    r"|\bwhat slide\b|\bwhich agenda\b|\bwho(?:'s| is) (?:presenting|speaking|the presenter)\b"
-    r"|\bcurrent (?:slide|agenda item|presenter)\b|\bwhere are we (?:on|in) the agenda\b",
-    re.IGNORECASE,
-)
+_REGENERATE = r"regenerate|re-generate|rebuild|refresh|redo|recreate"
 
-ROUTES = ("meeting_state", "documents", "external", "long_task")
+ROUTES = ("session_context", "documents", "external", "long_task")
 
 ROUTE_SCHEMA = {
     "type": "object",
@@ -32,26 +23,17 @@ ROUTE_SCHEMA = {
 }
 
 ROUTER_PROMPT = (
-    "Classify the user's message for a board meeting assistant. Answer with JSON {route, reason}. "
-    "meeting_state: asks which slide, agenda item or presenter is current. "
-    "documents: asks about the content of the meeting papers, past decisions or the discussion. "
+    "Classify the user's message for an assistant. Answer with JSON {route, reason}. "
+    "session_context: asks what is current in the running session (what is shown, active or who is speaking). "
+    "documents: asks about the content of the documents, past decisions or the discussion. "
     "external: needs outside information (web, news, connected systems). "
-    "long_task: asks to regenerate or rebuild insights, minutes, agenda or summaries."
+    "long_task: asks to regenerate or rebuild a generated output."
 )
 
 
-def long_task_artifact(message: str) -> str | None:
-    """Artifact type named in the message, if any."""
-    lowered = message.lower()
-    for word, artifact in (
-        ("insight", "insights"),
-        ("minutes", "minutes"),
-        ("agenda", "agenda"),
-        ("summar", "section_summary"),
-    ):
-        if word in lowered:
-            return artifact
-    return None
+def long_task_artifact(message: str, regenerate: dict[str, str]) -> str | None:
+    """Job type named in the message, if any."""
+    return next((t for word, t in regenerate.items() if re.search(word, message, re.IGNORECASE)), None)
 
 
 class Router:
@@ -59,10 +41,13 @@ class Router:
         self.caller = caller
 
     def by_rules(self, turn: ChatTurn, tenant_id: str | None = None) -> RouteDecision | None:
-        if _LONG_TASK.search(turn.message):
+        rules = self.caller.config.agents
+        if rules.regenerate and re.search(
+            rf"\b(?:{_REGENERATE})\b.*\b(?:{'|'.join(rules.regenerate)})\b", turn.message, re.IGNORECASE
+        ):
             return RouteDecision(route="long_task", reason="rule: regenerate verb")
-        if _MEETING_STATE.search(turn.message):
-            return RouteDecision(route="meeting_state", reason="rule: meeting-state question")
+        if any(re.search(p, turn.message, re.IGNORECASE) for p in rules.context_patterns):
+            return RouteDecision(route="session_context", reason="rule: session-context question")
         if turn.scope is not None:
             return RouteDecision(route="documents", reason="rule: scope chosen in the UI")
         if turn.persona_id is not None and not self._persona_has_tools(turn.persona_id, tenant_id):

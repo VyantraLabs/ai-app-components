@@ -1,4 +1,4 @@
-"""Ports the agents need from the host beyond aiplane.core: conversation memory and meeting state."""
+"""Ports the agents need from the host beyond aiplane.core: conversation memory and session context."""
 from __future__ import annotations
 
 from typing import Protocol
@@ -49,24 +49,22 @@ class InMemoryConversationStore:
         state.summary, state.summarised_turns = summary, summarised_turns
 
 
-class MeetingState(BaseModel):
-    slide: int | None = None
-    slide_title: str | None = None
-    agenda_item_id: str | None = None
-    agenda_item_title: str | None = None
-    presenter: str | None = None
-    recent_transcript: str = ""
+class SessionContext(BaseModel):
+    """What is going on in a session right now: named facts and an optional rolling text window."""
+
+    facts: dict[str, str] = Field(default_factory=dict)
+    recent_text: str = ""
 
 
-class MeetingStateSource(Protocol):
-    async def current(self, tenant_id: str, session_id: str) -> MeetingState | None: ...
+class SessionContextSource(Protocol):
+    async def current(self, tenant_id: str, session_id: str) -> SessionContext | None: ...
 
 
-class StaticMeetingState:
-    """Returns the same state for every session; for tests and demos."""
+class StaticSessionContext:
+    """Returns the same context for every session; for tests and demos."""
 
-    def __init__(self, state: MeetingState | None):
-        self.state = state
+    def __init__(self, context: SessionContext | None):
+        self.context = context
 
-    async def current(self, tenant_id: str, session_id: str) -> MeetingState | None:
-        return self.state
+    async def current(self, tenant_id: str, session_id: str) -> SessionContext | None:
+        return self.context

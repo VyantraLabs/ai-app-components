@@ -12,9 +12,9 @@ from .models import ChatAnswer, ChatTurn, Route, RouteDecision
 from .ports import (
     ConversationStore,
     InMemoryConversationStore,
-    MeetingState,
-    MeetingStateSource,
-    StaticMeetingState,
+    SessionContext,
+    SessionContextSource,
+    StaticSessionContext,
 )
 from .router import Router
 from .runtime import AgentDeps, AgentRuntime, realtime_publish
@@ -31,13 +31,13 @@ __all__ = [
     "LiveContext",
     "LiveInsightGenerator",
     "LiveInsightTrigger",
-    "MeetingState",
-    "MeetingStateSource",
     "Route",
     "RouteDecision",
     "Router",
     "SessionBudget",
-    "StaticMeetingState",
+    "SessionContext",
+    "SessionContextSource",
+    "StaticSessionContext",
     "cache_key",
     "create_app",
     "realtime_publish",

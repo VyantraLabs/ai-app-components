@@ -614,7 +614,7 @@ def build_agent_runtime(
     return AgentRuntime(
         AgentDeps(
             llm=llm, limiter=limiter, config=config, retriever=retrieval, principals=ports.principal_resolver,
-            tools=tools or ports.tool_provider, conversations=conversations,
+            tools=tools or ports.tool_provider, conversations=conversations, session_context=ports.session_context,
             publish=realtime_publish(publisher) if publisher else None,
         )
     )

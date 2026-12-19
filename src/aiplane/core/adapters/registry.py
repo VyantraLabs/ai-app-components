@@ -10,7 +10,8 @@ Spec shape (one entry per port, keys as in HostPorts):
 Adapters: "memory", "http" (options are the adapter's constructor arguments), "sqlmap"
 (principal_resolver and document_source only; `connect` and `storage` may be callables or
 "module:attr" strings) and "plugin" (importlib-loaded class). `tool_provider` is optional
-and defaults to an empty in-memory provider.
+and defaults to an empty in-memory provider. `session_context` is an optional "plugin" entry for the
+agents' SessionContextSource, typically an adapter a domain pack provides.
 """
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ class HostPorts:
     result_sink: ResultSink
     notification_sink: NotificationSink
     tool_provider: ToolProvider
+    session_context: Any = None  # agents.SessionContextSource; core cannot import the component's type
 
 
 def _load(ref: str) -> Any:
@@ -110,7 +112,18 @@ def _build_one(port: str, spec: dict[str, Any]) -> Any:
     return obj
 
 
+def _build_session_context(spec: dict[str, Any]) -> Any:
+    if spec.get("adapter") != "plugin":
+        raise ValueError("session_context: only the plugin adapter exists")
+    obj = _load(spec["class"])(**spec.get("options", {}))
+    if not callable(getattr(obj, "current", None)):
+        raise TypeError(f"session_context: {type(obj).__name__} has no current(tenant_id, session_id)")
+    return obj
+
+
 def build_ports(spec: dict[str, dict[str, Any]]) -> HostPorts:
+    context = spec.get("session_context")
+    spec = {port: s for port, s in spec.items() if port != "session_context"}
     unknown = set(spec) - set(_PROTOCOLS)
     if unknown:
         raise ValueError(f"unknown port names: {sorted(unknown)}")
@@ -118,4 +131,7 @@ def build_ports(spec: dict[str, dict[str, Any]]) -> HostPorts:
     if missing:
         raise ValueError(f"missing port specs: {missing}")
     spec = {"tool_provider": {"adapter": "memory"}, **spec}
-    return HostPorts(**{port: _build_one(port, spec[port]) for port in _PROTOCOLS})
+    return HostPorts(
+        **{port: _build_one(port, spec[port]) for port in _PROTOCOLS},
+        session_context=None if context is None else _build_session_context(context),
+    )

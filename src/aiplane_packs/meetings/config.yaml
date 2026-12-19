@@ -90,6 +90,33 @@ recipe_config:
     text_fields: [summary]
     wait_s: 3600
 
+agents:
+  context_patterns:
+    - '\bwhat(?:''s| is)? (?:the )?(?:current )?(?:slide|page)\b'
+    - '\bwhich (?:slide|agenda item|item)\b'
+    - '\bwhat slide\b|\bwhich agenda\b'
+    - '\bwho(?:''s| is) (?:presenting|speaking|the presenter)\b'
+    - '\bcurrent (?:slide|agenda item|presenter)\b'
+    - '\bwhere are we (?:on|in) the agenda\b'
+  regenerate:
+    'insights?': insights
+    'minutes': minutes
+    'agenda': agenda
+    'summar(?:y|ies)?': section_summary
+  fact_answers:
+    - {fact: slide, match: 'slide|page', answer: 'We are on slide {value}.', missing: No slide is being shown.}
+    - {fact: slide_title, match: 'slide|page', answer: 'The slide is titled {value}.'}
+    - fact: agenda_item_title
+      match: 'agenda|item'
+      answer: 'The current agenda item is {value}.'
+      missing: No agenda item is active.
+    - {fact: presenter, match: 'present|speak', answer: '{value} is presenting.', missing: No presenter is set.}
+  live_insight:
+    job_type: insights
+    items_key: insights
+    title_fact: agenda_item_title
+    trigger_facts: [agenda_item_id, slide]
+
 personas:
   - persona_id: risk
     name: Risk Advisor

@@ -5,6 +5,7 @@ lives in data, validated once at load time rather than failing mid-job.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,31 @@ import yaml
 from pydantic import BaseModel, Field
 
 from .models import ArtifactType, ModelSpec, Persona
+
+
+class FactAnswer(BaseModel):
+    """The fixed reply for one session fact, used when a message matching `match` asks about the session."""
+
+    fact: str
+    match: str
+    answer: str  # "{value}" is the fact
+    missing: str = ""
+
+
+class LiveInsightConfig(BaseModel):
+    job_type: str
+    items_key: str  # the list in the job type's output that holds the insights
+    title_fact: str  # the fact naming the current topic
+    trigger_facts: list[str]  # a change in any of these starts a generation
+
+
+class AgentsConfig(BaseModel):
+    """What an application adds to the generic agents; empty means no rule of its own."""
+
+    context_patterns: list[str] = Field(default_factory=list)  # messages answered from the session context
+    regenerate: dict[str, str] = Field(default_factory=dict)  # word pattern -> job type, first match wins
+    fact_answers: list[FactAnswer] = Field(default_factory=list)
+    live_insight: LiveInsightConfig | None = None
 
 
 class PlatformConfig(BaseModel):
@@ -22,6 +48,8 @@ class PlatformConfig(BaseModel):
     personas: list[Persona] = Field(default_factory=list)
     prompts: dict[str, str] = Field(default_factory=dict)
     recipe_config: dict[str, dict[str, Any]] = Field(default_factory=dict)  # validated by genflow.recipes
+
+    agents: AgentsConfig = Field(default_factory=AgentsConfig)
 
     def model_for(self, tier: str) -> ModelSpec:
         try:
@@ -67,6 +95,26 @@ def _validate(cfg: PlatformConfig) -> None:
     for name, art in cfg.artifact_types.items():
         if art.prompt_ref not in cfg.prompts:
             raise ValueError(f"artifact type {name!r} references missing prompt {art.prompt_ref!r}")
+
+
+    _validate_agents(cfg)
+
+
+def _validate_agents(cfg: PlatformConfig) -> None:
+    agents = cfg.agents
+    types = list(agents.regenerate.values())
+    if agents.live_insight:
+        types.append(agents.live_insight.job_type)
+    if unknown := sorted(set(types) - cfg.artifact_types.keys()):
+        raise ValueError(f"agents names unknown artifact types: {', '.join(unknown)}")
+    patterns = [*agents.context_patterns, *agents.regenerate, *(f.match for f in agents.fact_answers)]
+    try:
+        for pattern in patterns:
+            re.compile(pattern)
+        for fact in agents.fact_answers:
+            fact.answer.format(value="")
+    except (re.error, KeyError, IndexError, ValueError) as exc:
+        raise ValueError(f"agents holds an invalid pattern or answer template ({type(exc).__name__})") from None
 
 
 class DuplicateName(ValueError):

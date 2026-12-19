@@ -20,14 +20,6 @@ EXEMPT = {
 
 # Still dirty, by the task that cleans each file. Only ever shrinks.
 PENDING = {
-    **dict.fromkeys((
-        "src/aiplane/agents/__init__.py",
-        "src/aiplane/agents/live_insights.py",
-        "src/aiplane/agents/models.py",
-        "src/aiplane/agents/ports.py",
-        "src/aiplane/agents/router.py",
-        "src/aiplane/agents/runtime.py",
-    ), "T35"),
     "src/aiplane/realtime/tokens.py": "T36",
 }
 

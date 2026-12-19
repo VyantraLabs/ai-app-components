@@ -1,8 +1,8 @@
 """Live insights: decide WHEN to generate (cheap), then generate once (retrieval + one small model call).
 
 Why: generating on every utterance burns budget and floods the room. The trigger fires on a
-slide or agenda-item change, or when the conversation moves to a new topic, and is gated by
-debounce, one-in-flight and the session budget. Assistant speech never counts.
+change of a configured session fact, or when the conversation moves to a new topic, and is gated by
+debounce, one-in-flight and the session budget. Excluded speech never counts.
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from ..core.config import PlatformConfig
+from ..core.config import LiveInsightConfig, PlatformConfig
 from ..core.llm import call_headers
 from ..core.models import (
     Artifact,
@@ -30,7 +30,7 @@ from .budget import SessionBudget
 from .llmcall import ModelCaller
 from .runtime import Publish
 
-Reason = Literal["slide_change", "agenda_item_change", "topic_shift"]
+Reason = Literal["context_change", "topic_shift"]
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -43,7 +43,7 @@ class InsightTrigger:
     tenant_id: str
     session_id: str
     reason: Reason
-    agenda_item_id: str | None
+    context: dict[str, str]  # the session facts seen when it fired
     topic_hash: str
     window_text: str = ""
 
@@ -52,8 +52,7 @@ class InsightTrigger:
 class _SessionState:
     buffer: list[str] = field(default_factory=list)
     prev_embedding: list[float] | None = None
-    slide: int | None = None
-    agenda_item_id: str | None = None
+    facts: dict[str, str] = field(default_factory=dict)
     last_fired: float | None = None
     in_flight: bool = False
     pending: InsightTrigger | None = None
@@ -101,31 +100,19 @@ class LiveInsightTrigger:
         st.in_flight, st.last_fired, st.pending = True, now, None
         return trig
 
-    async def on_item_change(
-        self,
-        tenant_id: str,
-        session_id: str,
-        *,
-        slide: int | None = None,
-        agenda_item_id: str | None = None,
+    async def on_context_change(
+        self, tenant_id: str, session_id: str, facts: dict[str, str]
     ) -> InsightTrigger | None:
+        """Feed the facts that are now known; a fact not named keeps its earlier value."""
         st = self._st(tenant_id, session_id)
-        reason: Reason | None = None
-        if agenda_item_id is not None and agenda_item_id != st.agenda_item_id:
-            reason = "agenda_item_change"
-        elif slide is not None and slide != st.slide:
-            reason = "slide_change"
-        if agenda_item_id is not None:
-            st.agenda_item_id = agenda_item_id
-        if slide is not None:
-            st.slide = slide
-        if reason is None:
+        live = self.config.agents.live_insight
+        watched = live.trigger_facts if live else []
+        changed = any(name in facts and facts[name] != st.facts.get(name) for name in watched)
+        st.facts.update(facts)
+        if not changed:
             return None
-        item_key = agenda_item_id or st.agenda_item_id
-        trig = InsightTrigger(
-            tenant_id, session_id, reason, item_key, content_hash("item", item_key, st.slide)
-        )
-        return self._try_fire(st, trig)
+        topic = content_hash("context", [st.facts.get(name) for name in watched])
+        return self._try_fire(st, InsightTrigger(tenant_id, session_id, "context_change", dict(st.facts), topic))
 
     async def on_segments(
         self, tenant_id: str, session_id: str, segments: list[Segment]
@@ -154,14 +141,14 @@ class LiveInsightTrigger:
         if previous is None or _cosine(embedding, previous) >= self.similarity_threshold:
             return None
         trig = InsightTrigger(
-            tenant_id, session_id, "topic_shift", st.agenda_item_id, content_hash("topic", text), text
+            tenant_id, session_id, "topic_shift", dict(st.facts), content_hash("topic", text), text
         )
         return self._try_fire(st, trig)
 
 
 @dataclass
 class LiveContext:
-    agenda_item_title: str
+    title: str = ""  # empty: the configured title fact of the triggering context
     doc_ids: list[str] | None = None
     recent_text: str = ""
     web_search: bool = False  # only true when the user explicitly asked for it
@@ -169,8 +156,8 @@ class LiveContext:
 
 class LiveInsightGenerator:
     SYSTEM = (
-        "You assist a board meeting live. From the evidence, give at most two short insights relevant to "
-        "the current agenda item. Return JSON that matches the schema. Cite evidence ids like E1 in "
+        "You assist a live session. From the evidence, give at most two short insights relevant to "
+        "the current topic. Return JSON that matches the schema. Cite evidence ids like E1 in "
         "citation_ids. Use only the evidence."
     )
 
@@ -182,12 +169,15 @@ class LiveInsightGenerator:
         publish: Publish | None = None,
         tools: ToolProvider | None = None,
     ):
+        if caller.config.agents.live_insight is None:
+            raise ValueError("live insights need agents.live_insight in the configuration")
+        self.config: LiveInsightConfig = caller.config.agents.live_insight
         self.caller = caller
         self.retriever = retriever
         self.trigger = trigger
         self.publish = publish
         self.tools = tools
-        self._cache: dict[tuple[str, str, str | None, str], Artifact] = {}
+        self._cache: dict[tuple[str, str, str], Artifact] = {}
 
     async def run(self, event: InsightTrigger, identity: Identity, ctx: LiveContext) -> Artifact | None:
         try:
@@ -198,7 +188,7 @@ class LiveInsightGenerator:
     async def _generate(
         self, event: InsightTrigger, identity: Identity, ctx: LiveContext
     ) -> Artifact | None:
-        key = (event.tenant_id, event.session_id, event.agenda_item_id, event.topic_hash)
+        key = (event.tenant_id, event.session_id, content_hash(event.context, event.topic_hash))
         artifact = self._cache.get(key)
         if artifact is None:
             artifact = await self._build(event, identity, ctx)
@@ -207,7 +197,7 @@ class LiveInsightGenerator:
             self._cache[key] = artifact
         if self.publish is not None:
             await self.publish(
-                "insights",
+                self.config.job_type,
                 "insight.live",
                 {
                     "tenant_id": event.tenant_id,
@@ -221,7 +211,8 @@ class LiveInsightGenerator:
     async def _build(
         self, event: InsightTrigger, identity: Identity, ctx: LiveContext
     ) -> Artifact | None:
-        query = f"{ctx.agenda_item_title}\n{ctx.recent_text or event.window_text}".strip()
+        title = ctx.title or event.context.get(self.config.title_fact, "")
+        query = f"{title}\n{ctx.recent_text or event.window_text}".strip()
         passages = await self.retriever.search(
             SearchRequest(
                 tenant_id=event.tenant_id,
@@ -246,7 +237,7 @@ class LiveInsightGenerator:
                     ]
         if not passages:
             return None
-        art_type = self.caller.config.artifact_type("insights")
+        art_type = self.caller.config.artifact_type(self.config.job_type)
         slot, id_map = evidence_slot(passages)
         resp, built = await self.caller.call(
             tenant_id=event.tenant_id,
@@ -254,15 +245,15 @@ class LiveInsightGenerator:
             tier="small",
             feature="live_insight",
             system=self.SYSTEM,
-            task=f"Current agenda item: {ctx.agenda_item_title}",
+            task=f"Current topic: {title}",
             slots=[slot],
             response_schema=art_type.output_schema or None,
             max_output_tokens=600,
         )
-        content: dict[str, Any] = resp.parsed or {"insights": []}
+        content: dict[str, Any] = resp.parsed or {self.config.items_key: []}
         kept = built.kept_items.get("evidence", [])
         citations = []
-        for insight in content.get("insights", []):
+        for insight in content.get(self.config.items_key, []):
             valid, _ = verify_citations(insight.get("citation_ids", []), id_map, kept=kept)
             insight["citation_ids"] = [c for c in insight.get("citation_ids", []) if c in id_map]
             citations.extend(valid)
@@ -270,7 +261,7 @@ class LiveInsightGenerator:
             artifact_id="live-" + content_hash(*(event.tenant_id, event.session_id, event.topic_hash))[:16],
             tenant_id=event.tenant_id,
             session_id=event.session_id,
-            type="insights",
+            type=self.config.job_type,
             content=content,
             citations=citations,
             status="draft",
