@@ -428,3 +428,19 @@ Decision: `ai_manifest_approvals.blocked_at` (nullable). `ApprovalStore.block` m
 Rejected: a separate deny code; reading the store on every MCP call; a Temporal schedule; one shared env token; blocking when the check fails.
 
 Consequences: other processes deny within the approval reload interval; every ingest replica sweeps; the worker role could also clear a block; the TokenBroker must never add a `bearer` secret suffix.
+
+## 2026-12-19 Pass-through identity: details (T27)
+
+A Microsoft organisation-wide link on a multi-organisation connection (`common`, `organizations`, `consumers`) or with no known tenant grants nobody, and `settings.domain` is ignored there. Hosts return `entra:domain:<value>` only for non-guest members of that directory. SharePoint site-group and site-user grants match nobody. Assigned sources, including uploads and storage, sync on a schedule only when registered by a source administrator; this replaces "assigned link and connector sources are refused on a schedule".
+
+## 2026-12-19 Scheduled view in the conformance kit (T28)
+
+Amends the app-only identity entry: `harness.scheduled_view()` is called from `services/worker.py` and `connectors/conformance.py` only. The kit uses its own in-memory harness with a stub token, and no `src/` module may import it.
+
+## 2026-12-19 Google authorisation completion (T30)
+
+Context: nothing called `complete_authorization`; an unauthenticated callback would let an attacker's authorize link store a victim's refresh token under the attacker.
+Decision: `redirect_uri` is a signed-in host page that forwards `state` and `code` with the user's bearer token to `POST /v1/connector-authorizations`. The state's user must be the caller, in the caller's tenant, checked before the pending record is used up. App-only and non-authorisation-code connections are refused. 204 on success; 401 bad bearer; 400 fixed body for refusals, malformed or over-8 KB bodies and token endpoint 400; 502 for other source failures. One audit record per request that reaches the harness.
+Rejected: an unauthenticated GET callback, with or without a cookie.
+Known gap: two simultaneous completions on different replicas can both reach the token endpoint; only the provider's single-use code stops the second.
+Reverse if: a host cannot serve a signed-in callback page.
