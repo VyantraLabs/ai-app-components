@@ -2,7 +2,7 @@
 
 Images: `deploy/docker/`. Kubernetes: the chart in `deploy/helm/aiplane/`. Local development: `deploy/compose/`.
 
-**Status: nothing here was built, rendered or installed.** No Docker daemon was usable and `helm` could not be downloaded (the proxy refused get.helm.sh). What was checked is listed under "Checked offline" and "Not verified".
+**Status (2026-12-20):** all six images were built and their entrypoints run on Docker 27.4.0, linux/arm64. The chart passes `helm lint` and `helm template` (helm v4.3.3) for the three platform files. Nothing was pushed or installed on a cluster, and no amd64 image was built. See "Checked" and "Not verified".
 
 ## Images
 
@@ -22,7 +22,7 @@ docker run --rm aiplane-worker:0.1.0 aiplane.services.worker interactive
 | aiplane-bridge | realtime, bus, limiter | bridge |
 | aiplane-migrate | retrieval, genflow, speech, connectors, agents | migration Job (it imports every component's schema module) |
 
-Build stage installs with `uv` into `/opt/venv`; the final stage is a fresh `python:3.11-slim-bookworm` that receives only the venv. No compiler, no `uv`, no source tree. UID/GID 10001, `ENTRYPOINT ["python", "-m"]`, nothing writes outside `/tmp`. No configuration or secret is in the image. 
+Build stage installs with `uv` into `/opt/venv`, taking the CPU build of torch (`--torch-backend=cpu`, from download.pytorch.org; docling pulls torch, and the PyPI Linux wheel adds NVIDIA CUDA libraries); the final stage is a fresh `python:3.11-slim-bookworm` that receives only the venv. No compiler, no `uv`, no `pip` executable (the base image's copy is uninstalled, though its bytes remain in the base layer, as do the wheels bundled with `ensurepip`; torch brings `setuptools` into the worker venv), no source tree; `apt-get` and `dpkg` from Debian remain. UID/GID 10001, `ENTRYPOINT ["python", "-m"]`, nothing writes outside `/tmp`. No configuration or secret is in the image. 
 Token encodings: `tiktoken` downloads an encoding on first use with no timeout, so with restricted egress the chat API's start-up and each worker's first activity would stall. For every image whose extras include `ctxbuild`, the build stage fills a cache by calling `tiktoken.get_encoding` for each name in the `ENCODINGS` build argument (default `o200k_base`, the only tokenizer in `config/default.yaml`), the final image copies it to `/opt/tiktoken-cache` and sets `TIKTOKEN_CACHE_DIR` to it. The installed `tiktoken` source stores each file under the sha1 of its download URL, which is why the cache is filled by tiktoken and not by copying files. **A deployment whose platform config names models with other tokenizers must rebuild with `--build-arg ENCODINGS="o200k_base cl100k_base"`** (or whatever it uses); an encoding missing from the cache is still downloaded at first use and, with egress blocked, falls back to the conservative estimate (README item 6) after the wait. The build needs network access to `openaipublic.blob.core.windows.net`.
 
 ## Chart
@@ -86,18 +86,28 @@ Then set `config.centrifugoApiUrl` to its in-cluster API address and keep the AP
 - The ingest worker needs the same manifest directory as callers and network access to the MCP hosts.
 - `AIPLANE_CONNECTOR_MCP_CHECK_INTERVAL_S` sets the sweep interval (default 3600).
 
-## Checked offline
+## Checked
 
-`.venv/bin/pytest tests/deploy -q`: every `python -m` module and argument in the chart and Dockerfile is in the entrypoint table; image extras equal the table's and exist in `pyproject.toml`; every `.Values.` path used by a template exists in `values.yaml`; platform files only override existing keys; secrets are references only; `AIPLANE_MODE` is pinned; hardening fields are present; each image's entrypoint (and each migrate step module) imports in a subprocess with every package outside that image's extras blocked; the platform files satisfy the network guards and the templates contain those guards, the `AIPLANE_MODE` guard, the ExternalSecret hook annotations, the bridge `required`, `preStop` and Ingress TLS; the encodings baked into the Dockerfile equal the tokenizers in `config/default.yaml`; KEDA trigger fields are among those documented; template blocks are balanced. The tests that run `helm lint` and `helm template` (all three values files, plus one that checks the render refuses open policies, an `AIPLANE_MODE` override and a missing bridge URL) skip when `helm` is missing; they have not run. The template guards are checked as template text only.
+`.venv/bin/pytest tests/deploy -q` (no skips with `helm` installed): every `python -m` module and argument in the chart and Dockerfile is in the entrypoint table; image extras equal the table's and exist in `pyproject.toml`; every `.Values.` path used by a template exists in `values.yaml`; platform files only override existing keys; secrets are references only; `AIPLANE_MODE` is pinned; hardening fields are present; each image's entrypoint imports with every package outside its extras blocked; the platform files satisfy the network guards; `helm lint` and `helm template` run on all three values files and the render refuses open policies, an `AIPLANE_MODE` override and a missing bridge URL; the Dockerfile asks for CPU torch, removes `pip`, and bakes the encodings named in `config/default.yaml`.
+
+Run by hand:
+
+- `helm lint` and `helm template` for azure, aws and onprem, each with `keda.enabled` true and false, with the `--set` values under "Chart" plus `image.tag`: no failures, one INFO (`Chart.yaml: icon is recommended`). Every rendered Deployment and Job runs `python -m` from the table as UID 10001 with a read-only root and `/tmp` mounted.
+- Images (same arguments as `build.sh`), size uncompressed arm64: retrieval-api 222 MB, job-api 249 MB, chat-api 256 MB, worker 1.59 GB (torch is 641 MB of it), bridge 172 MB, migrate 339 MB. All run as uid/gid 10001.
+- Containers with `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges`: every process without settings exits naming the missing variables. The three APIs, the four worker pools and the bridge serve `/healthz`; with real PostgreSQL (pgvector pg17), a Temporal dev server, NATS and Redis, the worker pools and bridge report ready in production mode. The retrieval API reported ready with PostgreSQL; the job and chat APIs were run without Redis and reported it. `migrate` completed against an empty PostgreSQL, skipping grants for the roles that did not exist. Host API, model gateway and Centrifugo were never reachable, so no request was served end to end.
+- With `--network none`: `get_encoding('o200k_base')` works in the chat-api and worker images; the worker parses generated DOCX, PPTX and XLSX files with `DoclingParser`.
 
 ## Not verified
 
-- The tiktoken cache step in the Dockerfile was never run: whether the build stage can reach the download host, and whether `TIKTOKEN_CACHE_DIR` is honoured as read from the installed source, are unconfirmed in a real image. The cache directory is read-only at run time, so a tokenizer missing from it is downloaded and then fails to be written; tiktoken's error is caught and the estimate is used.
+- Python dependencies are resolved at build time with no lock file, so two builds of one tag can differ.
+- **PDF parsing needs models that are not in the worker image.** With `--network none`, `DoclingParser` on a PDF fails (`LocalEntryNotFoundError` from Hugging Face). Docling downloads them on first use (`docs/RETRIEVAL.md`; OCR models come from modelscope.cn), and the chart's NetworkPolicy allows that only where the connector egress rule is open. Prefetch them or open egress before relying on PDF intake. No PDF was converted in an image.
+- amd64 images: not built or run. Image scanning was not run, and the base image is not pinned by digest.
+- `vaults` is in no image (see above).
+- A worker or bridge that cannot reach NATS takes about two minutes to exit, and does not stop on SIGTERM during that time (it was killed after the 15 s stop timeout).
+- The tiktoken cache is read-only at run time, so a tokenizer missing from it is downloaded and then fails to be written; tiktoken's error is caught and the estimate is used (read from the source, not run).
+- The chart was never installed. No server-side validation, so CRD schemas (KEDA, External Secrets), NetworkPolicy behaviour, probes under default-deny and hook ordering are untested.
 - The ExternalSecret hook: `before-hook-creation` deletes and recreates it on every upgrade, which recreates the Secret it owns. Pods already running keep their environment, but a pod started during that gap could fail to find the Secret. Not observed, only reasoned from the hook and operator documentation.
-- No image was built; no entrypoint was started in an image. Whether `uv pip install ".[extras]"` resolves, whether `uv==0.11.32` is on PyPI, and whether the base image tag is current are unconfirmed. The base image is not pinned by digest.
-- The chart was never rendered. Go-template errors and YAML indentation mistakes are possible; run `helm lint` and `helm template` first.
-- KEDA: trigger type `temporal` and the metadata names `endpoint`, `namespace`, `taskQueue`, `queueTypes`, `targetQueueSize`, `activationTargetQueueSize` were read from https://keda.sh/docs/latest/scalers/temporal/ on 2026-12-18. The minimum KEDA version that ships the scaler and the effect of `queueTypes: workflow,activity` on scaling were not checked. Nothing was applied to a cluster.
+- KEDA: trigger type `temporal` and the metadata names `endpoint`, `namespace`, `taskQueue`, `queueTypes`, `targetQueueSize`, `activationTargetQueueSize` were read from https://keda.sh/docs/latest/scalers/temporal/ on 2026-12-18. The minimum KEDA version that ships the scaler and the effect of `queueTypes: workflow,activity` on scaling were not checked.
 - ExternalSecret `apiVersion: external-secrets.io/v1` was read from the External Secrets docs; the installed operator version may not serve it.
-- Ingress class names, Azure and AWS annotations, kube-dns labels in the NetworkPolicy, and whether probes from the kubelet pass the default-deny policy on your CNI.
+- Ingress class names, Azure and AWS annotations, kube-dns labels in the NetworkPolicy.
 - Resource requests, limits, replica counts, scaling thresholds and grace periods are starting guesses, not measurements.
-- Production start-up of the chat API and workers depends on T9 stores (`docs/DECISIONS.md`); until then they exit with `NotImplementedError` in production mode.
