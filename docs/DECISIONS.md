@@ -444,3 +444,21 @@ Decision: `redirect_uri` is a signed-in host page that forwards `state` and `cod
 Rejected: an unauthenticated GET callback, with or without a cookie.
 Known gap: two simultaneous completions on different replicas can both reach the token endpoint; only the provider's single-use code stops the second.
 Reverse if: a host cannot serve a signed-in callback page.
+
+## 2026-12-20 Shared artifacts use audience access (user decision, T40)
+
+Context: a live insight is retrieved with one user's access and published to the whole session.
+
+Decision: anything delivered to everyone in a session (live insights, and batch artifacts such as insights and summaries) is built only from content the session's whole audience may read. The host supplies the session's audience principals through the session context port. Retrieval for a shared artifact uses those principals, never the requesting user's. A session with no audience principals gets no shared artifact (fail closed) and the reason is reported. Answers in a user's own chat keep using that user's access.
+
+Rejected: building a shared artifact with one person's access.
+
+Consequences: hosts must supply audience principals or get no shared artifacts. The contract change this needs is approved by the user.
+
+## 2026-12-20 Parsing limits (user decision, T38)
+
+Every document is parsed in a child process with a wall-clock limit (default 60 s), a memory limit (default 1 GB) and the existing element caps. On breach the child is killed and the file is rejected with reason `parse_limit_exceeded`. One mechanism for all formats; per-format special cases it makes redundant are removed.
+
+## 2026-12-20 Audio transport is LiveKit (user decision, T20)
+
+Each published audio track is one stream. A participant publishing their own track gives the speaker identity directly; a single room track falls back to diarization and voice matching. Build the LiveKit ingest adapter and the engine bindings behind the existing interfaces, tested against fakes; real engines sit behind the integration marker.

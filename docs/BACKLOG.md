@@ -42,7 +42,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [x] **T18 MCP client binding** (architect first, then implementer). Against the current stable MCP revision, with pinned tool lists. Done: conformance kit passes against a local test server.
   Status: done via T26
 - [x] **T19 A2A client binding** (architect first, then implementer).
-- [ ] **T20 Speech engine bindings** (architect first for the audio path, then implementer). WhisperLiveKit or a cloud speech plugin for the live pass, WhisperX for the corrected pass. Blocked on the open decision: how audio reaches the system.
+- [ ] **T20 LiveKit ingest and speech engine bindings** (implementer). Per the 2026-12-20 decision: each published audio track is one stream; a participant's own track gives the speaker identity; a single room track falls back to diarization and voice matching. LiveKit ingest adapter and engine bindings behind the existing interfaces. Done: tests against fakes; real engines behind the integration marker.
 - [x] **T21 Unattended delegated access for scheduled sync** (architect, needs user). Decide how a scheduled sync obtains a token for the registering user: stored refresh tokens in a writable vault, an app-only service principal with site-scoped permissions, or no unattended sync for delegated connectors.
 
 ## Phase 4: scheduled sync and source registration (decided 2026-12-18, see DECISIONS)
@@ -73,13 +73,16 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [x] **T30 Google authorisation completion** (implementer). An endpoint that receives the authorisation callback and calls the broker's completion step, with state verification. Done: API test of the full flow against the fake provider; a tampered or replayed state is refused.
 - [x] **T31 Memory limits for PowerPoint and Word files** (implementer). The same XML element and expansion caps the spreadsheet parser has. Done: crafted-file tests; a note in `docs/SOURCES.md` on the limits and that a heavily formatted real file can hit them.
 - [ ] **T32 Housekeeping** (chore). Remove merged squad worktrees under `.claude/worktrees/` with `git worktree remove`; add to `deploy/README.md`: roll out workers before the job API.
-- [ ] **T38 Table expansion limits for Word and PowerPoint** (architect first: the limit). A small file within the current caps can still exhaust memory through `w:gridSpan` or a very large table grid. Done: crafted-file tests for `DocxParser`, `PptxParser` and `DoclingParser`.
+- [ ] **T38 Parse every document under process limits** (implementer). Child process with a wall-clock limit (default 60 s), memory limit (default 1 GB) and the existing element caps; on breach kill the child and reject with `parse_limit_exceeded`. One mechanism for all formats; remove per-format special cases it makes redundant. Done: crafted-file tests (including `w:gridSpan` and a very large table grid) for every parser.
 - [ ] **T39 Removing a source during a running sync** (implementer). `remove()` during a running sync can write the deleted source back and index its documents. Done: a failing test first.
 
 
+## Phase 7: audience access for shared artifacts (decided 2026-12-20, see DECISIONS). T40 runs first and alone.
+
+- [ ] **T40 Shared artifacts use audience access** (architect for the port change, then implementer, then Opus reviewer). Live insights and batch artifacts retrieve with the session's audience principals from the session context port, never a user's. No audience principals: nothing is generated and the reason is reported. Chat answers keep the user's access. Check batch generation (`generate_insight` retrieves with the job requester's user id today). Done: failing tests first for the live and batch leaks.
+
 ## Open decisions that need the user
 
-- How audio reaches the system today: one room device, the presenter's laptop, or each participant's device.
 - Whether voice enrolment is acceptable to customers and to legal.
 - Which identity provider issues user tokens.
 - HTTP endpoints or SQL mapping for the six host ports. Default taken: HTTP endpoints, as documented in `docs/HOST-INTEGRATION.md`.
