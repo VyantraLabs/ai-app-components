@@ -66,6 +66,11 @@ stream), `zip_bomb` (uncompressed size, compression ratio or entry count), `unsu
 (only what the parsers read: pdf, pptx, docx, xlsx, markdown, text), `malware_scan_failed` (a `scan` hook
 returning false or raising). An item that was indexed and later fails intake is removed from the index.
 
+The parsers are stricter than intake: they refuse any office file over 50,000,000 bytes uncompressed or
+1,000,000 XML elements (`ValueError`). A heavily formatted real file, or a deck or document with large
+embedded images or media, can hit these caps even though intake (50 MB compressed, 500 MB uncompressed)
+lets it through.
+
 ## Sync and freeze
 
 - `ingest`: resolve, skip items whose etag is unchanged, index the rest. One failing item never stops the others;

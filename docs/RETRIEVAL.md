@@ -46,7 +46,7 @@ document, higher is better. A failing reranker falls back to fused order (logged
 
 ## Not verified / not done
 
-- `DoclingParser` handles PDF and XLSX. PDF sections are flat (Docling gives every heading level 1). OCR needs `onnxruntime`. Models download on first use (Hugging Face, and modelscope.cn for OCR), so prefetch them for offline or read-only deployments. Workbooks over 200,000 cells, 1,000,000 XML elements or 50 MB unzipped are rejected. Scanned and real-world PDFs are unverified.
+- `DoclingParser` handles PDF and XLSX. PDF sections are flat (Docling gives every heading level 1). OCR needs `onnxruntime`. Models download on first use (Hugging Face, and modelscope.cn for OCR), so prefetch them for offline or read-only deployments. Office files (DOCX, PPTX and XLSX, in every parser for them) over 1,000,000 XML elements or 50 MB unzipped are rejected, as are workbooks over 200,000 cells. `DoclingParser` also refuses a zip that is not a single office document. Scanned and real-world PDFs are unverified.
 - Embedding model change: content hashes do not include the model, so call `ingest(..., force=True)`
   (or re-ingest after deleting) to re-embed.
 - Postgres integration test (`test_postgres_store_end_to_end`) needs pgvector and starts a throwaway
