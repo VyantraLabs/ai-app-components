@@ -51,18 +51,38 @@ class LiveTranscriber:
         return await self.engine.start_stream(session_id, language_hint)
 
     async def run(
-        self, tenant_id: str, session_id: str, handle: StreamHandle, language: str = "en"
+        self,
+        tenant_id: str,
+        session_id: str,
+        handle: StreamHandle,
+        language: str = "en",
+        *,
+        track: str | None = None,
+        speaker_id: str | None = None,
     ) -> None:
         """Consume engine results until the stream ends, then close it."""
         try:
             async for result in self.engine.results(handle):
-                await self.handle_result(tenant_id, session_id, result, language)
+                await self.handle_result(
+                    tenant_id, session_id, result, language, track=track, speaker_id=speaker_id
+                )
         finally:
             await self.engine.close(handle)
 
     async def handle_result(
-        self, tenant_id: str, session_id: str, result: EngineResult, language: str = "en"
+        self,
+        tenant_id: str,
+        session_id: str,
+        result: EngineResult,
+        language: str = "en",
+        *,
+        track: str | None = None,
+        speaker_id: str | None = None,
     ) -> Segment | None:
+        """`track` separates concurrent streams; `speaker_id` is the known owner of the track."""
+        group = result.engine_speaker
+        if track is not None and group is not None:
+            group = f"{track}:{group}"  # engine labels are only unique within one stream
         excluded = self.spans.excluded(result.start_ms, result.end_ms) is not None
         if not result.is_final:
             if not excluded:
@@ -75,23 +95,22 @@ class LiveTranscriber:
                         "text": result.text,
                         "start_ms": result.start_ms,
                         "end_ms": result.end_ms,
-                        "voice_group_id": result.engine_speaker,
+                        "voice_group_id": group,
                     },
                 )
             return None
 
-        speaker_id: str | None = None
-        if result.speaker_embedding and not excluded:
+        if speaker_id is None and result.speaker_embedding and not excluded:
             speaker_id, _ = await self.voices.match(tenant_id, result.speaker_embedding)
         seg = Segment(
-            segment_id=segment_id(tenant_id, session_id, "live", result.start_ms),
+            segment_id=segment_id(tenant_id, session_id, "live", result.start_ms, track),
             tenant_id=tenant_id,
             session_id=session_id,
             start_ms=result.start_ms,
             end_ms=result.end_ms,
             text=result.text,
             language=language,
-            voice_group_id=result.engine_speaker,
+            voice_group_id=group,
             speaker_id=speaker_id,
             confidence=result.confidence,
             pass_="live",
