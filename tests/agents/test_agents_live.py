@@ -152,3 +152,16 @@ async def test_returning_to_an_item_hits_the_cache_even_if_other_facts_changed(c
         ev = await t.on_context_change("t1", "s1", {"agenda_item_id": item, "presenter": presenter})
         assert await gen.run(ev, ID, LiveContext("x"))
     assert len(llm.calls) == 2
+
+
+async def test_cached_insight_is_not_served_to_another_user_or_after_a_title_change(cfg):
+    llm = FakeLLM(lambda m, model, schema: {"insights": []})
+    t, _ = trig(cfg, min_interval_s=0)
+    gen = LiveInsightGenerator(ModelCaller(llm, InMemoryTokenLimiter(), cfg), FakeRetriever([passage(1)]), t)
+    ev = await t.on_context_change("t1", "s1", {"agenda_item_id": "a1", "agenda_item_title": "Capital plan"})
+    await gen.run(ev, ID, LiveContext())
+    await gen.run(ev, ID.model_copy(update={"user_id": "u2"}), LiveContext())
+    assert len(llm.calls) == 2
+    ev.context["agenda_item_title"] = "Revised capital plan"
+    await gen.run(ev, ID, LiveContext())
+    assert len(llm.calls) == 3

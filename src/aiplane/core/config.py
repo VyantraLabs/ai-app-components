@@ -114,7 +114,8 @@ def _validate_agents(cfg: PlatformConfig) -> None:
     if unknown := sorted(set(types) - cfg.artifact_types.keys()):
         raise ValueError(f"agents names unknown artifact types: {', '.join(unknown)}")
     if live := agents.live_insight:
-        if live.items_key not in cfg.artifact_types[live.job_type].output_schema.get("properties", {}):
+        properties = cfg.artifact_types[live.job_type].output_schema.get("properties")
+        if properties is not None and live.items_key not in properties:
             raise ValueError("agents.live_insight.items_key is not a property of the job type's output_schema")
         if not live.trigger_facts:
             raise ValueError("agents.live_insight.trigger_facts must not be empty")
