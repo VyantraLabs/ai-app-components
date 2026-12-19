@@ -4,10 +4,14 @@ from pathlib import Path
 import jwt
 import pytest
 
+from aiplane.core.config import load_config
 from aiplane.core.models import Identity
 from aiplane.realtime import ChannelPolicy, RealtimeTokenIssuer
+from aiplane_packs.meetings import CONFIG_PATH
 
 SECRET = "s" * 32
+ROOT = Path(__file__).parents[2]
+PACK_ROLES = load_config(ROOT / "config/default.yaml", CONFIG_PATH).realtime.role_suffixes
 
 
 def ident(roles, tenant="t1", session="s1"):
@@ -15,6 +19,7 @@ def ident(roles, tenant="t1", session="s1"):
 
 
 def issuer(now=1000.0, **kw):
+    kw.setdefault("policy", ChannelPolicy(role_suffixes=PACK_ROLES))
     return RealtimeTokenIssuer(SECRET, clock=lambda: now, **kw)
 
 
@@ -54,6 +59,14 @@ def test_unknown_role_gets_only_own_user_channel_and_namespaces_are_right():
     assert iss.allowed_channels(ident(["stranger"]), "s1") == ["durable:t1.user.u1"]
     chans = iss.allowed_channels(ident(["member"]), "s1")
     assert "ephemeral:t1.s1.captions" in chans and "durable:t1.s1.transcript" in chans
+
+
+def test_without_a_configured_map_no_role_gets_a_session_channel():
+    iss = RealtimeTokenIssuer(SECRET)
+    assert iss.allowed_channels(ident(["member", "director"]), "s1") == ["durable:t1.user.u1"]
+    with pytest.raises(PermissionError):
+        iss.subscription_token(ident(["director"]), "durable:t1.s1.transcript")
+    assert load_config(ROOT / "config/default.yaml").realtime.role_suffixes == {}
 
 
 def test_custom_policy_and_explicit_session():

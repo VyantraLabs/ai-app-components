@@ -18,12 +18,6 @@ EXEMPT = {
     "config/connectors/google_workspace_app.yaml": {"slides"},
 }
 
-# Still dirty, by the task that cleans each file. Only ever shrinks.
-PENDING = {
-    "src/aiplane/realtime/tokens.py": "T36",
-}
-
-
 def domain_words(text: str) -> set[str]:
     words = (w.lower() for w in WORD.findall(TIMEDELTA_KEYWORD.sub(r"\1", text)))
     return {w for w in words if FORBIDDEN.fullmatch(w)}
@@ -50,9 +44,5 @@ def test_splitter():
     assert domain_words("keyboard dashboard onboard timedelta(minutes=5)") == set()
 
 
-def test_no_domain_nouns_outside_the_allow_list():
-    assert {f: sorted(w) for f, w in dirty_files().items() if f not in PENDING} == {}
-
-
-def test_allow_list_only_names_files_that_are_still_dirty():
-    assert sorted(PENDING.keys() - dirty_files().keys()) == []
+def test_no_domain_nouns():
+    assert {f: sorted(w) for f, w in dirty_files().items()} == {}

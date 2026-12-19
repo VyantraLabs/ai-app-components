@@ -5,20 +5,21 @@ Engines are adopted, not built. This package holds the logic that must not chang
 ## Pieces
 
 - `engine.py`: `SpeechEngine` (stream), `BatchSpeechEngine` (corrected pass), `EngineResult`, fakes.
-- `spans.py` `AssistantSpans`: wake-word and reply spans; a segment is assistant when more than `min_overlap`
-  (0.5) of it lies in spans; open spans count until closed or `max_open_ms`.
+- `spans.py` `ExcludedSpans`: `add(start, end, reason)`, `open(start, reason)`, `close(end)`,
+  `excluded(start, end) -> reason | None`. A segment is excluded when more than `min_overlap` (0.5) of it lies in
+  spans; open spans count until closed or `max_open_ms`. The reason is the caller's label and is not stored.
 - `voices.py` `VoiceRegistry`: enrol (consent required), forget, match (score >= threshold AND margin over runner-up).
   Voice embeddings are biometric data: the production `VoiceStore` must encrypt at rest, apply a retention policy and
   implement deletion for `forget`.
 - `store.py`: `SegmentStore` port plus in-memory; deterministic `segment_id(tenant, session, pass, start_ms)`;
-  `last_acked_offset_ms`; secretary-given group names.
-- `pipeline.py` `LiveTranscriber`: interim -> ephemeral `captions` only. Final -> stored `Segment`; assistant segments are
+  `last_acked_offset_ms`; host-given group names.
+- `pipeline.py` `LiveTranscriber`: interim -> ephemeral `captions` only. Final -> stored `Segment`; excluded segments are
   stored with `source="excluded"` and never published or put on the bus. Speaker from `VoiceRegistry.match`, else
   `speaker_id=None` and `voice_group_id` = engine label. Upsert makes reprocessing idempotent (no second publish when
   unchanged). A new worker resumes audio at `resume_offset_ms`.
 - `captions.py` `CaptionTranslator`: finals translated only into languages with subscribers, small tier, cached by
   (text, language); interim text skipped when the budget says `pause_interim_translation`.
-- `corrected.py` `CorrectedPass`: batch transcribe, drop assistant spans, group by engine speaker (`vg-<label>`), match
+- `corrected.py` `CorrectedPass`: batch transcribe, drop excluded spans, group by engine speaker (`vg-<label>`), match
   each group's mean embedding, write `pass="corrected"` segments, return unnamed groups; `name_group` names a group
   once for all its segments (and re-runs); `corrected_segments` is the `TranscriptSource`-compatible read.
 

@@ -1,6 +1,6 @@
 """Live transcript pipeline: engine results -> captions, stored segments, durable publishes.
 
-Why: assistant speech is stored (audit) but never shown or fed downstream; ids are
+Why: excluded speech is stored (audit) but never shown or fed downstream; ids are
 deterministic so a restarted worker can reprocess the same offsets without duplicates;
 speaker names are only given on a confident voice match.
 """
@@ -12,7 +12,7 @@ from ..core.events import session_subject
 from ..core.models import Segment
 from ..core.ports import EventBus
 from .engine import EngineResult, SpeechEngine, StreamHandle
-from .spans import AssistantSpans
+from .spans import ExcludedSpans
 from .store import SegmentStore, segment_id
 from .voices import VoiceRegistry
 
@@ -30,7 +30,7 @@ class LiveTranscriber:
     def __init__(
         self,
         engine: SpeechEngine,
-        spans: AssistantSpans,
+        spans: ExcludedSpans,
         voices: VoiceRegistry,
         segment_store: SegmentStore,
         publish: SegmentPublisher,
@@ -63,9 +63,9 @@ class LiveTranscriber:
     async def handle_result(
         self, tenant_id: str, session_id: str, result: EngineResult, language: str = "en"
     ) -> Segment | None:
-        assistant = self.spans.is_assistant(result.start_ms, result.end_ms)
+        excluded = self.spans.excluded(result.start_ms, result.end_ms) is not None
         if not result.is_final:
-            if not assistant:
+            if not excluded:
                 await self.publish.publish_ephemeral(
                     tenant_id,
                     session_id,
@@ -81,7 +81,7 @@ class LiveTranscriber:
             return None
 
         speaker_id: str | None = None
-        if result.speaker_embedding and not assistant:
+        if result.speaker_embedding and not excluded:
             speaker_id, _ = await self.voices.match(tenant_id, result.speaker_embedding)
         seg = Segment(
             segment_id=segment_id(tenant_id, session_id, "live", result.start_ms),
@@ -95,10 +95,10 @@ class LiveTranscriber:
             speaker_id=speaker_id,
             confidence=result.confidence,
             pass_="live",
-            source="excluded" if assistant else "primary",
+            source="excluded" if excluded else "primary",
         )
         changed = await self.store.upsert(seg)
-        if not assistant and changed:
+        if not excluded and changed:
             payload = seg.model_dump(by_alias=True)
             await self.publish.publish_durable(tenant_id, session_id, "transcript", "segment", payload)
             await self.bus.publish(session_subject(tenant_id, session_id, "transcript"), payload)

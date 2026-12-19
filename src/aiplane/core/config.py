@@ -40,6 +40,10 @@ class AgentsConfig(BaseModel):
     live_insight: LiveInsightConfig | None = None
 
 
+class RealtimeConfig(BaseModel):
+    role_suffixes: dict[str, list[str]] = Field(default_factory=dict)  # role -> session channels; empty denies
+
+
 class PlatformConfig(BaseModel):
     models: dict[str, ModelSpec]
     tiers: dict[str, str]
@@ -50,6 +54,8 @@ class PlatformConfig(BaseModel):
     recipe_config: dict[str, dict[str, Any]] = Field(default_factory=dict)  # validated by genflow.recipes
 
     agents: AgentsConfig = Field(default_factory=AgentsConfig)
+
+    realtime: RealtimeConfig = Field(default_factory=RealtimeConfig)
 
     def model_for(self, tier: str) -> ModelSpec:
         try:

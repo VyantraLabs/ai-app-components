@@ -117,6 +117,12 @@ agents:
     title_fact: agenda_item_title
     trigger_facts: [agenda_item_id, slide]
 
+realtime:
+  role_suffixes:
+    member: [transcript, captions, chat, slides, chat_tokens, presence]
+    director: [transcript, captions, chat, slides, chat_tokens, presence, insights]
+    secretary: [transcript, captions, chat, slides, chat_tokens, presence, insights, presenter]
+
 personas:
   - persona_id: risk
     name: Risk Advisor

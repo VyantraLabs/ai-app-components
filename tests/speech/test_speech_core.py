@@ -3,9 +3,9 @@ import pytest
 from aiplane.core.bus import InMemoryBus
 from aiplane.realtime import InMemoryPublisher
 from aiplane.speech import (
-    AssistantSpans,
     ConsentRequired,
     EngineResult,
+    ExcludedSpans,
     FakeSpeechEngine,
     InMemorySegmentStore,
     LiveTranscriber,
@@ -18,31 +18,43 @@ B = [0.0, 1.0, 0.0]
 
 
 def test_span_overlap_maths():
-    sp = AssistantSpans()
-    sp.add(1000, 2000)
-    assert sp.is_assistant(1000, 2000)
-    assert sp.is_assistant(1200, 2400)       # 800/1200 inside
-    assert not sp.is_assistant(1500, 2500)   # exactly 50%: not more than the fraction
-    assert not sp.is_assistant(3000, 4000)
-    assert sp.is_assistant(1500, 1500)       # zero-length segment inside the span
+    sp = ExcludedSpans()
+    sp.add(1000, 2000, "reply")
+    assert sp.excluded(1000, 2000)
+    assert sp.excluded(1200, 2400)       # 800/1200 inside
+    assert not sp.excluded(1500, 2500)   # exactly 50%: not more than the fraction
+    assert not sp.excluded(3000, 4000)
+    assert sp.excluded(1500, 1500)       # zero-length segment inside the span
 
 
 def test_overlapping_spans_are_merged_not_double_counted():
-    sp = AssistantSpans()
-    sp.add(0, 600)
-    sp.add(400, 1000)
-    assert sp.is_assistant(0, 1000)
-    assert not sp.is_assistant(900, 2000)
+    sp = ExcludedSpans()
+    sp.add(0, 600, "reply")
+    sp.add(400, 1000, "reply")
+    assert sp.excluded(0, 1000)
+    assert not sp.excluded(900, 2000)
 
 
 def test_open_ended_span():
-    sp = AssistantSpans(max_open_ms=5000)
-    sp.open(10_000)
-    assert sp.is_assistant(11_000, 13_000)
-    assert not sp.is_assistant(16_000, 18_000)  # past the max duration
+    sp = ExcludedSpans(max_open_ms=5000)
+    sp.open(10_000, "wake_word")
+    assert sp.excluded(11_000, 13_000)
+    assert not sp.excluded(16_000, 18_000)  # past the max duration
     sp.close(12_000)
-    assert sp.is_assistant(10_500, 11_500)
-    assert not sp.is_assistant(13_000, 14_000)  # closed earlier than the max
+    assert sp.excluded(10_500, 11_500)
+    assert not sp.excluded(13_000, 14_000)  # closed earlier than the max
+
+
+def test_the_reason_of_the_span_covering_most_of_the_segment_is_returned():
+    sp = ExcludedSpans()
+    sp.add(0, 300, "wake_word")
+    sp.add(300, 1000, "reply")
+    assert sp.excluded(0, 1000) == "reply"
+    assert sp.excluded(0, 400) == "wake_word"
+    assert sp.excluded(2000, 3000) is None
+    sp.open(5000, "off_record")
+    sp.open(6000, "reply")  # closes the earlier one under its own reason
+    assert sp.excluded(5000, 6000) == "off_record" and sp.excluded(6000, 7000) == "reply"
 
 
 async def test_voice_match_threshold_and_margin():
@@ -76,7 +88,7 @@ async def test_enrol_requires_consent_and_forget_deletes():
 def make_live(script, spans=None, voices=None):
     pub, store, bus = InMemoryPublisher(), InMemorySegmentStore(), InMemoryBus()
     lt = LiveTranscriber(
-        FakeSpeechEngine(script), spans or AssistantSpans(), voices or VoiceRegistry(), store, pub, bus
+        FakeSpeechEngine(script), spans or ExcludedSpans(), voices or VoiceRegistry(), store, pub, bus
     )
     return lt, pub, store, bus
 
@@ -104,8 +116,8 @@ async def test_interim_is_ephemeral_only_and_final_is_stored_and_durable():
 
 
 async def test_assistant_segments_stored_but_never_published():
-    spans = AssistantSpans()
-    spans.add(0, 2000)
+    spans = ExcludedSpans()
+    spans.add(0, 2000, "reply")
     script = [
         EngineResult(text="hey assi", start_ms=0, end_ms=800, is_final=False),
         final("hey assistant what slide", 0, 2000),

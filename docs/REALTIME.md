@@ -15,7 +15,9 @@ Names come from `aiplane.core.events`: `{namespace}:{tenant}.{session}[.{suffix}
 Neither namespace allows client publish, and neither allows subscribing without a token
 (`allow_subscribe_for_client` is false). The only way into a channel is a subscription JWT from
 `RealtimeTokenIssuer.subscription_token`, which checks the channel against the identity's tenant and
-the `ChannelPolicy` (role -> suffixes; only roles listing `insights` can read insights).
+the `ChannelPolicy` (role -> suffixes). There is no built-in map, so a role gets no session channel until one is
+configured: build the policy as `ChannelPolicy(role_suffixes=config.realtime.role_suffixes)` from the platform
+configuration (a domain pack supplies `realtime.role_suffixes`).
 
 ## Library
 

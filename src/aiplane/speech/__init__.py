@@ -10,18 +10,18 @@ from .engine import (
     StreamHandle,
 )
 from .pipeline import LiveTranscriber
-from .spans import AssistantSpans
+from .spans import ExcludedSpans
 from .store import InMemorySegmentStore, SegmentStore, segment_id
 from .voices import ConsentRequired, InMemoryVoiceStore, VoiceRegistry, VoiceStore
 
 __all__ = [
-    "AssistantSpans",
     "BatchSpeechEngine",
     "CaptionTranslator",
     "ConsentRequired",
     "CorrectedPass",
     "CorrectedResult",
     "EngineResult",
+    "ExcludedSpans",
     "FakeBatchEngine",
     "FakeSpeechEngine",
     "InMemorySegmentStore",

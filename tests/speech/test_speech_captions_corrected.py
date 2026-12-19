@@ -5,10 +5,10 @@ from aiplane.core.llm import FakeLLM
 from aiplane.core.models import Segment
 from aiplane.limiter import InMemoryTokenLimiter
 from aiplane.speech import (
-    AssistantSpans,
     CaptionTranslator,
     CorrectedPass,
     EngineResult,
+    ExcludedSpans,
     FakeBatchEngine,
     InMemorySegmentStore,
     VoiceRegistry,
@@ -77,8 +77,8 @@ def results():
 
 
 async def make_pass(enrolled=True):
-    voices, store, spans = VoiceRegistry(), InMemorySegmentStore(), AssistantSpans()
-    spans.add(1000, 2000)
+    voices, store, spans = VoiceRegistry(), InMemorySegmentStore(), ExcludedSpans()
+    spans.add(1000, 2000, "reply")
     if enrolled:
         await voices.enroll("t1", "alice", A, consent=True)
     return CorrectedPass(FakeBatchEngine(results()), voices, store, spans), store
