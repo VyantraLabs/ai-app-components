@@ -2,7 +2,8 @@
 
 Why: clients never choose their channels. The host asks this module which channels an
 identity may join; Centrifugo only accepts subscriptions that carry a token we signed
-(the namespaces allow no other way in), so the policy here is the single gate.
+(the namespaces allow no other way in), so the policy here is the single gate. A session's
+channels also require membership of that session.
 """
 from __future__ import annotations
 
@@ -12,8 +13,10 @@ from collections.abc import Callable
 import jwt
 from pydantic import BaseModel, Field
 
+from ..core.access import NotSessionMember, require_member
 from ..core.events import DURABLE_NS, EPHEMERAL_NS, channel, user_channel
 from ..core.models import Identity
+from ..core.ports import SessionAudience
 
 _EPHEMERAL = {"captions", "presence", "chat_tokens"}
 
@@ -47,6 +50,8 @@ class RealtimeTokenIssuer:
         ttl_s: int = 900,
         clock: Callable[[], float] = time.time,
         policy: ChannelPolicy | None = None,
+        *,
+        sessions: SessionAudience | None,
     ):
         if not secret:
             raise ValueError("the token secret must not be empty")
@@ -54,6 +59,7 @@ class RealtimeTokenIssuer:
         self.ttl_s = ttl_s
         self._clock = clock
         self.policy = policy or ChannelPolicy()
+        self.sessions = sessions
 
     def _encode(self, claims: dict) -> str:
         now = int(self._clock())
@@ -62,8 +68,13 @@ class RealtimeTokenIssuer:
     def connection_token(self, identity: Identity) -> str:
         return self._encode({"sub": identity.user_id})
 
-    def allowed_channels(self, identity: Identity, session_id: str) -> list[str]:
-        """Session channels the identity's roles allow, plus its own notification channel."""
+    async def allowed_channels(self, identity: Identity, session_id: str) -> list[str]:
+        """Session channels a member's roles allow, plus the identity's own notification channel.
+        An audience port error propagates."""
+        try:
+            await require_member(self.sessions, identity.tenant_id, session_id, identity.user_id)
+        except NotSessionMember:
+            return self._own_channels(identity)
         out = [
             channel(self.policy.namespace_for(s), identity.tenant_id, session_id, s)
             for s in self.policy.suffixes_for(identity.roles)
@@ -76,16 +87,19 @@ class RealtimeTokenIssuer:
         except ValueError:  # an id that cannot name a channel must not cost the session channels
             return []
 
-    def subscription_token(
+    async def subscription_token(
         self, identity: Identity, channel_name: str, session_id: str | None = None
     ) -> str:
         """Sign a subscription token, or raise PermissionError.
 
-        The session defaults to `identity.session_id`. Channels of another tenant or outside
-        the role policy are never in the allowed set, so they are refused.
+        The session defaults to `identity.session_id`. Channels of another tenant, outside
+        the role policy or of a session the identity is not a member of are never in the
+        allowed set, so they are refused.
         """
         sid = session_id or identity.session_id
-        allowed = set(self.allowed_channels(identity, sid) if sid else self._own_channels(identity))
+        allowed = self._own_channels(identity)  # needs no audience, so a port outage spares it
+        if channel_name not in allowed and sid:
+            allowed = await self.allowed_channels(identity, sid)
         if channel_name not in allowed:
             raise PermissionError(f"identity may not subscribe to {channel_name!r}")
         return self._encode({"sub": identity.user_id, "channel": channel_name})

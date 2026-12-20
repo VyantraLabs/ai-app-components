@@ -1,4 +1,4 @@
-"""Who may read something that is shared by several users.
+"""Who may act in a session, and who may read something that is shared by several users.
 
 Why: the search filter over one principal list is OR, so shared output must be built with the
 principals every member of the audience holds, never with their union or with one member's.
@@ -8,12 +8,26 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from .models import content_hash
+from .ports import SessionAudience
 
 NOBODY = "__nobody__"  # an ACL holding only this is readable by no one
 
 
 class AudienceUnsupported(ValueError):
     """A retriever that cannot filter for an audience was asked to."""
+
+
+class NotSessionMember(PermissionError):
+    """The requester is not in the audience of the session they named."""
+
+
+async def require_member(
+    sessions: SessionAudience | None, tenant_id: str, session_id: str, user_id: str
+) -> None:
+    """Raise unless `user_id` is in the session's audience. No port means nobody is.
+    A port error propagates."""
+    if sessions is None or not user_id or user_id not in await sessions.audience(tenant_id, session_id):
+        raise NotSessionMember("not a member of the session")
 
 
 def common_principals(sets: Iterable[Iterable[str]]) -> set[str]:

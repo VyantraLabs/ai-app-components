@@ -64,6 +64,7 @@ async def test_retrieval_api_searches_real_postgres_and_reports_it_ready(dev_set
     await res.aclose()
 
 
+@pytest.mark.usefixtures("session_member")
 async def test_chat_api_persists_the_conversation_in_postgres(dev_settings, migrated):
     app, res = await chat_api.build_app(dev_settings(pg_url=SecretStr(migrated)))
     turn = {"conversation_id": "c-it", "session_id": "s1", "message": "what is the budget?", "persona_id": "risk"}
@@ -151,7 +152,7 @@ async def test_redis_is_checked_for_readiness_and_backs_the_limiter_and_job_watc
     assert (await readiness(res))[1]["checks"] == {"redis": "ok"} and res.in_memory == []
     limiter = compose.build_limiter(res, client)
     assert isinstance(limiter, RedisTokenLimiter) and await limiter.reserve("t1", "m", 10) == 0
-    await jobwatch.remember(client)(Identity(tenant_id="t1", user_id="u1"), "t1:agenda:k1")
+    await jobwatch.remember(client)(Identity(tenant_id="t1", user_id="u1"), "t1:agenda:k1", "start-1")
     assert await jobwatch.lookup(client)("t1", "t1:agenda:k1") == ["u1"]
     await res.aclose()
 

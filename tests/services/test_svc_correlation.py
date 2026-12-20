@@ -26,6 +26,7 @@ def body(key="k1", **inputs):
     return {"type": "agenda", "idempotency_key": key, "inputs": {"doc_ids": ["d1"], **inputs}}
 
 
+@pytest.mark.usefixtures("session_member")
 async def test_the_header_reaches_the_workflow_input_and_nothing_else_does(dev_settings):
     temporal = FakeTemporalClient()
     app, res = await job_api.build_app(dev_settings(), temporal=temporal)

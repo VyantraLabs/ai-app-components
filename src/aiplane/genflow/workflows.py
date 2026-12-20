@@ -13,7 +13,7 @@ from temporalio import workflow
 from temporalio.exceptions import ActivityError, ChildWorkflowError
 
 with workflow.unsafe.imports_passed_through():
-    from ..core.models import Artifact, JobEvent, JobStatus
+    from ..core.models import Artifact, JobEvent, JobStatus, content_hash
     from .activities import GenflowActivities as A
     from .orchestration import Outcome, StatusTracker, describe_error, run_bounded
     from .policies import (
@@ -62,24 +62,31 @@ async def _store(artifact: Artifact, audience: list[str] | None) -> str:
     return await _act(A.store_artifact, [artifact, audience], io_opts())
 
 
-async def _audience(t: StatusTracker, inp: Any) -> list[str] | None:
-    """Who the output of this job is for: None for a personal job, empty when a session has
-    nobody to build for, which fails the job before anything is read."""
+async def _audience(t: StatusTracker, inp: Any) -> tuple[list[str] | None, str | None]:
+    """Who the output of this job is for (None for a personal job), and why the job must fail
+    before anything is read: a session with nobody to build for, or a requester outside it."""
     if not inp.session_id:
-        return None
+        return None, None
     try:
         found = await _act(A.resolve_audience, [inp.tenant_id, inp.session_id], io_opts())
     except ActivityError as exc:
         t.item("audience", "failed", describe_error(exc))
-        return []
-    if not found:
-        t.item("audience", "failed", "no_audience")
-    return found
+        return [], "no_audience"
+    refusal = (
+        "no_audience" if not found
+        # patched: a history recorded before this check must replay without it
+        else "requester_not_in_audience"
+        if inp.user_id not in found and workflow.patched("t41-requester-in-audience")
+        else None
+    )
+    if refusal:
+        t.item("audience", "failed", refusal)
+    return found, refusal
 
 
-async def _refuse(t: StatusTracker) -> str:
+async def _refuse(t: StatusTracker, reason: str) -> str:
     state = t.finish(produced_any=False)
-    await _emit(t, "failed", state=state, reason="no_audience")
+    await _emit(t, "failed", state=state, reason=reason)
     return state
 
 
@@ -230,9 +237,9 @@ class ExtractOrGenerateWorkflow:
         await _emit(t, "progress", stage="started")
         artifact_id: str | None = None
         source = None
-        audience = await _audience(t, inp)
-        if audience == []:
-            return ExtractOrGenerateResult(state=await _refuse(t), failed=t.failed_items())
+        audience, refusal = await _audience(t, inp)
+        if refusal:
+            return ExtractOrGenerateResult(state=await _refuse(t, refusal), failed=t.failed_items())
         refs = await _parse_docs(t, inp, inp.doc_ids, audience, inp.max_parallel)
         t.progress(0, 15, 1, 1)
         doc_ids = [r.doc_id for r in refs]
@@ -302,6 +309,10 @@ class TranslateWorkflow:
             )
             if translated.artifact_id == art.artifact_id:  # already in this language
                 return art.artifact_id  # storing it would write a caller-supplied id
+            if inp.audience is None:  # the caller picks the input id, so it must not pick the stored one
+                translated = translated.model_copy(
+                    update={"artifact_id": "art_" + content_hash(inp.tenant_id, inp.user_id, translated.artifact_id)[:32]}
+                )
             return await _store(translated, inp.audience)
 
         def done(art: Artifact, out: Outcome) -> None:
@@ -355,9 +366,9 @@ class MapReduceWorkflow:
         t = self._t
         t.start(inp.artifact_type, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
         await _emit(t, "progress", stage="started")
-        self._audience = await _audience(t, inp)
-        if self._audience == []:
-            return MapReduceResult(state=await _refuse(t), failed=t.failed_items())
+        self._audience, refusal = await _audience(t, inp)
+        if refusal:
+            return MapReduceResult(state=await _refuse(t, refusal), failed=t.failed_items())
         refs = await _parse_docs(t, inp, inp.doc_ids, self._audience, inp.max_parallel)
         doc_ids = [r.doc_id for r in refs]
         t.progress(0, 10, 1, 1)
@@ -545,9 +556,9 @@ class PerItemWorkflow:
         t.start(kind, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
         waiting = spec.evidence == "transcript"
         await _emit(t, "progress", stage="waiting_for_corrected_transcript" if waiting else "started")
-        audience = await _audience(t, inp)
-        if audience == []:
-            return PerItemResult(state=await _refuse(t))
+        audience, refusal = await _audience(t, inp)
+        if refusal:
+            return PerItemResult(state=await _refuse(t, refusal))
         try:
             work: list[WorkItem] = await _act(
                 A.resolve_items, [inp.tenant_id, spec.items, session_id, inp.items], io_opts()

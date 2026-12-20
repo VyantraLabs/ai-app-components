@@ -36,6 +36,7 @@ async def test_retrieval_api_in_dev_mode(dev_settings):
     await res.aclose()
 
 
+@pytest.mark.usefixtures("session_member")
 async def test_job_api_in_dev_mode_with_a_fake_temporal_client(dev_settings):
     temporal = FakeTemporalClient()
     app, res = await job_api.build_app(dev_settings(), temporal=temporal)
@@ -49,6 +50,18 @@ async def test_job_api_in_dev_mode_with_a_fake_temporal_client(dev_settings):
     await res.aclose()
 
 
+async def test_job_api_refuses_a_requester_outside_the_session(dev_settings, ports_file, session_member):
+    ports_file.write_text(ports_file.read_text().replace("audience: [u1]", "audience: [someone-else]"))
+    temporal = FakeTemporalClient()
+    app, res = await job_api.build_app(dev_settings(), temporal=temporal)
+    body = {"type": "agenda", "idempotency_key": "k1", "inputs": {"doc_ids": ["d1"]}}
+    async with client_for(app) as client:
+        refused = await client.post("/v1/jobs", json=body, headers=BEARER)
+    assert (refused.status_code, refused.json()) == (403, {"detail": "not_a_session_member"})
+    assert temporal.start_calls == []
+    await res.aclose()
+
+
 async def test_job_api_needs_a_temporal_address_even_in_dev(dev_settings):
     from aiplane.services.settings import SettingsError
 
@@ -56,6 +69,7 @@ async def test_job_api_needs_a_temporal_address_even_in_dev(dev_settings):
         await job_api.build_app(dev_settings(temporal_address=None))
 
 
+@pytest.mark.usefixtures("session_member")
 async def test_chat_api_in_dev_mode(dev_settings):
     app, res = await chat_api.build_app(dev_settings())
     turn = {"conversation_id": "c1", "session_id": "s1", "message": "what is the budget?", "persona_id": "risk"}

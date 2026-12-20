@@ -559,3 +559,35 @@ Decision:
 - No fixed contract changes.
 
 Consequences: more speech is lost around excluded spans, and a span never closed blanks the rest of the session. Clients must honour both retraction types. The host regenerates artifacts and pads spans for clock differences. Remaining exposure: text already displayed, channel and bus history, text already sent to models, a process dying mid-publish, a failed recall until the host retries.
+
+## 2026-12-20 Session membership for jobs, chat and channels (T41)
+
+Context: the job API, job status/cancel/retry, chat and realtime session channels accepted any session_id from a signed-in user.
+
+Decision:
+- A user may name a session only if `SessionAudience.audience(tenant_id, session_id)` lists their user id. `core.access.require_member` raises `NotSessionMember`; no port, an empty audience and an unknown session are refused alike. Port errors are 503.
+- Job API: `create_app(client, token_verifier, config, sessions, on_job_created=None)`. A non-member gets 403 before anything starts. The session is stored in the workflow memo; a reused key with a different session gets 409. Status, cancel and retry by a non-member return 404. Translation requests whose artifacts carry a session_id get 422.
+- Translations of content with no audience snapshot get an id derived from tenant, user and input id.
+- Workflows fail with `requester_not_in_audience` before any model call, behind `workflow.patched("t41-requester-in-audience")`.
+- Chat checks first, before the answer cache. `RealtimeTokenIssuer` takes `sessions` and is async; non-members get only their user channel.
+- Unchanged: live insights and speech (the trusted host chooses the session); chat without a session.
+
+Rejected: a separate membership port; checking only in the worker.
+
+Consequences: hosts list everyone who acts in a session in its audience, including service identities and organisers; a host without session_context cannot use session chat, jobs or channels.
+
+Reverse if: hosts need people who may act without widening the audience; then add a membership port.
+
+## 2026-12-20 Job ownership and chat answer cache (T57)
+
+Context: job ids are tenant, type and client-chosen key, so a second user reusing a key on a job without a session could read, cancel or retry it. The chat answer cache key had no user, session or conversation.
+
+Decision:
+- A job without a session belongs to its creator (memo `user_id`): others get 409 on start and 404 on status, cancel and retry. An empty user id cannot start one. No admin override.
+- The memo records a `start` token per run; `on_job_created(identity, workflow_id, start)`; job-watch drops an earlier run's watchers atomically.
+- The chat answer cache is keyed by user, session and conversation too. No conversation history is read, stored or summarised for an empty user id.
+- Job-watch keys are `aiplane:jobwatch:{digest}:{tenant_id}:{job_id}` and `...:start`; the shared hash tag keeps them in one Redis Cluster slot.
+
+Rejected: the user id in the job id; dropping watchers only on the creating request.
+
+Consequences: jobs without a session started before the upgrade are unreachable; watcher sets under the old key name are not read. Cached answers are not shared between users. Events emitted between workflow start and the hook can still reach an earlier run's watchers.

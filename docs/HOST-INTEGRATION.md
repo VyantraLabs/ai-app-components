@@ -91,21 +91,22 @@ The chat, job and retrieval APIs accept an `X-Correlation-Id` header. It must ma
 
 A host that issues realtime tokens must build the policy from the configuration:
 
-    RealtimeTokenIssuer(secret, policy=ChannelPolicy(role_suffixes=config.realtime.role_suffixes))
+    RealtimeTokenIssuer(secret, policy=ChannelPolicy(role_suffixes=config.realtime.role_suffixes), sessions=ports.session_context)
 
 `ChannelPolicy()` with no mapping gives every role no session channel, so a host that skips this line issues tokens for no channels.
 
 ## Session context and audience
 
-A `session_context` entry (`adapter: plugin`) gives aiplane the session's current state and its audience. See `docs/PACKS.md`. The class needs both `current` and `audience`. It is optional only for hosts that need no shared output: without it, every job that names a session fails with `no_audience` and live insights are skipped.
+A `session_context` entry (`adapter: plugin`) gives aiplane the session's current state and its audience. See `docs/PACKS.md`. The class needs both `current` and `audience`. It is optional only for hosts that never use a `session_id`: without it, every job or chat turn that names a session is refused, no session channel is issued and live insights are skipped.
 
 `audience(tenant_id, session_id) -> list[str]` (`aiplane.core.ports.SessionAudience`) returns user ids as the `PrincipalResolver` knows them. Your obligations:
 
 - List **everyone who can ever see the session's shared artifacts**, now and later, not only who is connected. An empty list means nothing shared is generated.
 - For people added after an artifact was delivered, hide it or regenerate it. aiplane does not recall it.
 - Gate the artifacts themselves: serve a session artifact only to members of that list.
+- **Acting in a session requires being in that list.** Only a member may start, read, cancel or retry its jobs (`403 not_a_session_member` on start, `404` otherwise), send a chat turn in it (`403`) or get its channel tokens. Include every identity that acts for the session, such as organisers and service identities that start jobs. If the port fails, the APIs answer `503`. A workflow started without the job API also fails (`requester_not_in_audience`) unless its `user_id` is in the list.
 
-Anything delivered to the whole session (live insights, and batch artifacts of a job with a `session_id`) is built only from documents that **every** member may read: a document is used when its access list is empty or shares a principal held by all of them. A document shared with members one by one is left out, `verify_at_query` sources are left out, and requested documents that fail this are reported as `access:<doc_id>` `not_readable_by_audience`. The audience is checked again before storing or publishing; if someone new can see the session, the result is dropped (`audience_changed`). Live insights report skips as `insight.skipped` with `reason` `no_audience`, `audience_changed` or `retriever_refuses_audience`. They need the in-process retriever: the retrieval API takes no audience from a caller, so `HttpRetriever` refuses these requests. A translation job sent to the job API cannot store a session artifact.
+Anything delivered to the whole session (live insights, and batch artifacts of a job with a `session_id`) is built only from documents that **every** member may read: a document is used when its access list is empty or shares a principal held by all of them. A document shared with members one by one is left out, `verify_at_query` sources are left out, and requested documents that fail this are reported as `access:<doc_id>` `not_readable_by_audience`. The audience is checked again before storing or publishing; if someone new can see the session, the result is dropped (`audience_changed`). Live insights report skips as `insight.skipped` with `reason` `no_audience`, `audience_changed` or `retriever_refuses_audience`. They need the in-process retriever: the retrieval API takes no audience from a caller, so `HttpRetriever` refuses these requests. The job API refuses to translate session artifacts (422): the job that made them translates them.
 
 A job without a `session_id` is personal and reads what the requester may read.
 

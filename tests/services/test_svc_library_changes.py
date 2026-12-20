@@ -108,27 +108,28 @@ CONFIG = load_config(Path(__file__).parents[2] / "config" / "default.yaml", CONF
 
 def job_client(hook):
     verifier = InMemoryTokenVerifier({"tok": Identity(tenant_id="t1", user_id="u1")})
-    app = genflow_api.create_app(FakeTemporalClient(), verifier, CONFIG, on_job_created=hook)
+    app = genflow_api.create_app(FakeTemporalClient(), verifier, CONFIG, None, on_job_created=hook)
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://svc")
 
 
 async def test_on_job_created_runs_after_every_accepted_start_including_a_repeated_key():
     seen = []
 
-    async def hook(identity, job_id):
-        seen.append((identity.user_id, job_id))
+    async def hook(identity, job_id, start):
+        seen.append((identity.user_id, job_id, start))
 
     body = {"type": "agenda", "idempotency_key": "k1", "inputs": {"doc_ids": ["d1"]}}
     async with job_client(hook) as client:
         for _ in range(2):
             assert (await client.post("/v1/jobs", json=body, headers={"Authorization": "Bearer tok"})).status_code == 202
-    assert seen == [("u1", "t1:agenda:k1")] * 2
+    start = seen[0][2]
+    assert isinstance(start, str) and seen == [("u1", "t1:agenda:k1", start)] * 2
 
 
 async def test_on_job_created_is_not_called_for_a_rejected_request():
     seen = []
 
-    async def hook(identity, job_id):
+    async def hook(identity, job_id, start):
         seen.append(job_id)
 
     async with job_client(hook) as client:

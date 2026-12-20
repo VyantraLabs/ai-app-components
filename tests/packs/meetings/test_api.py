@@ -5,6 +5,7 @@ import httpx
 import pytest
 from genflow.fake_temporal import FakeTemporalClient
 
+from aiplane.agents import StaticSessionContext
 from aiplane.core.adapters.memory import InMemoryTokenVerifier
 from aiplane.core.config import load_config
 from aiplane.core.models import Identity
@@ -20,6 +21,7 @@ from aiplane_packs.meetings import CONFIG_PATH
 from .conftest import DEFAULT_CONFIG
 
 CONFIG = load_config(DEFAULT_CONFIG, CONFIG_PATH)
+MEMBERS = StaticSessionContext(None, audience=["u1", "u2"])
 
 
 def ident(tenant, user="u1"):
@@ -34,7 +36,7 @@ def temporal():
 @pytest.fixture
 async def http(temporal):
     verifier = InMemoryTokenVerifier({"tok-a": ident("ta"), "tok-b": ident("tb", "u2")})
-    app = create_app(temporal, verifier, CONFIG)
+    app = create_app(temporal, verifier, CONFIG, MEMBERS)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
         yield c
 
@@ -116,7 +118,7 @@ async def test_other_tenant_cannot_read_cancel_or_retry(http, temporal):
 async def test_tenant_prefix_collision_is_still_isolated(temporal):
     """Tenant 'ta' must not read a job of tenant 'ta:x' even though the id starts with 'ta:'."""
     verifier = InMemoryTokenVerifier({"t1": ident("ta"), "t2": ident("ta:x")})
-    app = create_app(temporal, verifier, CONFIG)
+    app = create_app(temporal, verifier, CONFIG, MEMBERS)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
         r = await c.post("/v1/jobs", json=BODY, headers=auth("t2"))
         job_id = r.json()["job_id"]
@@ -164,7 +166,7 @@ async def test_validation_errors(http):
 
 async def test_roles_come_from_the_verified_token_not_the_body(temporal):
     who = ident("ta").model_copy(update={"roles": ["member"]})
-    app = create_app(temporal, InMemoryTokenVerifier({"tok-a": who}), CONFIG)
+    app = create_app(temporal, InMemoryTokenVerifier({"tok-a": who}), CONFIG, MEMBERS)
     inputs = {"doc_ids": ["d1"], "persona_ids": ["p"], "items": [], "roles": ["admin"]}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
         r = await c.post("/v1/jobs", json={"type": "insights", "idempotency_key": "r", "inputs": inputs}, headers=auth())

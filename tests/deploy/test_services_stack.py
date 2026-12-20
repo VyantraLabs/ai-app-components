@@ -171,7 +171,10 @@ class Stack:
         }
         host = {"adapter": "http", "base_url": f"{fake_url}/host", "auth_header": ["authorization", {"secret_ref": "host-api/token"}]}
         ports = ("token_verifier", "principal_resolver", "document_source", "result_sink", "notification_sink")
-        (tmp / "host_ports.yaml").write_text(json.dumps({port: host for port in ports}))  # JSON is YAML
+        context = {"adapter": "plugin", "class": "aiplane.agents:StaticSessionContext",
+                   "options": {"context": None, "audience": [USER]}}
+        spec = {**{port: host for port in ports}, "session_context": context}
+        (tmp / "host_ports.yaml").write_text(json.dumps(spec))  # JSON is YAML
         manifests = tmp / "manifests"
         manifests.mkdir()
         shutil.copy(ROOT / "config" / "connectors" / "google_workspace_app.yaml", manifests)

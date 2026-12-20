@@ -82,7 +82,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 ## Phase 7: audience access for shared artifacts (decided 2026-12-20, see DECISIONS). T40 runs first and alone.
 
 - [x] **T40 Shared artifacts use audience access** (architect for the port change, then implementer, then Opus reviewer). Live insights and batch artifacts retrieve with the session's audience principals from the session context port, never a user's. No audience principals: nothing is generated and the reason is reported. Chat answers keep the user's access. Check batch generation (`generate_insight` retrieves with the job requester's user id today). Done: failing tests first for the live and batch leaks.
-- [ ] **T41 Job session membership** (architect first). The job API and chat do not check that the requester belongs to the `session_id` they name, so a non-member can overwrite that session's shared artifacts with their own items and documents and spend its budget. Done: a non-member is refused.
+- [x] **T41 Job session membership** (architect first). The job API and chat do not check that the requester belongs to the `session_id` they name, so a non-member can overwrite that session's shared artifacts with their own items and documents and spend its budget. Done: a non-member is refused.
 - [ ] **T42 Channel names for email-style user ids** (architect first). A user id containing `.`, `:`, `*`, `>`, `#` or a space has no user channel, so chat answers and job notifications are not delivered to them. One unnameable user id makes the bridge skip the remaining users' notifications. Done: such a user receives both. Also seen against a real Centrifugo (proof lane): non-ASCII ids and channel names over 255 characters publish but cannot be subscribed to.
 - [x] **T43 Audience and connector search in artifacts** (architect). Connector search during generation is chosen by the requester's roles, so role-limited organisation content can reach a shared artifact. Done: a decision, and tests for it.
 - [ ] **T44 Orphaned documents after a crash or failed clean-up** (implementer). If the process dies between indexing and recording an item, or a clean-up delete fails, the document stays searchable and `remove` cannot find it. Done: a pending item row or a sweep, with a failing test first.
@@ -98,6 +98,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T54 Parsing pools refuse an image without Docling** (implementer). A `parse` or `ingest` pool on `aiplane-worker` starts and then fails every PDF. Done: it refuses to start.
 - [ ] **T55 Heartbeats during the host fetch** (implementer). `fetch_and_parse` starts heartbeating only after the host fetch, so a fetch over 60 s times out. Done: a failing test first.
 - [ ] **T56 Parse isolation per child: separate user or container per parse, and no cloud identity token readable in worker-ingest (architect).**
+- [x] **T57 Jobs without a session belong to their creator** (implementer). Job ids are tenant, type and key, so a second user reusing a key is registered as a watcher and gets events, and can read, cancel or retry the job. Done: only the creator can; a cached chat answer never reaches another user or a session channel.
 
 ## Open decisions that need the user
 

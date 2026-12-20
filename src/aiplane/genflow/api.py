@@ -2,11 +2,14 @@
 
 Why: generation never blocks a request. The workflow id is `{tenant}:{type}:{idempotency_key}`,
 so a repeated key returns the same job, and tenant isolation rests on that prefix plus a
-second check against the tenant recorded in the workflow's own status.
+second check against the tenant recorded in the workflow's own status. The workflow memo records
+who a job belongs to: its session, whose members may start, read or steer it, or else its creator.
 """
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
+from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, ValidationError
@@ -16,9 +19,10 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
 from ..core import correlation
+from ..core.access import NotSessionMember, require_member
 from ..core.config import PlatformConfig
 from ..core.models import Identity, JobStatus
-from ..core.ports import TokenVerifier
+from ..core.ports import SessionAudience, TokenVerifier
 from .policies import event_job_id, tenant_priority
 from .recipes import job_routes, recipes
 from .types import (
@@ -36,6 +40,7 @@ _INPUT_MODELS: dict[str, type[BaseModel]] = {
     "PerItemWorkflow": PerItemInput,
     "TranslateWorkflow": TranslateInput,
 }
+log = logging.getLogger(__name__)
 _KEY = re.compile(r"^[A-Za-z0-9._\-]{1,128}$")
 
 
@@ -54,9 +59,12 @@ def create_app(
     client: Client,
     token_verifier: TokenVerifier,
     config: PlatformConfig,
-    on_job_created: Callable[[Identity, str], Awaitable[None]] | None = None,
+    sessions: SessionAudience | None,
+    on_job_created: Callable[[Identity, str, str | None], Awaitable[None]] | None = None,
 ) -> FastAPI:
-    """`on_job_created(identity, workflow_id)` runs after every accepted start, repeats included.
+    """`on_job_created(identity, workflow_id, start)` runs after every accepted start, repeats
+    included; `start` is the same for every request for one workflow run and new for the next one
+    under a reused id. It is None for a job started before runs recorded it.
 
     Job events carry no user, so this hook is where a host records who asked. A failure in it
     fails the request after the job exists; the client's retry with the same key runs it again.
@@ -74,8 +82,20 @@ def create_app(
 
     Who = Annotated[Identity, Depends(identity)]
 
+    async def member(who: Identity, session_id: str, refusal: HTTPException) -> None:
+        try:
+            await require_member(sessions, who.tenant_id, session_id, who.user_id)
+        except NotSessionMember:
+            raise refusal from None
+        except Exception as exc:  # noqa: BLE001 - the host's port; its message may hold anything
+            log.warning("session membership not checked tenant=%s error=%s", who.tenant_id, type(exc).__name__)
+            raise HTTPException(503, "session membership could not be checked") from None
+
+    async def recorded_memo(handle: WorkflowHandle) -> Any:
+        return await (await handle.describe()).memo()
+
     async def owned_handle(job_id: str, who: Identity) -> tuple[WorkflowHandle, JobStatus]:
-        """Handle for a job of this tenant, or 404. Never reveals that another tenant's job exists."""
+        """Handle for a job the caller may see, or 404. Never reveals that another job exists."""
         if not job_id.startswith(f"{who.tenant_id}:"):
             raise HTTPException(404, "job not found")
         handle = client.get_workflow_handle(job_id)
@@ -86,6 +106,13 @@ def create_app(
                 raise HTTPException(404, "job not found") from None
             raise
         if status.tenant_id != who.tenant_id:
+            raise HTTPException(404, "job not found")
+        memo = await recorded_memo(handle)
+        if "session_id" not in memo:  # not started here, so who it belongs to is unknown
+            raise HTTPException(404, "job not found")
+        if memo["session_id"]:
+            await member(who, memo["session_id"], HTTPException(404, "job not found"))
+        elif not who.user_id or memo.get("user_id") != who.user_id:
             raise HTTPException(404, "job not found")
         return handle, status
 
@@ -111,21 +138,33 @@ def create_app(
             arg = _INPUT_MODELS[workflow_name].model_validate(fields)
         except ValidationError as exc:
             raise HTTPException(422, exc.errors(include_url=False, include_context=False, include_input=False)) from None
+        session_id = arg.session_id or ""
+        if session_id:
+            await member(who, session_id, HTTPException(403, "not_a_session_member"))
+        elif not who.user_id:  # a job without a session belongs to its creator alone
+            raise HTTPException(403, "no_user_identity")
+        if isinstance(arg, TranslateInput) and any(a.session_id for a in arg.artifacts):
+            raise HTTPException(422, "session artifacts are translated by the job that made them")
         job_id = f"{who.tenant_id}:{body.type}:{body.idempotency_key}"
+        owner = {"session_id": session_id} if session_id else {"session_id": "", "user_id": who.user_id}
         try:
             await client.start_workflow(
                 workflow_name,
                 arg,
                 id=job_id,
                 task_queue=queue,
+                memo={**owner, "start": uuid4().hex},  # tells this run from an earlier one of the id
                 priority=tenant_priority(who.tenant_id),  # activities and child workflows inherit it
                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
                 id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
             )
         except WorkflowAlreadyStartedError:
             pass  # same key again: same job
+        recorded = await recorded_memo(client.get_workflow_handle(job_id))
+        if any(recorded.get(k) != v for k, v in owner.items()):
+            raise HTTPException(409, "idempotency_key is in use by another job")
         if on_job_created is not None:
-            await on_job_created(who, job_id)
+            await on_job_created(who, job_id, recorded.get("start"))
         return {
             "job_id": job_id,
             "type": body.type,

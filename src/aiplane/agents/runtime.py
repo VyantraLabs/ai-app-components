@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core import correlation
+from ..core.access import NotSessionMember, require_member
 from ..core.config import FactAnswer, PlatformConfig
 from ..core.models import (
     Identity,
@@ -98,6 +99,10 @@ def realtime_publish(publisher: Any, suffix_class: str = "durable") -> Publish:
     return publish
 
 
+class MembershipUnavailable(RuntimeError):
+    """The session audience port failed, so the turn was not admitted."""
+
+
 class AgentRuntime:
     def __init__(self, deps: AgentDeps, router: Router | None = None):
         self.deps = deps
@@ -111,15 +116,30 @@ class AgentRuntime:
         self, turn: ChatTurn, identity: Identity, on_token: OnToken | None = None
     ) -> ChatAnswer:
         d = self.deps
+        if turn.session_id:  # before anything, the answer cache included
+            try:
+                await require_member(d.session_context, identity.tenant_id, turn.session_id, identity.user_id)
+            except NotSessionMember:
+                raise
+            except Exception as exc:
+                raise MembershipUnavailable("session membership could not be checked") from exc
         persona = self._persona(turn, identity)
         principals = await d.principals.principals(identity.tenant_id, identity.user_id)
-        key = cache_key(identity.tenant_id, turn.persona_id, turn.message, turn.scope, principals)
-        hit = d.cache.get(key)
+        key = cache_key(
+            identity.tenant_id, turn.persona_id, turn.message, turn.scope, principals,
+            user_id=identity.user_id, session_id=turn.session_id, conversation_id=turn.conversation_id,
+        )
+        cacheable = bool(identity.user_id)  # callers without an id cannot be told apart
+        hit = d.cache.get(key) if cacheable else None
         if hit is not None:
             return await self._finish(turn, identity, hit, on_token)
 
         decision = await self.router.route(turn, identity)
-        state = await d.conversations.load(identity.tenant_id, identity.user_id, turn.conversation_id)
+        # callers without an id would share one history, so none is read or kept for them
+        state = (
+            await d.conversations.load(identity.tenant_id, identity.user_id, turn.conversation_id)
+            if identity.user_id else ConversationState()
+        )
         calls = decision.model_calls
         if decision.route == "session_context":
             answer = await self._session_context(turn, identity)
@@ -129,7 +149,7 @@ class AgentRuntime:
             answer = await self._external(turn, identity, persona, state)
         else:
             answer = await self._documents(turn, identity, persona, state, principals)
-            if answer.grounded:
+            if answer.grounded and cacheable:
                 d.cache.put(key, answer)
         answer = answer.model_copy(update={"model_calls": answer.model_calls + calls})
         answer = await self._finish(turn, identity, answer, on_token)
@@ -165,7 +185,9 @@ class AgentRuntime:
             correlation_id=correlation.current.get(),
             inputs={"requested_by": identity.user_id, "conversation_id": turn.conversation_id},
             idempotency_key=content_hash(
-                identity.tenant_id, turn.session_id, artifact, turn.conversation_id, len(state.turns)
+                identity.tenant_id, turn.session_id, artifact, turn.conversation_id, len(state.turns),
+                # without a session the job is this user's alone, and so is its key
+                *([] if turn.session_id else [identity.user_id]),
             ),
         )
         return ChatAnswer(
@@ -293,6 +315,8 @@ class AgentRuntime:
             except Exception:  # noqa: BLE001  the answer is still returned and kept
                 # no traceback: its text can quote the user id or the answer
                 log.warning("chat answer not published tenant=%s session=%s", identity.tenant_id, turn.session_id)
+        if not identity.user_id:
+            return answer
         await self.deps.conversations.append(
             identity.tenant_id,
             identity.user_id,
@@ -306,6 +330,8 @@ class AgentRuntime:
 
     async def _maybe_summarise(self, turn: ChatTurn, identity: Identity) -> int:
         d = self.deps
+        if not identity.user_id:
+            return 0
         full = await d.conversations.load(identity.tenant_id, identity.user_id, turn.conversation_id)
         pending = full.turns[full.summarised_turns :]
         if sum(self.counter.count(t.content) for t in pending) <= d.recent_token_threshold:

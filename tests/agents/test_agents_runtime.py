@@ -11,7 +11,9 @@ from aiplane.agents import (
     StaticSessionContext,
     realtime_publish,
 )
+from aiplane.agents.ports import ConversationTurn
 from aiplane.core import correlation
+from aiplane.core.access import NotSessionMember
 from aiplane.core.adapters.memory import InMemoryPrincipalResolver, InMemoryToolProvider
 from aiplane.core.config import AgentsConfig
 from aiplane.core.llm import FakeLLM
@@ -34,6 +36,13 @@ def responder(route="documents", answer="Capital is adequate [E1]."):
     return fn
 
 
+MEMBERS = ["alice", "bob", "carol", "ann@example.com"]
+
+
+def sessions(context=None, audience=MEMBERS):
+    return StaticSessionContext(context, audience=audience)
+
+
 def make(cfg, *, llm=None, retriever=None, tools=None, state=None, principals=None, **kw):
     llm = llm or FakeLLM(responder())
     deps = AgentDeps(
@@ -43,7 +52,7 @@ def make(cfg, *, llm=None, retriever=None, tools=None, state=None, principals=No
         retriever=retriever or FakeRetriever(),
         principals=InMemoryPrincipalResolver(principals or {}),
         tools=tools,
-        session_context=state,
+        session_context=state if state is not None else sessions(),
         **kw,
     )
     return AgentRuntime(deps), llm, deps
@@ -64,7 +73,7 @@ def turn(msg="what is the capital position?", **kw):
     ],
 )
 async def test_keyword_rules_use_zero_model_calls(cfg, msg, route):
-    rt, llm, _ = make(cfg, state=StaticSessionContext(meeting_context(slide=4, presenter="Dana")))
+    rt, llm, _ = make(cfg, state=sessions(meeting_context(slide=4, presenter="Dana")))
     ans = await rt.handle_turn(turn(msg), ALICE)
     assert ans.route == route and ans.model_calls == 0 and llm.calls == []
 
@@ -123,7 +132,47 @@ async def test_cache_hit_has_zero_calls_and_is_not_shared_across_principals(cfg)
     other = await rt.handle_turn(t, BOB)  # different principals: must recompute
     assert other.cached is False and len(llm.calls) == 2
     same = await rt.handle_turn(t, Identity(tenant_id="t1", user_id="carol", session_id="s1"))
-    assert same.cached  # same principal set may share
+    assert same.cached is False  # access can differ between users with the same principals
+
+
+class OwnDocuments(FakeRetriever):
+    """Each user finds only their own documents, as with per-user checks at query time."""
+
+    async def search(self, request):
+        self.requests.append(request)
+        return [passage(1, doc=f"{request.user_id}-private")]
+
+
+@pytest.mark.parametrize("sid", ["s1", None])
+@pytest.mark.parametrize("principals", [{}, {("t1", "alice"): {"board"}, ("t1", "bob"): {"staff"}}])
+async def test_a_cached_answer_never_reaches_another_user_or_a_session_channel(cfg, sid, principals):
+    publisher = InMemoryPublisher()
+    rt, llm, _ = make(cfg, retriever=OwnDocuments(), principals=principals, publish=realtime_publish(publisher))
+    t = turn(persona_id="risk").model_copy(update={"session_id": sid})
+    first = await rt.handle_turn(t, ALICE)
+    second = await rt.handle_turn(t, BOB)
+    assert first.citations[0].doc_id == "alice-private"
+    assert second.cached is False and second.citations[0].doc_id == "bob-private" and len(llm.calls) == 2
+    assert all(".user." in m.channel for m in publisher.messages)
+    assert len(publisher.messages) == (2 if sid else 0)
+
+
+@pytest.mark.parametrize("change", [{"session_id": "s2"}, {"session_id": None}, {"conversation_id": "c2"}])
+async def test_a_cached_answer_stays_in_its_session_and_conversation(cfg, change):
+    """The prompt held that session's facts and that conversation's history."""
+    rt, llm, _ = make(cfg, state=sessions(meeting_context(recent_transcript="only for s1")))
+    t = turn(persona_id="risk")
+    await rt.handle_turn(t, ALICE)
+    assert (await rt.handle_turn(t, ALICE)).cached
+    assert (await rt.handle_turn(t.model_copy(update=change), ALICE)).cached is False
+    assert len(llm.calls) == 2
+
+
+async def test_without_a_session_two_users_get_their_own_job_keys(cfg):
+    rt, _, _ = make(cfg)
+    t = turn("regenerate insights please").model_copy(update={"session_id": None})
+    a, b = [(await rt.handle_turn(t, who)).job_request.idempotency_key for who in (ALICE, BOB)]
+    assert a != b
 
 
 async def test_cache_expires(cfg):
@@ -138,7 +187,7 @@ async def test_cache_expires(cfg):
 
 
 async def test_session_context_template_answer(cfg):
-    state = StaticSessionContext(meeting_context(slide=7, slide_title="Capital plan", agenda_item_title="Item 3", presenter="Dana"))
+    state = sessions(meeting_context(slide=7, slide_title="Capital plan", agenda_item_title="Item 3", presenter="Dana"))
     rt, llm, _ = make(cfg, state=state)
     ans = await rt.handle_turn(turn("what slide are we on and who is presenting"), ALICE)
     assert "slide 7" in ans.text and "Dana" in ans.text and llm.calls == []
@@ -230,10 +279,12 @@ async def test_a_chat_answer_reaches_only_the_asker_never_the_session_chat_chann
     rt, _, _ = make(cfg, publish=realtime_publish(publisher))
     await rt.handle_turn(turn(persona_id="risk"), ALICE)
     assert [m.channel for m in publisher.messages] == ["durable:t1.user.alice"]
-    issuer = RealtimeTokenIssuer("s" * 32, policy=ChannelPolicy(role_suffixes=cfg.realtime.role_suffixes))
-    assert issuer.subscription_token(ALICE, publisher.messages[0].channel, "s1")
+    issuer = RealtimeTokenIssuer(
+        "s" * 32, policy=ChannelPolicy(role_suffixes=cfg.realtime.role_suffixes), sessions=sessions()
+    )
+    assert await issuer.subscription_token(ALICE, publisher.messages[0].channel, "s1")
     with pytest.raises(PermissionError):
-        issuer.subscription_token(BOB, publisher.messages[0].channel, "s1")
+        await issuer.subscription_token(BOB, publisher.messages[0].channel, "s1")
 
 
 async def test_old_turns_are_summarised_only_past_the_token_threshold(cfg):
@@ -285,13 +336,13 @@ async def test_long_task_job_request_passes_the_correlation_id_through(cfg):
 
 
 async def test_session_context_answers_only_what_was_asked_and_says_what_is_missing(cfg):
-    rt, _, _ = make(cfg, state=StaticSessionContext(meeting_context(slide=7, slide_title="Capital plan")))
+    rt, _, _ = make(cfg, state=sessions(meeting_context(slide=7, slide_title="Capital plan")))
     ans = await rt.handle_turn(turn("who is presenting"), ALICE)
     assert ans.text == "No presenter is set." and ans.grounded
 
 
 async def test_session_context_and_recent_text_reach_the_answer_prompt(cfg):
-    state = StaticSessionContext(meeting_context(agenda_item_title="Item 3", recent_transcript="we were saying"))
+    state = sessions(meeting_context(agenda_item_title="Item 3", recent_transcript="we were saying"))
     rt, llm, _ = make(cfg, state=state)
     await rt.handle_turn(turn(persona_id="risk"), ALICE)
     prompt = llm.calls[0]["messages"][1].content
@@ -316,3 +367,59 @@ async def test_a_user_id_that_names_no_channel_still_gets_and_keeps_the_answer(c
     assert [t.role for t in state.turns] == ["user", "assistant"]
     assert "t1" in caplog.text and "s1" in caplog.text
     assert "Capital" not in caplog.text and "ann@example.com" not in caplog.text
+
+
+async def test_a_non_member_is_refused_before_anything_happens(cfg):
+    class Recording(StaticSessionContext):
+        reads = 0
+
+        async def current(self, tenant_id, session_id):
+            self.reads += 1
+            return self.context
+
+    state = Recording(meeting_context(slide=4), audience=["alice"])
+    published = []
+
+    async def publish(suffix, type, payload):
+        published.append(type)
+
+    budget = SessionBudget(1_000_000)
+    rt, llm, deps = make(cfg, state=state, publish=publish, budget=budget)
+    question = turn(persona_id="risk")
+    await rt.handle_turn(question, ALICE)  # primes the answer cache
+    before = (len(llm.calls), budget.used("t1", "s1"), state.reads, len(published), len(deps.retriever.requests))
+    for t in (question, turn("who is presenting"), turn("regenerate insights please")):
+        with pytest.raises(NotSessionMember):
+            await rt.handle_turn(t, BOB)  # same principals as alice, so the cache would hit
+    assert (len(llm.calls), budget.used("t1", "s1"), state.reads, len(published), len(deps.retriever.requests)) == before
+    assert (await deps.conversations.load("t1", "bob", "c1")).turns == []
+
+
+async def test_a_session_turn_without_a_session_context_is_refused_and_others_are_unchanged(cfg):
+    rt, llm, deps = make(cfg)
+    deps.session_context = None
+    with pytest.raises(NotSessionMember):
+        await rt.handle_turn(turn(persona_id="risk"), ALICE)
+    assert llm.calls == []
+    answer = await rt.handle_turn(ChatTurn(conversation_id="c1", message="capital?", persona_id="risk"), ALICE)
+    assert answer.grounded
+
+
+async def test_callers_without_a_user_id_share_no_cached_answer(cfg):
+    rt, llm, _ = make(cfg)
+    nameless = Identity(tenant_id="t1", user_id="")
+    t = turn(persona_id="risk").model_copy(update={"session_id": None})
+    await rt.handle_turn(t, nameless)
+    assert (await rt.handle_turn(t, nameless)).cached is False and len(llm.calls) == 2
+
+
+async def test_callers_without_a_user_id_keep_no_conversation_history(cfg):
+    rt, llm, _ = make(cfg)
+    rt.deps.recent_token_threshold, rt.deps.keep_recent_turns = 0, 0  # would summarise at once
+    nameless = Identity(tenant_id="t1", user_id="")
+    t = turn(persona_id="risk").model_copy(update={"session_id": None})
+    await rt.deps.conversations.append("t1", "", t.conversation_id, [ConversationTurn(role="user", content="SECRET")])
+    await rt.handle_turn(t, nameless)
+    state = await rt.deps.conversations.load("t1", "", t.conversation_id)
+    assert [x.content for x in state.turns] == ["SECRET"] and not state.summary
+    assert len(llm.calls) == 1 and "SECRET" not in str(llm.calls)

@@ -53,6 +53,7 @@ async def start_job(dev_settings) -> None:
     await res.aclose()
 
 
+@pytest.mark.usefixtures("session_member")
 async def test_job_event_reaches_the_user_who_started_the_job(dev_settings, shared_redis, captured):
     await start_job(dev_settings)
     _, res = (await bridge.build(dev_settings(redis_url="redis://job-watch")))
@@ -65,6 +66,7 @@ async def test_job_event_reaches_the_user_who_started_the_job(dev_settings, shar
     await res.aclose()
 
 
+@pytest.mark.usefixtures("session_member")
 async def test_a_pack_outlined_payload_makes_no_message_and_no_warning(dev_settings, shared_redis, captured, caplog):
     await start_job(dev_settings)
     _, res = await bridge.build(dev_settings(redis_url="redis://job-watch"))
@@ -96,11 +98,11 @@ async def test_without_redis_in_dev_the_bridge_tells_nobody(dev_settings, captur
 async def test_jobwatch_records_each_requester_once_with_a_week_long_expiry():
     redis_client = fakeredis.FakeAsyncRedis()
     remember, lookup = jobwatch.remember(redis_client), jobwatch.lookup(redis_client)
-    await remember(Identity(tenant_id="t1", user_id="u2"), JOB_ID)
-    await remember(Identity(tenant_id="t1", user_id="u1"), JOB_ID)
-    await remember(Identity(tenant_id="t1", user_id="u1"), JOB_ID)
-    await remember(Identity(tenant_id="t2", user_id="u9"), JOB_ID)
+    await remember(Identity(tenant_id="t1", user_id="u2"), JOB_ID, None)
+    await remember(Identity(tenant_id="t1", user_id="u1"), JOB_ID, None)
+    await remember(Identity(tenant_id="t1", user_id="u1"), JOB_ID, None)
+    await remember(Identity(tenant_id="t2", user_id="u9"), JOB_ID, None)
     assert await lookup("t1", JOB_ID) == ["u1", "u2"]
     assert await lookup("t2", JOB_ID) == ["u9"] and await lookup("t3", JOB_ID) == []
-    assert 0 < await redis_client.ttl(f"aiplane:jobwatch:t1:{JOB_ID}") <= jobwatch.TTL_S
+    assert 0 < await redis_client.ttl(jobwatch._key("t1", JOB_ID)) <= jobwatch.TTL_S
 

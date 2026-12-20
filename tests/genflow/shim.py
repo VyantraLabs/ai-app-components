@@ -34,6 +34,9 @@ class WorkflowShim:
     def info(self):
         return SimpleNamespace(workflow_id=self.workflow_id)
 
+    def patched(self, patch_id):
+        return True  # as a new execution
+
     def now(self):
         return datetime.now(UTC)
 

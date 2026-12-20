@@ -6,11 +6,16 @@ return 202 immediately and let the answer stream to the client over the real-tim
 """
 from __future__ import annotations
 
+import logging
+
 from fastapi import FastAPI, Header, HTTPException
 
+from ..core.access import NotSessionMember
 from ..core.ports import TokenVerifier
 from .models import ChatAnswer, ChatTurn
-from .runtime import AgentRuntime
+from .runtime import AgentRuntime, MembershipUnavailable
+
+log = logging.getLogger(__name__)
 
 
 def create_app(runtime: AgentRuntime, token_verifier: TokenVerifier) -> FastAPI:
@@ -27,6 +32,14 @@ def create_app(runtime: AgentRuntime, token_verifier: TokenVerifier) -> FastAPI:
             raise HTTPException(status_code=401, detail="invalid token") from exc
         try:
             return await runtime.handle_turn(turn, identity)
+        except NotSessionMember:
+            raise HTTPException(status_code=403, detail="not_a_session_member") from None
+        except MembershipUnavailable as exc:
+            log.warning(
+                "session membership not checked tenant=%s error=%s",
+                identity.tenant_id, type(exc.__cause__).__name__,
+            )
+            raise HTTPException(status_code=503, detail=str(exc)) from None
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

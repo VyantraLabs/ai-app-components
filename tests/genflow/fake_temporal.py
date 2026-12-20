@@ -1,6 +1,7 @@
 """A fake Temporal client with just the methods the job API uses."""
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -20,6 +21,14 @@ class FakeHandle:
         assert name == "status"
         return rec["status"]
 
+    async def describe(self, **_: Any) -> Any:
+        memo = self.client.workflows[self.id]["memo"]
+
+        async def read() -> dict[str, Any]:  # as WorkflowExecutionDescription.memo()
+            return dict(memo)
+
+        return SimpleNamespace(memo=read)
+
     async def signal(self, name: str, arg: Any = None, **_: Any) -> None:
         self.client.workflows[self.id]["signals"].append((name, arg))
 
@@ -36,7 +45,7 @@ class FakeTemporalClient:
             raise WorkflowAlreadyStartedError(id, workflow)
         job_type = id.split(":")[1] if id.count(":") >= 2 else "x"
         self.workflows[id] = {
-            "arg": arg, "signals": [],
+            "arg": arg, "signals": [], "memo": dict(kw.get("memo") or {}),
             "status": JobStatus(job_id=id, type=job_type, tenant_id=arg.tenant_id, state="running"),
         }
         return FakeHandle(self, id)

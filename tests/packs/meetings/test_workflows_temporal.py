@@ -9,14 +9,20 @@ from __future__ import annotations
 
 import uuid
 
+import httpx
 import pytest
 from temporalio.client import WorkflowFailureError
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
+from aiplane.agents import StaticSessionContext
+from aiplane.core.adapters.memory import InMemoryTokenVerifier
+from aiplane.core.config import load_config
+from aiplane.core.models import Identity
 from aiplane.core.ports import NonRetryable
 from aiplane.genflow.activities import GenflowActivities
+from aiplane.genflow.api import create_app
 from aiplane.genflow.policies import (
     BULK_QUEUE,
     INTERACTIVE_QUEUE,
@@ -29,8 +35,17 @@ from aiplane.genflow.workflows import (
     ExtractOrGenerateWorkflow,
     MapReduceWorkflow,
 )
+from aiplane_packs.meetings import CONFIG_PATH
 
-from .conftest import AGENDA, INSIGHTS, SESSION, TENANT, default_responder, override
+from .conftest import (
+    AGENDA,
+    DEFAULT_CONFIG,
+    INSIGHTS,
+    SESSION,
+    TENANT,
+    default_responder,
+    override,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -62,7 +77,7 @@ async def test_agenda_extracted_end_to_end(env, stack):
         result = await env.client.execute_workflow(
             ExtractOrGenerateWorkflow.run,
             ExtractOrGenerateInput(
-                tenant_id=TENANT, session_id=SESSION, doc_ids=["docA"], artifact_type="agenda", spec=AGENDA),
+                tenant_id=TENANT, session_id=SESSION, user_id="u1", doc_ids=["docA"], artifact_type="agenda", spec=AGENDA),
             id=f"{TENANT}:agenda:{uuid.uuid4()}", task_queue=INTERACTIVE_QUEUE,
         )
     assert result.source == "extracted" and stack.llm.calls == []
@@ -79,7 +94,7 @@ async def test_insights_with_failing_persona_and_retry_item(env, stack):
     override(stack, "insights", reply)
     inp = MapReduceInput(
         artifact_type="insights", spec=INSIGHTS,
-        tenant_id=TENANT, session_id=SESSION, user_id="u", doc_ids=["docA", "docB"],
+        tenant_id=TENANT, session_id=SESSION, user_id="u1", doc_ids=["docA", "docB"],
         persona_ids=["risk", "strategy"],
         items=[{"id": "a1", "title": "Budget capex increase"}], retry_window_s=3600,
     )
@@ -103,3 +118,24 @@ async def test_insights_with_failing_persona_and_retry_item(env, stack):
         except WorkflowFailureError as exc:  # pragma: no cover
             raise AssertionError(exc) from exc
     assert result.state == "completed" and len(result.artifact_ids) == 2
+
+
+async def test_job_api_keeps_a_session_job_to_its_session(env, stack):
+    users = {u: Identity(tenant_id=TENANT, user_id=u) for u in ("u1", "u2")}
+    app = create_app(env.client, InMemoryTokenVerifier(users), load_config(DEFAULT_CONFIG, CONFIG_PATH),
+                     StaticSessionContext(None, audience=["u1"]))
+    key = uuid.uuid4().hex
+    body = {"type": "agenda", "idempotency_key": key, "session_id": SESSION, "inputs": {"doc_ids": ["docA"]}}
+    ws = workers(env, stack)
+    async with ws[0], ws[2], httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as http:
+        def auth(user):
+            return {"authorization": f"Bearer {user}"}
+
+        first = await http.post("/v1/jobs", headers=auth("u1"), json=body)
+        assert first.status_code == 202, first.text
+        again = await http.post("/v1/jobs", headers=auth("u1"), json={**body, "session_id": "other"})
+        assert again.status_code == 409, again.text
+        url = first.json()["status_url"]
+        assert (await http.get(url, headers=auth("u1"))).status_code == 200
+        assert (await http.get(url, headers=auth("u2"))).status_code == 404
+        await env.client.get_workflow_handle(first.json()["job_id"]).result()
