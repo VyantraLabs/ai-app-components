@@ -52,7 +52,7 @@ Large data stays out of Temporal payloads: trees go to `TreeStore`, section summ
 
 ## Job API
 
-`create_app(client, token_verifier, config, on_job_created=None)`: `POST /v1/jobs` (202; workflow id `{tenant}:{type}:{idempotency_key}`, so a repeated key returns the same job), `GET /v1/jobs/{id}`, `POST /v1/jobs/{id}/cancel`, `POST /v1/jobs/{id}/retry-item`. Tenant and user come from the verified identity. `on_job_created(identity, workflow_id)` runs after every accepted start, repeats included; the service layer uses it to record who asked, because events carry no user. Isolation: the id must start with the caller's tenant prefix and the workflow's own status must name the same tenant, else 404.
+`create_app(client, token_verifier, config, sessions, on_job_created=None)`: `POST /v1/jobs` (202; workflow id `{tenant}:{type}:{idempotency_key}`, so a repeated key returns the same job), `GET /v1/jobs/{id}`, `POST /v1/jobs/{id}/cancel`, `POST /v1/jobs/{id}/retry-item`. Tenant and user come from the verified identity. `on_job_created(identity, workflow_id)` runs after every accepted start, repeats included; the service layer uses it to record who asked, because events carry no user. Isolation: the id must start with the caller's tenant prefix and the workflow's own status must name the same tenant, else 404. A job with a session records it in the workflow memo; only members of that session (`sessions`, a `SessionAudience`) may start, read, cancel or retry it.
 
 ## Running a worker
 

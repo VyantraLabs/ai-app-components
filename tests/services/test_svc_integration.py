@@ -64,6 +64,7 @@ async def test_retrieval_api_searches_real_postgres_and_reports_it_ready(dev_set
     await res.aclose()
 
 
+@pytest.mark.usefixtures("session_member")
 async def test_chat_api_persists_the_conversation_in_postgres(dev_settings, migrated):
     app, res = await chat_api.build_app(dev_settings(pg_url=SecretStr(migrated)))
     turn = {"conversation_id": "c-it", "session_id": "s1", "message": "what is the budget?", "persona_id": "risk"}

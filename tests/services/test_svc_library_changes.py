@@ -108,7 +108,7 @@ CONFIG = load_config(Path(__file__).parents[2] / "config" / "default.yaml", CONF
 
 def job_client(hook):
     verifier = InMemoryTokenVerifier({"tok": Identity(tenant_id="t1", user_id="u1")})
-    app = genflow_api.create_app(FakeTemporalClient(), verifier, CONFIG, on_job_created=hook)
+    app = genflow_api.create_app(FakeTemporalClient(), verifier, CONFIG, None, on_job_created=hook)
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://svc")
 
 

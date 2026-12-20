@@ -35,6 +35,15 @@ def ports_file(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
+def session_member(ports_file: Path) -> None:
+    """For tests whose token names session s1: the host's audience port lists its user."""
+    ports_file.write_text(ports_file.read_text() + (
+        'session_context: {adapter: plugin, class: "aiplane.agents:StaticSessionContext", '
+        "options: {context: null, audience: [u1]}}\n"
+    ))
+
+
+@pytest.fixture
 def dev_settings(ports_file: Path):
     """Dev mode with only the YAML inputs set: every infrastructure client is a stand-in."""
 

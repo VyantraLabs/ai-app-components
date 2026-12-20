@@ -53,6 +53,7 @@ async def start_job(dev_settings) -> None:
     await res.aclose()
 
 
+@pytest.mark.usefixtures("session_member")
 async def test_job_event_reaches_the_user_who_started_the_job(dev_settings, shared_redis, captured):
     await start_job(dev_settings)
     _, res = (await bridge.build(dev_settings(redis_url="redis://job-watch")))
@@ -65,6 +66,7 @@ async def test_job_event_reaches_the_user_who_started_the_job(dev_settings, shar
     await res.aclose()
 
 
+@pytest.mark.usefixtures("session_member")
 async def test_a_pack_outlined_payload_makes_no_message_and_no_warning(dev_settings, shared_redis, captured, caplog):
     await start_job(dev_settings)
     _, res = await bridge.build(dev_settings(redis_url="redis://job-watch"))

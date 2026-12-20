@@ -311,7 +311,7 @@ async def build_app(
         redis = compose.open_redis(res)
         client = temporal if temporal is not None else await compose.connect_temporal(res)
         on_created = jobwatch.remember(redis) if redis is not None else None
-        app = create_app(client, ports.token_verifier, config, on_job_created=on_created)
+        app = create_app(client, ports.token_verifier, config, ports.session_context, on_job_created=on_created)
         if sources is None and authorizer is None and (made := await _build_sources(res, ports)):
             sources, authorizer = made
         if sources is not None:

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core import correlation
+from ..core.access import NotSessionMember, require_member
 from ..core.config import FactAnswer, PlatformConfig
 from ..core.models import (
     Identity,
@@ -98,6 +99,10 @@ def realtime_publish(publisher: Any, suffix_class: str = "durable") -> Publish:
     return publish
 
 
+class MembershipUnavailable(RuntimeError):
+    """The session audience port failed, so the turn was not admitted."""
+
+
 class AgentRuntime:
     def __init__(self, deps: AgentDeps, router: Router | None = None):
         self.deps = deps
@@ -111,6 +116,13 @@ class AgentRuntime:
         self, turn: ChatTurn, identity: Identity, on_token: OnToken | None = None
     ) -> ChatAnswer:
         d = self.deps
+        if turn.session_id:  # before anything, the answer cache included
+            try:
+                await require_member(d.session_context, identity.tenant_id, turn.session_id, identity.user_id)
+            except NotSessionMember:
+                raise
+            except Exception as exc:
+                raise MembershipUnavailable("session membership could not be checked") from exc
         persona = self._persona(turn, identity)
         principals = await d.principals.principals(identity.tenant_id, identity.user_id)
         key = cache_key(identity.tenant_id, turn.persona_id, turn.message, turn.scope, principals)

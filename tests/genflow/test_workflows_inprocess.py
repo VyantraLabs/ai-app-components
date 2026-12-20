@@ -88,7 +88,7 @@ def test_every_workflow_has_status_and_cancel(wf_cls):
 async def test_a_job_api_caller_cannot_set_the_audience():
     cfg = load_config(ROOT / "config" / "default.yaml", CONFIG_PATH)
     temporal = FakeTemporalClient()
-    app = create_app(temporal, InMemoryTokenVerifier({"tok": Identity(tenant_id=TENANT, user_id="u1")}), cfg)
+    app = create_app(temporal, InMemoryTokenVerifier({"tok": Identity(tenant_id=TENANT, user_id="u1")}), cfg, None)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as http:
         res = await http.post("/v1/jobs", headers={"authorization": "Bearer tok"}, json={
             "type": "translation", "idempotency_key": "k",
@@ -101,7 +101,7 @@ async def test_jobs_start_with_their_tenants_fairness_key():
     cfg = load_config(ROOT / "config" / "default.yaml", CONFIG_PATH)
     temporal = FakeTemporalClient()
     users = {t: Identity(tenant_id=t, user_id="u1") for t in ("acme", "globex")}
-    app = create_app(temporal, InMemoryTokenVerifier(users), cfg)
+    app = create_app(temporal, InMemoryTokenVerifier(users), cfg, None)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as http:
         for tenant, key in (("acme", "a"), ("acme", "b"), ("globex", "c")):
             res = await http.post("/v1/jobs", headers={"authorization": f"Bearer {tenant}"}, json={

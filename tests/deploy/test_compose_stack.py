@@ -9,6 +9,7 @@ import os
 import re
 import uuid
 from pathlib import Path
+from typing import ClassVar
 
 import httpx
 import pytest
@@ -64,12 +65,22 @@ async def publisher(centrifugo):
     await pub.aclose()
 
 
+class Members:
+    """Every user made by `someone` is in their own session."""
+
+    by_session: ClassVar[dict[str, list[str]]] = {}
+
+    async def audience(self, tenant_id: str, session_id: str) -> list[str]:
+        return self.by_session.get(session_id, [])
+
+
 def issuer() -> RealtimeTokenIssuer:
-    return RealtimeTokenIssuer(TOKEN_SECRET, policy=ChannelPolicy(role_suffixes=ROLE_SUFFIXES))
+    return RealtimeTokenIssuer(TOKEN_SECRET, policy=ChannelPolicy(role_suffixes=ROLE_SUFFIXES), sessions=Members())
 
 
 def someone(roles: list[str]) -> Identity:
     run = uuid.uuid4().hex  # fresh ids, so history from an earlier run is never seen
+    Members.by_session[f"s-{run}"] = [f"u-{run}", f"u-{run}@example.com"]
     return Identity(tenant_id=f"t-{run}", user_id=f"u-{run}", session_id=f"s-{run}", roles=roles)
 
 
@@ -118,7 +129,7 @@ class connected:
 
 
 async def subscribe(client: Client, identity: Identity, channel: str, **recovery) -> dict:
-    token = issuer().subscription_token(identity, channel)
+    token = await issuer().subscription_token(identity, channel)
     reply = await client.command("subscribe", channel=channel, token=token, **recovery)
     assert "error" not in reply, (channel, reply)
     return reply["subscribe"]
@@ -127,7 +138,7 @@ async def subscribe(client: Client, identity: Identity, channel: str, **recovery
 @pytest.mark.integration
 async def test_every_channel_the_meetings_pack_issues_takes_a_token_and_a_publish(publisher):
     identity = someone(sorted(ROLE_SUFFIXES))
-    channels = issuer().allowed_channels(identity, identity.session_id)
+    channels = await issuer().allowed_channels(identity, identity.session_id)
     assert {c.split(":")[0] for c in channels} == {"durable", "ephemeral"}
     async with connected(identity) as client:
         for channel in channels:
@@ -170,7 +181,7 @@ async def test_clients_get_only_what_their_token_allows(centrifugo):
 
     identity = someone(["member"])
     own, other = (f"durable:{identity.tenant_id}.{identity.session_id}.{s}" for s in ("transcript", "slides"))
-    token = issuer().subscription_token(identity, own)
+    token = await issuer().subscription_token(identity, own)
     async with connected(identity) as client:
         for channel in (own, f"ephemeral:{identity.tenant_id}.{identity.session_id}.captions"):
             reply = await client.command("subscribe", channel=channel)
@@ -215,7 +226,7 @@ async def test_durable_channel_recovers_what_was_published_while_disconnected(pu
 async def test_a_user_id_with_no_user_channel_still_gets_the_session_channels(publisher):
     base = someone(["member"])
     identity = base.model_copy(update={"user_id": f"{base.user_id}@example.com"})
-    channels = issuer().allowed_channels(identity, identity.session_id)
+    channels = await issuer().allowed_channels(identity, identity.session_id)
     assert channels and not any(".user." in c for c in channels)
     async with connected(identity) as client:
         await subscribe(client, identity, channels[0])

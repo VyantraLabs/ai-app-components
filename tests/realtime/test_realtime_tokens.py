@@ -4,6 +4,7 @@ from pathlib import Path
 import jwt
 import pytest
 
+from aiplane.agents import StaticSessionContext
 from aiplane.core.config import load_config
 from aiplane.core.models import Identity
 from aiplane.realtime import ChannelPolicy, RealtimeTokenIssuer
@@ -14,11 +15,15 @@ ROOT = Path(__file__).parents[2]
 PACK_ROLES = load_config(ROOT / "config/default.yaml", CONFIG_PATH).realtime.role_suffixes
 
 
+MEMBERS = StaticSessionContext(None, audience=["u1", "u@x.com"])
+
+
 def ident(roles, tenant="t1", session="s1"):
     return Identity(tenant_id=tenant, user_id="u1", session_id=session, roles=roles)
 
 
 def issuer(now=1000.0, **kw):
+    kw.setdefault("sessions", MEMBERS)
     kw.setdefault("policy", ChannelPolicy(role_suffixes=PACK_ROLES))
     return RealtimeTokenIssuer(SECRET, clock=lambda: now, **kw)
 
@@ -31,51 +36,51 @@ def test_connection_token_claims_and_expiry():
         jwt.decode(tok, SECRET, algorithms=["HS256"], leeway=0)  # real clock is far past 1900
 
 
-def test_subscription_token_claims():
+async def test_subscription_token_claims():
     i = ident(["member"])
     ch = "durable:t1.s1.transcript"
     claims = jwt.decode(
-        issuer().subscription_token(i, ch), SECRET, algorithms=["HS256"], options={"verify_exp": False}
+        await issuer().subscription_token(i, ch), SECRET, algorithms=["HS256"], options={"verify_exp": False}
     )
     assert claims["channel"] == ch and claims["sub"] == "u1" and claims["exp"] == 1900
 
 
-def test_cross_tenant_subscription_refused():
+async def test_cross_tenant_subscription_refused():
     with pytest.raises(PermissionError):
-        issuer().subscription_token(ident(["director"]), "durable:other.s1.transcript")
+        await issuer().subscription_token(ident(["director"]), "durable:other.s1.transcript")
 
 
-def test_role_policy_gates_insights():
+async def test_role_policy_gates_insights():
     iss = issuer()
-    assert "durable:t1.s1.insights" not in iss.allowed_channels(ident(["member"]), "s1")
-    assert "durable:t1.s1.insights" in iss.allowed_channels(ident(["director"]), "s1")
+    assert "durable:t1.s1.insights" not in await iss.allowed_channels(ident(["member"]), "s1")
+    assert "durable:t1.s1.insights" in await iss.allowed_channels(ident(["director"]), "s1")
     with pytest.raises(PermissionError):
-        iss.subscription_token(ident(["member"]), "durable:t1.s1.insights")
-    assert iss.subscription_token(ident(["director"]), "durable:t1.s1.insights")
+        await iss.subscription_token(ident(["member"]), "durable:t1.s1.insights")
+    assert await iss.subscription_token(ident(["director"]), "durable:t1.s1.insights")
 
 
-def test_unknown_role_gets_only_own_user_channel_and_namespaces_are_right():
+async def test_unknown_role_gets_only_own_user_channel_and_namespaces_are_right():
     iss = issuer()
-    assert iss.allowed_channels(ident(["stranger"]), "s1") == ["durable:t1.user.u1"]
-    chans = iss.allowed_channels(ident(["member"]), "s1")
+    assert await iss.allowed_channels(ident(["stranger"]), "s1") == ["durable:t1.user.u1"]
+    chans = await iss.allowed_channels(ident(["member"]), "s1")
     assert "ephemeral:t1.s1.captions" in chans and "durable:t1.s1.transcript" in chans
 
 
-def test_without_a_configured_map_no_role_gets_a_session_channel():
-    iss = RealtimeTokenIssuer(SECRET)
-    assert iss.allowed_channels(ident(["member", "director"]), "s1") == ["durable:t1.user.u1"]
+async def test_without_a_configured_map_no_role_gets_a_session_channel():
+    iss = RealtimeTokenIssuer(SECRET, sessions=MEMBERS)
+    assert await iss.allowed_channels(ident(["member", "director"]), "s1") == ["durable:t1.user.u1"]
     with pytest.raises(PermissionError):
-        iss.subscription_token(ident(["director"]), "durable:t1.s1.transcript")
+        await iss.subscription_token(ident(["director"]), "durable:t1.s1.transcript")
     assert load_config(ROOT / "config/default.yaml").realtime.role_suffixes == {}
 
 
-def test_custom_policy_and_explicit_session():
+async def test_custom_policy_and_explicit_session():
     pol = ChannelPolicy(role_suffixes={"guest": ["slides"]})
     iss = issuer(policy=pol)
     i = ident(["guest"], session=None)
-    assert iss.subscription_token(i, "durable:t1.s9.slides", session_id="s9")
+    assert await iss.subscription_token(i, "durable:t1.s9.slides", session_id="s9")
     with pytest.raises(PermissionError):
-        iss.subscription_token(i, "durable:t1.s9.slides")  # no session known
+        await iss.subscription_token(i, "durable:t1.s9.slides")  # no session known
 
 
 def test_config_json_has_both_namespaces_and_no_secrets():
@@ -98,9 +103,30 @@ def test_compose_yaml_parses_with_required_services():
     assert services["postgres"]["image"] == "pgvector/pgvector:pg16"
 
 
-def test_user_id_that_cannot_name_a_channel_is_refused_its_user_channel_not_errored():
+async def test_user_id_that_cannot_name_a_channel_is_refused_its_user_channel_not_errored():
     who = Identity(tenant_id="t1", user_id="u@x.com", roles=["member"])
-    channels = issuer().allowed_channels(who, "s1")
+    channels = await issuer().allowed_channels(who, "s1")
     assert channels and not any(".user." in c for c in channels)
     with pytest.raises(PermissionError):
-        issuer().subscription_token(who, "durable:t1.user.u@x.com", session_id=None)
+        await issuer().subscription_token(who, "durable:t1.user.u@x.com", session_id=None)
+
+
+@pytest.mark.parametrize("sessions", [StaticSessionContext(None, audience=["someone-else"]), None])
+async def test_a_non_member_gets_only_the_own_user_channel(sessions):
+    iss = issuer(sessions=sessions)
+    who = ident(["director"])
+    assert await iss.allowed_channels(who, "s1") == ["durable:t1.user.u1"]
+    assert await iss.subscription_token(who, "durable:t1.user.u1")
+    with pytest.raises(PermissionError):
+        await iss.subscription_token(who, "durable:t1.s1.transcript")
+
+
+async def test_an_audience_port_error_issues_nothing_for_the_session_but_keeps_the_own_channel():
+    class Down:
+        async def audience(self, tenant_id, session_id):
+            raise ConnectionError("down")
+
+    iss = issuer(sessions=Down())
+    with pytest.raises(ConnectionError):
+        await iss.subscription_token(ident(["director"]), "durable:t1.s1.transcript")
+    assert await iss.subscription_token(ident(["director"]), "durable:t1.user.u1")

@@ -12,6 +12,7 @@ from aiplane.agents import (
     realtime_publish,
 )
 from aiplane.core import correlation
+from aiplane.core.access import NotSessionMember
 from aiplane.core.adapters.memory import InMemoryPrincipalResolver, InMemoryToolProvider
 from aiplane.core.config import AgentsConfig
 from aiplane.core.llm import FakeLLM
@@ -34,6 +35,13 @@ def responder(route="documents", answer="Capital is adequate [E1]."):
     return fn
 
 
+MEMBERS = ["alice", "bob", "carol", "ann@example.com"]
+
+
+def sessions(context=None, audience=MEMBERS):
+    return StaticSessionContext(context, audience=audience)
+
+
 def make(cfg, *, llm=None, retriever=None, tools=None, state=None, principals=None, **kw):
     llm = llm or FakeLLM(responder())
     deps = AgentDeps(
@@ -43,7 +51,7 @@ def make(cfg, *, llm=None, retriever=None, tools=None, state=None, principals=No
         retriever=retriever or FakeRetriever(),
         principals=InMemoryPrincipalResolver(principals or {}),
         tools=tools,
-        session_context=state,
+        session_context=state if state is not None else sessions(),
         **kw,
     )
     return AgentRuntime(deps), llm, deps
@@ -64,7 +72,7 @@ def turn(msg="what is the capital position?", **kw):
     ],
 )
 async def test_keyword_rules_use_zero_model_calls(cfg, msg, route):
-    rt, llm, _ = make(cfg, state=StaticSessionContext(meeting_context(slide=4, presenter="Dana")))
+    rt, llm, _ = make(cfg, state=sessions(meeting_context(slide=4, presenter="Dana")))
     ans = await rt.handle_turn(turn(msg), ALICE)
     assert ans.route == route and ans.model_calls == 0 and llm.calls == []
 
@@ -138,7 +146,7 @@ async def test_cache_expires(cfg):
 
 
 async def test_session_context_template_answer(cfg):
-    state = StaticSessionContext(meeting_context(slide=7, slide_title="Capital plan", agenda_item_title="Item 3", presenter="Dana"))
+    state = sessions(meeting_context(slide=7, slide_title="Capital plan", agenda_item_title="Item 3", presenter="Dana"))
     rt, llm, _ = make(cfg, state=state)
     ans = await rt.handle_turn(turn("what slide are we on and who is presenting"), ALICE)
     assert "slide 7" in ans.text and "Dana" in ans.text and llm.calls == []
@@ -230,10 +238,12 @@ async def test_a_chat_answer_reaches_only_the_asker_never_the_session_chat_chann
     rt, _, _ = make(cfg, publish=realtime_publish(publisher))
     await rt.handle_turn(turn(persona_id="risk"), ALICE)
     assert [m.channel for m in publisher.messages] == ["durable:t1.user.alice"]
-    issuer = RealtimeTokenIssuer("s" * 32, policy=ChannelPolicy(role_suffixes=cfg.realtime.role_suffixes))
-    assert issuer.subscription_token(ALICE, publisher.messages[0].channel, "s1")
+    issuer = RealtimeTokenIssuer(
+        "s" * 32, policy=ChannelPolicy(role_suffixes=cfg.realtime.role_suffixes), sessions=sessions()
+    )
+    assert await issuer.subscription_token(ALICE, publisher.messages[0].channel, "s1")
     with pytest.raises(PermissionError):
-        issuer.subscription_token(BOB, publisher.messages[0].channel, "s1")
+        await issuer.subscription_token(BOB, publisher.messages[0].channel, "s1")
 
 
 async def test_old_turns_are_summarised_only_past_the_token_threshold(cfg):
@@ -285,13 +295,13 @@ async def test_long_task_job_request_passes_the_correlation_id_through(cfg):
 
 
 async def test_session_context_answers_only_what_was_asked_and_says_what_is_missing(cfg):
-    rt, _, _ = make(cfg, state=StaticSessionContext(meeting_context(slide=7, slide_title="Capital plan")))
+    rt, _, _ = make(cfg, state=sessions(meeting_context(slide=7, slide_title="Capital plan")))
     ans = await rt.handle_turn(turn("who is presenting"), ALICE)
     assert ans.text == "No presenter is set." and ans.grounded
 
 
 async def test_session_context_and_recent_text_reach_the_answer_prompt(cfg):
-    state = StaticSessionContext(meeting_context(agenda_item_title="Item 3", recent_transcript="we were saying"))
+    state = sessions(meeting_context(agenda_item_title="Item 3", recent_transcript="we were saying"))
     rt, llm, _ = make(cfg, state=state)
     await rt.handle_turn(turn(persona_id="risk"), ALICE)
     prompt = llm.calls[0]["messages"][1].content
@@ -316,3 +326,39 @@ async def test_a_user_id_that_names_no_channel_still_gets_and_keeps_the_answer(c
     assert [t.role for t in state.turns] == ["user", "assistant"]
     assert "t1" in caplog.text and "s1" in caplog.text
     assert "Capital" not in caplog.text and "ann@example.com" not in caplog.text
+
+
+async def test_a_non_member_is_refused_before_anything_happens(cfg):
+    class Recording(StaticSessionContext):
+        reads = 0
+
+        async def current(self, tenant_id, session_id):
+            self.reads += 1
+            return self.context
+
+    state = Recording(meeting_context(slide=4), audience=["alice"])
+    published = []
+
+    async def publish(suffix, type, payload):
+        published.append(type)
+
+    budget = SessionBudget(1_000_000)
+    rt, llm, deps = make(cfg, state=state, publish=publish, budget=budget)
+    question = turn(persona_id="risk")
+    await rt.handle_turn(question, ALICE)  # primes the answer cache
+    before = (len(llm.calls), budget.used("t1", "s1"), state.reads, len(published), len(deps.retriever.requests))
+    for t in (question, turn("who is presenting"), turn("regenerate insights please")):
+        with pytest.raises(NotSessionMember):
+            await rt.handle_turn(t, BOB)  # same principals as alice, so the cache would hit
+    assert (len(llm.calls), budget.used("t1", "s1"), state.reads, len(published), len(deps.retriever.requests)) == before
+    assert (await deps.conversations.load("t1", "bob", "c1")).turns == []
+
+
+async def test_a_session_turn_without_a_session_context_is_refused_and_others_are_unchanged(cfg):
+    rt, llm, deps = make(cfg)
+    deps.session_context = None
+    with pytest.raises(NotSessionMember):
+        await rt.handle_turn(turn(persona_id="risk"), ALICE)
+    assert llm.calls == []
+    answer = await rt.handle_turn(ChatTurn(conversation_id="c1", message="capital?", persona_id="risk"), ALICE)
+    assert answer.grounded

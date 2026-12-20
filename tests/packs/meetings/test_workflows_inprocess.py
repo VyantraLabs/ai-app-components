@@ -44,7 +44,7 @@ AGENDA_ITEMS = [
 
 
 def agenda_input(**kw):
-    return ExtractOrGenerateInput(tenant_id=TENANT, artifact_type="agenda", spec=AGENDA, **kw)
+    return ExtractOrGenerateInput(tenant_id=TENANT, artifact_type="agenda", spec=AGENDA, **{"user_id": "u1", **kw})
 
 
 def insights_input(**kw):
@@ -218,7 +218,7 @@ async def test_progress_events_use_job_subjects(monkeypatch, acts, stack):
 # ------------------------------------------------------------------ minutes
 
 def minutes_input(**kw):
-    base = {"tenant_id": TENANT, "session_id": SESSION, "artifact_type": "minutes",
+    base = {"tenant_id": TENANT, "session_id": SESSION, "user_id": "u1", "artifact_type": "minutes",
             "spec": MINUTES.model_copy(update={"wait_s": 60}), "items": [
         {"id": "1", "title": "Budget", "start_ms": 0, "end_ms": 4000},
         {"id": "2", "title": "Risk", "start_ms": 4001, "end_ms": 9000},
@@ -330,6 +330,51 @@ async def test_a_session_job_without_an_audience_fails_and_does_nothing(monkeypa
     assert set(shim.attempts) == {"resolve_audience", "publish_progress"}
     assert stack.llm.calls == [] and stack.results.artifacts == [] and stack.ingestor.parsed == []
     assert subjects(stack, "failed")[-1]["detail"]["reason"] == "no_audience"
+
+
+@pytest.mark.parametrize(("workflow", "job"), [
+    (ExtractOrGenerateWorkflow, agenda_job),
+    (MapReduceWorkflow, insights_input),
+    (PerItemWorkflow, minutes_job),
+])
+@pytest.mark.parametrize("requester", ["outsider", ""])
+async def test_a_requester_outside_the_audience_gets_nothing(monkeypatch, acts, stack, workflow, job, requester):
+    shim = install(monkeypatch, acts, "t1:job:k")
+    stack.transcripts.segments = [segment("s1", "Approve budget", start=0, end=3000)]
+    wf = workflow()
+    res = await wf.run(job().model_copy(update={"user_id": requester}))
+    assert res.state == "failed"
+    assert [(i.item_id, i.state, i.error) for i in wf.status().items] == [
+        ("audience", "failed", "requester_not_in_audience")]
+    assert set(shim.attempts) == {"resolve_audience", "publish_progress"}
+    assert stack.llm.calls == [] and stack.results.artifacts == [] and stack.ingestor.parsed == []
+    assert subjects(stack, "failed")[-1]["detail"]["reason"] == "requester_not_in_audience"
+
+
+async def test_a_history_from_before_the_requester_check_replays_the_old_branch(monkeypatch, acts, stack):
+    shim = install(monkeypatch, acts, "t1:agenda:k")
+    shim.patched = lambda patch_id: False
+    res = await ExtractOrGenerateWorkflow().run(agenda_job().model_copy(update={"user_id": "outsider"}))
+    assert res.state == "completed"
+
+
+async def test_a_translation_job_never_stores_under_an_id_the_caller_picked(monkeypatch, acts, stack):
+    install(monkeypatch, acts, "t1:translation:k")
+    session_art = Artifact(artifact_id="art_victim", tenant_id=TENANT, session_id=SESSION, type="insights",
+                           content={"insights": [{"title": "theirs", "body": "b"}]})
+    await TranslateWorkflow().run(TranslateInput(
+        tenant_id=TENANT, artifacts=[session_art], language="fr", audience=list(AUDIENCE), user_id="u1"))
+    [victim] = stack.results.artifacts  # a parent job's translation of the session's artifact
+    mine = session_art.model_copy(update={"session_id": None})
+    ids = []
+    for tenant, user in ((TENANT, "u2"), (TENANT, "u3"), ("t2", "u2")):
+        wf = TranslateWorkflow()
+        res = await wf.run(TranslateInput(tenant_id=tenant, language="fr", user_id=user,
+                                          artifacts=[mine.model_copy(update={"tenant_id": tenant})]))
+        assert res.state == "completed" and wf.status().result_refs == res.artifact_ids
+        assert res.artifact_ids == [stack.results.artifacts[-1].artifact_id]
+        ids += res.artifact_ids
+    assert len({victim.artifact_id, *ids}) == 4
 
 
 async def test_documents_the_audience_may_not_read_are_dropped_before_parsing(monkeypatch, acts, stack):

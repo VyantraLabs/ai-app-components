@@ -44,7 +44,7 @@ async def test_a_config_only_pack_produces_an_artifact(monkeypatch):
     stack.deps.principals = InMemoryPrincipalResolver({})
     acts = GenflowActivities(stack.deps)
     temporal = FakeTemporalClient()
-    app = create_app(temporal, InMemoryTokenVerifier({"tok": WHO}), cfg)
+    app = create_app(temporal, InMemoryTokenVerifier({"tok": WHO}), cfg, stack.deps.session_context)
     body = {
         "type": "case_notes", "idempotency_key": "k",
         "inputs": {

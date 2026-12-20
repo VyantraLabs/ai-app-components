@@ -21,9 +21,9 @@ configuration (a domain pack supplies `realtime.role_suffixes`).
 
 ## Library
 
-- `RealtimeTokenIssuer(secret, ttl_s=900, clock)`: `connection_token(identity)` (HS256, `sub`, `iat`, `exp`),
-  `allowed_channels(identity, session_id)`, `subscription_token(identity, channel, session_id=None)`
-  (claims `sub`, `channel`, `iat`, `exp`; `PermissionError` outside tenant or policy). The host's login or
+- `RealtimeTokenIssuer(secret, ttl_s=900, clock, policy, sessions=...)`: `connection_token(identity)` (HS256, `sub`, `iat`, `exp`),
+  `await allowed_channels(identity, session_id)`, `await subscription_token(identity, channel, session_id=None)`
+  (claims `sub`, `channel`, `iat`, `exp`; `PermissionError` outside tenant, policy or session membership). The host's login or
   host's session-join endpoint calls these and returns tokens plus the channel list. Ids containing `. : * > #` or spaces are rejected by `core.events`.
 - `RealtimePublisher(api_url, api_key, transport=None)`: `publish`, `publish_durable`, `publish_ephemeral`,
   `notify_user`. Each publish wraps the payload in an `Envelope`, sends `POST {api_url}/api/publish` with the
