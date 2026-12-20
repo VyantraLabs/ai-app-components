@@ -104,5 +104,5 @@ async def test_jobwatch_records_each_requester_once_with_a_week_long_expiry():
     await remember(Identity(tenant_id="t2", user_id="u9"), JOB_ID, None)
     assert await lookup("t1", JOB_ID) == ["u1", "u2"]
     assert await lookup("t2", JOB_ID) == ["u9"] and await lookup("t3", JOB_ID) == []
-    assert 0 < await redis_client.ttl(f"aiplane:jobwatch:t1:{JOB_ID}") <= jobwatch.TTL_S
+    assert 0 < await redis_client.ttl(jobwatch._key("t1", JOB_ID)) <= jobwatch.TTL_S
 

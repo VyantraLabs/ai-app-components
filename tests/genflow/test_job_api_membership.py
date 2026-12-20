@@ -10,6 +10,7 @@ import pytest
 import redis.exceptions
 from conftest import ROOT
 from fake_temporal import FakeTemporalClient
+from redis.crc import key_slot
 
 from aiplane.agents import StaticSessionContext
 from aiplane.core.adapters.memory import InMemoryTokenVerifier
@@ -264,3 +265,16 @@ async def test_an_empty_user_id_owns_no_job_without_a_session(api, temporal):
         for method, path, kw in steer(JID):
             refused(await call("nameless", method, path, **kw), 404, "job not found")
     assert temporal.workflows[JID]["signals"] == []
+
+
+@pytest.mark.parametrize("tenant", ["t1", "}t", "{}", ""])  # ids are opaque, braces included
+async def test_both_job_watch_keys_share_a_cluster_slot(tenant):
+    keys = []
+
+    class Redis:
+        async def eval(self, script, numkeys, *args):
+            keys.extend(args[:numkeys])
+
+    await jobwatch.remember(Redis())(Identity(tenant_id=tenant, user_id="u1"), f"{tenant}:agenda:k", "a" * 32)
+    assert len(keys) == 2 and all(f":{tenant}:" in k for k in keys)
+    assert len({key_slot(k.encode()) for k in keys}) == 1

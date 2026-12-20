@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from ..core.models import Identity
+from ..core.models import Identity, content_hash
 
 TTL_S = 7 * 24 * 3600
 
@@ -26,7 +26,9 @@ redis.call('EXPIRE', KEYS[2], ARGV[3])
 
 
 def _key(tenant_id: str, job_id: str) -> str:
-    return f"aiplane:jobwatch:{tenant_id}:{job_id}"
+    # The hash tag puts this key and its ":start" sibling in one Redis Cluster slot. It is a digest
+    # because an opaque id holding braces would otherwise change which part is hashed.
+    return f"aiplane:jobwatch:{{{content_hash(tenant_id, job_id)[:32]}}}:{tenant_id}:{job_id}"
 
 
 def remember(redis: Any) -> Callable[[Identity, str, str | None], Awaitable[None]]:

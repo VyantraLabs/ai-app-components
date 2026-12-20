@@ -11,6 +11,7 @@ from aiplane.agents import (
     StaticSessionContext,
     realtime_publish,
 )
+from aiplane.agents.ports import ConversationTurn
 from aiplane.core import correlation
 from aiplane.core.access import NotSessionMember
 from aiplane.core.adapters.memory import InMemoryPrincipalResolver, InMemoryToolProvider
@@ -410,3 +411,15 @@ async def test_callers_without_a_user_id_share_no_cached_answer(cfg):
     t = turn(persona_id="risk").model_copy(update={"session_id": None})
     await rt.handle_turn(t, nameless)
     assert (await rt.handle_turn(t, nameless)).cached is False and len(llm.calls) == 2
+
+
+async def test_callers_without_a_user_id_keep_no_conversation_history(cfg):
+    rt, llm, _ = make(cfg)
+    rt.deps.recent_token_threshold, rt.deps.keep_recent_turns = 0, 0  # would summarise at once
+    nameless = Identity(tenant_id="t1", user_id="")
+    t = turn(persona_id="risk").model_copy(update={"session_id": None})
+    await rt.deps.conversations.append("t1", "", t.conversation_id, [ConversationTurn(role="user", content="SECRET")])
+    await rt.handle_turn(t, nameless)
+    state = await rt.deps.conversations.load("t1", "", t.conversation_id)
+    assert [x.content for x in state.turns] == ["SECRET"] and not state.summary
+    assert len(llm.calls) == 1 and "SECRET" not in str(llm.calls)

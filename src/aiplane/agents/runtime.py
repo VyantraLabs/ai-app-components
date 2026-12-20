@@ -135,7 +135,11 @@ class AgentRuntime:
             return await self._finish(turn, identity, hit, on_token)
 
         decision = await self.router.route(turn, identity)
-        state = await d.conversations.load(identity.tenant_id, identity.user_id, turn.conversation_id)
+        # callers without an id would share one history, so none is read or kept for them
+        state = (
+            await d.conversations.load(identity.tenant_id, identity.user_id, turn.conversation_id)
+            if identity.user_id else ConversationState()
+        )
         calls = decision.model_calls
         if decision.route == "session_context":
             answer = await self._session_context(turn, identity)
@@ -311,6 +315,8 @@ class AgentRuntime:
             except Exception:  # noqa: BLE001  the answer is still returned and kept
                 # no traceback: its text can quote the user id or the answer
                 log.warning("chat answer not published tenant=%s session=%s", identity.tenant_id, turn.session_id)
+        if not identity.user_id:
+            return answer
         await self.deps.conversations.append(
             identity.tenant_id,
             identity.user_id,
@@ -324,6 +330,8 @@ class AgentRuntime:
 
     async def _maybe_summarise(self, turn: ChatTurn, identity: Identity) -> int:
         d = self.deps
+        if not identity.user_id:
+            return 0
         full = await d.conversations.load(identity.tenant_id, identity.user_id, turn.conversation_id)
         pending = full.turns[full.summarised_turns :]
         if sum(self.counter.count(t.content) for t in pending) <= d.recent_token_threshold:
