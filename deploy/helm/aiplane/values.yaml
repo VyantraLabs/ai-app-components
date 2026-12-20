@@ -30,15 +30,16 @@ config:
   workerGracefulShutdownBulkS: 570          # must stay below components.worker-bulk.terminationGracePeriodSeconds
   workerGracefulShutdownIngestS: 570        # must stay below components.worker-ingest.terminationGracePeriodSeconds
   # Limits for parsing one document, in a child process. parseMemoryMib x parseSlots + 1024 must fit
-  # the memory limit of worker-parse and worker-ingest; parseTimeoutS + 20 must stay below
+  # the memory limit of worker-parse; parseTimeoutS + 20 must stay below
   # components.worker-parse.terminationGracePeriodSeconds.
-  # Each child is sandboxed (seccomp; Landlock too when parseSlots > 1, a token file or /var/run/secrets
-  # is present). The pod must allow the seccomp and landlock syscalls (the runtime default profile does)
+  # Only worker-parse parses. Each child is sandboxed (seccomp; Landlock too when parseSlots > 1, a token
+  # file or /var/run/secrets is present, which never holds for worker-parse itself).
+  # The pod must allow the seccomp and landlock syscalls (the runtime default profile does)
   # and needs libseccomp.so.2; production workers refuse to start if the sandbox cannot be installed.
   parseTimeoutS: 180
   parseMemoryMib: 3072
   parseSlots: 1
-  parseThreads: 2         # model threads; keep equal to the CPU request of worker-parse and worker-ingest
+  parseThreads: 2         # model threads; keep equal to the CPU request of worker-parse
   sourceAdminRoles: ""    # comma-separated roles that may schedule sources with assigned access (job API)
   # Connector secrets. Empty means `env`: add AIPLANE_SECRET_<REF> entries to a component's secretEnv.
   # Any other store also needs the `vaults` extra in that image. A public vault endpoint is covered by
@@ -262,15 +263,15 @@ components:
   worker-ingest:
     enabled: true
     kind: worker
-    image: aiplane-worker-parse
+    image: aiplane-worker
     module: aiplane.services.worker
     args: [ingest]
     port: 8081
     replicas: 1
     terminationGracePeriodSeconds: 600
     resources:
-      requests: {cpu: 2, memory: 4Gi}
-      limits: {cpu: 2, memory: 4Gi}
+      requests: {cpu: 500m, memory: 1536Mi}   # parses nothing since T51: no Docling, no models
+      limits: {cpu: 1, memory: 1536Mi}
     mounts: [platformConfig, hostPorts, rateLimits, connectors]
     egress: [postgres, redis, temporal, nats, gateway, hostApi, connectors]
     secretEnv: *workerSecrets

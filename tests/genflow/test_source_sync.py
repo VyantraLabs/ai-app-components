@@ -121,6 +121,18 @@ async def test_activity_turns_a_refusal_into_a_non_retryable_error():
     assert "not_authorised" in str(err.value)
 
 
+async def test_a_run_from_before_per_item_sync_fails_clearly_on_an_image_without_docling(monkeypatch):
+    import importlib.util
+
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "docling" else real(name, *a))
+    syncer = ScriptedSyncer(SyncOutcome(counts={"ingested": 1}))
+    with pytest.raises(ApplicationError) as err:
+        await ActivityEnvironment().run(SourceSyncActivities(syncer).sync_source, TENANT, "s1")
+    assert err.value.non_retryable and err.value.type == "SyncRefused" and "restart" in str(err.value)
+    assert syncer.calls == 0
+
+
 async def test_activity_lets_other_errors_through_for_retry():
     acts = SourceSyncActivities(ScriptedSyncer(ConnectionError("upstream down")))
     with pytest.raises(ConnectionError):

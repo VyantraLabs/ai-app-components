@@ -123,9 +123,9 @@ async def build(settings: Settings, pool: str, *, temporal: Client | None = None
         raise SettingsError(f"unknown worker pool {pool!r}; choose one of {', '.join(POOLS)}")
     if settings.mode == "production":
         settings.require(*REQUIRED)
-    if {INGEST_QUEUE, PARSE_QUEUE} & set(POOLS[pool]) and importlib.util.find_spec("docling") is None:
+    if PARSE_QUEUE in POOLS[pool] and importlib.util.find_spec("docling") is None:
         raise SettingsError(f"pool {pool!r} parses documents and this image has no docling; use the aiplane-worker-parse image")
-    if {INGEST_QUEUE, PARSE_QUEUE} & set(POOLS[pool]) and settings.mode == "production":
+    if PARSE_QUEUE in POOLS[pool] and settings.mode == "production":
         await _require_parse_sandbox(settings)
     res = Resources(settings)
     async with compose.closes_on_error(res):

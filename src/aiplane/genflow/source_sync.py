@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib.util
 import json
 from collections.abc import Awaitable
 from datetime import timedelta
@@ -152,6 +153,11 @@ class SourceSyncActivities:
 
     @activity.defn
     async def sync_source(self, tenant_id: str, source_id: str) -> SyncOutcome:
+        if importlib.util.find_spec("docling") is None:  # a run from before T51 on a pod that cannot parse
+            raise ApplicationError(
+                "sync refused: this run predates per-item sync and this pod cannot parse; restart the sync",
+                type="SyncRefused", non_retryable=True,
+            )
         task = asyncio.ensure_future(self._syncer.sync(tenant_id, source_id))
         try:
             while not task.done():

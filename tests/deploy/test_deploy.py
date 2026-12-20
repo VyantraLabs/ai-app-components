@@ -169,7 +169,7 @@ def test_the_parsing_image_is_used_by_exactly_the_pools_that_parse():
     images = {name: c["image"] for name, c in VALUES["components"].items() if c["module"] == "aiplane.services.worker"}
     assert images == {
         "worker-interactive": "aiplane-worker", "worker-bulk": "aiplane-worker",
-        "worker-ingest": "aiplane-worker-parse", "worker-parse": "aiplane-worker-parse",
+        "worker-ingest": "aiplane-worker", "worker-parse": "aiplane-worker-parse",
     }
     assert "parsing" not in build_lines()["worker"] and "parsing" in build_lines()["worker-parse"]
 
@@ -490,18 +490,23 @@ def test_the_parse_worker_holds_only_what_parsing_needs():
     assert parse["terminationGracePeriodSeconds"] == 240 > VALUES["config"]["parseTimeoutS"] + 20
 
 
-@pytest.mark.parametrize("name", ["worker-parse", "worker-ingest"])
-def test_parse_memory_fits_every_pod_that_parses(name):
+def test_parse_memory_fits_the_pod_that_parses():
     config = VALUES["config"]
-    component = VALUES["components"][name]
+    component = VALUES["components"]["worker-parse"]
     needed = config["parseMemoryMib"] * config["parseSlots"] + 1024
     assert needed <= mib(component["resources"]["limits"]["memory"])
     assert component["resources"]["requests"]["memory"] == "4Gi"
 
 
-@pytest.mark.parametrize("name", ["worker-parse", "worker-ingest"])
-def test_parsing_uses_as_many_threads_as_its_pod_has_cpus(name):
-    resources = VALUES["components"][name]["resources"]
+def test_the_ingest_pod_parses_nothing_so_it_is_small():
+    resources = VALUES["components"]["worker-ingest"]["resources"]
+    assert mib(resources["limits"]["memory"]) <= 1536 < mib(VALUES["components"]["worker-parse"]["resources"]["limits"]["memory"])
+    assert resources["requests"]["memory"] == resources["limits"]["memory"]
+    assert resources["requests"]["cpu"] == "500m" and resources["limits"]["cpu"] == 1
+
+
+def test_parsing_uses_as_many_threads_as_its_pod_has_cpus():
+    resources = VALUES["components"]["worker-parse"]["resources"]
     assert VALUES["config"]["parseThreads"] == resources["requests"]["cpu"] == resources["limits"]["cpu"] == 2
     text = (CHART / "templates" / "configmaps.yaml").read_text()
     block = text.split(".Values.config.parseThreads }}", 1)[1].split("{{- end }}")[0]

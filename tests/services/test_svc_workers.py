@@ -144,14 +144,14 @@ def without_docling(monkeypatch):
     monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "docling" else real(name, *a))
 
 
-@pytest.mark.parametrize("pool", ["parse", "ingest", "all"])
+@pytest.mark.parametrize("pool", ["parse", "all"])
 async def test_a_pool_that_parses_refuses_an_image_without_docling(dev_settings, monkeypatch, pool):
     without_docling(monkeypatch)
     with pytest.raises(SettingsError, match="docling"):
         await worker.build(dev_settings(), pool, temporal=FakeTemporalClient())
 
 
-@pytest.mark.parametrize("pool", ["interactive", "bulk"])
+@pytest.mark.parametrize("pool", ["interactive", "bulk", "ingest"])
 async def test_a_pool_that_does_not_parse_starts_without_docling(dev_settings, monkeypatch, pool):
     without_docling(monkeypatch)
     monkeypatch.setattr("aiplane.genflow.worker.Worker", lambda *a, **k: None)
@@ -429,7 +429,7 @@ async def test_production_accepts_seccomp_alone_unless_landlock_is_required(dev_
     await worker._require_parse_sandbox(dev_settings())
 
 
-@pytest.mark.parametrize("pool, probed", [("parse", True), ("ingest", True), ("all", True), ("bulk", False)])
+@pytest.mark.parametrize("pool, probed", [("parse", True), ("ingest", False), ("all", True), ("bulk", False)])
 async def test_only_production_pools_that_parse_run_the_probe(dev_settings, monkeypatch, pool, probed):
     calls = []
 
