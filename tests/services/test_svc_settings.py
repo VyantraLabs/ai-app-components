@@ -76,7 +76,14 @@ def test_parse_limits_come_from_the_environment():
     assert (s.parse_timeout_s, s.parse_memory_mib, s.parse_slots) == (1.5, 2048, 2)
 
 
-@pytest.mark.parametrize("name", ["AIPLANE_PARSE_TIMEOUT_S", "AIPLANE_PARSE_MEMORY_MIB", "AIPLANE_PARSE_SLOTS"])
+def test_source_sync_concurrency_defaults_to_four_and_comes_from_the_environment():
+    assert load_settings({}).source_sync_concurrency == 4
+    assert load_settings({"AIPLANE_SOURCE_SYNC_CONCURRENCY": "9"}).source_sync_concurrency == 9
+
+
+@pytest.mark.parametrize("name", [
+    "AIPLANE_PARSE_TIMEOUT_S", "AIPLANE_PARSE_MEMORY_MIB", "AIPLANE_PARSE_SLOTS", "AIPLANE_SOURCE_SYNC_CONCURRENCY",
+])
 @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
 def test_parse_limits_must_be_positive(name, value):
     with pytest.raises(SettingsError, match=name):

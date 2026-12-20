@@ -21,7 +21,7 @@ import uuid
 from collections.abc import Callable
 
 from aiplane.core.access import NOBODY
-from aiplane.core.models import DocumentBlob, Identity
+from aiplane.core.models import DocumentTree, Identity
 
 from ..parsing import ParseLimitExceeded
 from ..service import RetrievalService
@@ -32,13 +32,23 @@ from .models import (
     DEFAULT_MAX_ITEMS,
     AccessInfo,
     ItemResult,
+    PlannedItem,
     RegisteredSource,
     SourceIngestReport,
     SourceItem,
     SourceRef,
+    SyncFinish,
+    SyncPlan,
     doc_id_for,
 )
 from .registry import ItemState, SourceStore
+from .staging import (
+    InMemoryStagingStore,
+    StagedDoc,
+    StagingRow,
+    SyncStagingStore,
+    row_blob,
+)
 
 log = logging.getLogger(__name__)
 
@@ -71,6 +81,7 @@ class SourceService:
         intake: IntakePolicy,
         clock: Callable[[], float] = time.time,
         id_factory: Callable[[], str] = lambda: "source_" + uuid.uuid4().hex[:24],
+        staging: SyncStagingStore | None = None,
     ):
         self._retrieval = retrieval
         self._adapters = adapters
@@ -79,6 +90,7 @@ class SourceService:
         self._intake = intake
         self._clock = clock
         self._new_id = id_factory
+        self._staging = staging or InMemoryStagingStore()
 
     # ------------------------------------------------------------ lookups
 
@@ -87,6 +99,13 @@ class SourceService:
         if source is None or source.tenant_id != identity.tenant_id:
             raise KeyError(source_id)
         return source
+
+    async def _live(self, source_id: str, identity: Identity) -> RegisteredSource | None:
+        """None when the source was removed under a running step."""
+        try:
+            return await self.get(source_id, identity)
+        except KeyError:
+            return None
 
     async def list(self, identity: Identity) -> list[RegisteredSource]:
         return await self._store.list_sources(identity.tenant_id)
@@ -135,6 +154,9 @@ class SourceService:
         await self._store.mark_removing(source.tenant_id, source.source_id)
         for state in await self._store.list_items(source.tenant_id, source.source_id):
             await self._retrieval.delete_document(source.tenant_id, state.doc_id)
+        for doc_id in await self._staging.doc_ids(source.tenant_id, source.source_id):
+            await self._retrieval.delete_document(source.tenant_id, doc_id)  # a run's half-indexed item
+        await self._staging.drop(source.tenant_id, source.source_id)
         await self._store.delete_source(source.tenant_id, source.source_id)
 
     # ------------------------------------------------------------ access
@@ -182,91 +204,44 @@ class SourceService:
 
     # ------------------------------------------------------------ item pipeline
 
-    async def _index_item(
-        self, source: RegisteredSource, item: SourceItem, identity: Identity, user_token: str | None,
-        report: SourceIngestReport,
-    ) -> ItemResult:
-        ref = source.ref
-        prior = await self._store.get_item(source.tenant_id, source.source_id, item.item_key)
-        try:
-            if why := await self._stopped(source):
-                return self._held(item.item_key, why, item.name)
-            blob = await self._adapter(ref).fetch(item, ref, identity, user_token)
-            doc_id = doc_id_for(source.tenant_id, source.source_id, item.item_key)
-            blob = blob.model_copy(update={
-                "tenant_id": source.tenant_id, "doc_id": doc_id,
-                "media_type": sniff_media_type(blob.data, blob.filename),
-                "collection_id": ref.collection_id,
-            })
-            decision = await self._intake.check(blob)
-            if not decision.ok:
-                return await self._reject(source, item, prior, doc_id, decision.reason)
-            acl = await self._effective_acl(source, item, identity, user_token, report)
-            if why := await self._stopped(source):
-                return self._held(item.item_key, why, item.name)
-            try:
-                await self._retrieval.ingest(self._with_acl(blob, acl))
-                written = await self._store.put_item(source.tenant_id, source.source_id, ItemState(
-                    item_key=item.item_key, doc_id=doc_id, etag=item.etag, principals=acl, item=item,
-                ))
-                if not written:  # removed while indexing: take the document out again
-                    await self._retrieval.delete_document(source.tenant_id, doc_id)
-                    return self._held(item.item_key, "removed", item.name)
-            except ParseLimitExceeded as e:
-                return await self._reject(source, item, prior, doc_id, e.reason)
-            except BaseException:  # cancellation too: the document may be (partly) indexed
-                if await self._stopped(source) == "removed":
-                    await self._retrieval.delete_document(source.tenant_id, doc_id)
-                raise
-            return ItemResult(item_key=item.item_key, name=item.name, status="ingested")
-        except Exception as e:  # noqa: BLE001 - per-item isolation, reported not raised
-            log.warning("source %s item %s failed: %s", source.source_id, item.item_key, type(e).__name__)
-            return ItemResult(item_key=item.item_key, name=item.name, status="failed", detail=type(e).__name__)
-
     async def _reject(
-        self, source: RegisteredSource, item: SourceItem, prior: ItemState | None, doc_id: str, reason: str
+        self, source: RegisteredSource, owner: str, row: StagingRow, prior: ItemState | None, reason: str
     ) -> ItemResult:
+        item = row.item
+        assert item is not None
         if why := await self._stopped(source):
-            return self._held(item.item_key, why, item.name)
-        if prior is not None:  # do not keep serving content that no longer passes
-            await self._retrieval.delete_document(source.tenant_id, doc_id)
+            return await self._settle(source, owner, row, self._held(item.item_key, why, item.name))
+        # Settle first: a write that fails means another run owns the source and its version stays.
+        # shortcut: a crash between this write and the deletion leaves the old version served until
+        # the next sync changes that item; closing it needs a "rejecting" row state.
+        if not await self._write(
+            source, owner, row, status="rejected", result="rejected", data=None, tree=None, reject_reason=reason
+        ):
+            return self._held(item.item_key, "superseded", item.name)
+        if prior is not None and await self._staging.owns(source.tenant_id, source.source_id, owner):
+            # shortcut: a takeover between this check and the delete still deletes; PostgreSQL has no
+            # transaction spanning the index and the store. Close it with a "rejecting" row state.
+            # do not keep serving content that no longer passes
+            await self._retrieval.delete_document(source.tenant_id, row.doc_id)
             await self._store.delete_item(source.tenant_id, source.source_id, item.item_key)
         return ItemResult(item_key=item.item_key, name=item.name, status="rejected", detail=reason)
 
-    @staticmethod
-    def _with_acl(blob: DocumentBlob, acl: list[str]) -> DocumentBlob:
-        return blob.model_copy(update={"acl_principals": acl})
+    async def _discard(self, source: RegisteredSource, row: StagingRow, why: str) -> None:
+        """Take out a document this run indexed but did not record."""
+        if why == "removed":  # remove() keeps the item rows until its last step, so they prove nothing
+            await self._retrieval.delete_document(source.tenant_id, row.doc_id)
+        elif why == "frozen":
+            await self._drop_orphans(source.tenant_id, [StagedDoc(source_id=source.source_id, item_key=row.item_key, doc_id=row.doc_id)])
+        # "superseded": the new owner's plan stages this item again and overwrites the same doc_id; a delete
+        # here would also take chunks the new owner indexed and has not recorded yet (its put_item would
+        # then succeed with no document). shortcut: the only cost is an orphan if the new run is frozen
+        # before it records the item; closing it needs a sweep of documents without an item row.
 
-    async def _delete_item(self, source: RegisteredSource, key: str) -> ItemResult:
-        try:
-            if why := await self._stopped(source):
-                return self._held(key, why)
-            state = await self._store.get_item(source.tenant_id, source.source_id, key)
-            if state is not None:
-                await self._retrieval.delete_document(source.tenant_id, state.doc_id)
-                await self._store.delete_item(source.tenant_id, source.source_id, key)
-            return ItemResult(item_key=key, name=state.item.name if state else "", status="deleted")
-        except Exception as e:  # noqa: BLE001 - per-item isolation, reported not raised
-            return ItemResult(item_key=key, status="failed", detail=type(e).__name__)
-
-    async def _refresh_access(
-        self, source: RegisteredSource, state: ItemState, identity: Identity, user_token: str | None,
-        report: SourceIngestReport,
-    ) -> ItemResult | None:
-        """Re-read who may open an item whose content did not change. When the list changed,
-        the document is re-indexed so the new ACL is stored (embeddings are reused by content
-        hash). A failed access read keeps the previous ACL and is reported: it never widens."""
-        try:
-            acl = await self._effective_acl(source, state.item, identity, user_token, report)
-        except Exception as e:  # noqa: BLE001 - per-item isolation, reported not raised
-            return ItemResult(item_key=state.item_key, name=state.item.name, status="failed", detail=type(e).__name__)
-        if sorted(acl) == sorted(state.principals):
-            return None
-        # Follow-up optimisation: a store-level `set_acl` would avoid fetching the bytes again.
-        result = await self._index_item(source, state.item, identity, user_token, report)
-        if result.status == "ingested":
-            return ItemResult(item_key=state.item_key, name=state.item.name, status="access_updated")
-        return result
+    async def _drop_orphans(self, tenant_id: str, docs: list[StagedDoc]) -> None:
+        """Delete documents that were indexed but never recorded: nothing else refers to them."""
+        for doc in docs:
+            if await self._store.get_item(tenant_id, doc.source_id, doc.item_key) is None:
+                await self._retrieval.delete_document(tenant_id, doc.doc_id)
 
     def _fill(self, source_id: str, items: list[SourceItem]) -> list[SourceItem]:
         return [i.model_copy(update={"source_id": source_id}) for i in items]
@@ -283,21 +258,269 @@ class SourceService:
             log.info("no baseline cursor for %s: %s", source.source_id, type(e).__name__)
             return None
 
-    async def _finish(self, source: RegisteredSource, report: SourceIngestReport, cursor: str | None) -> None:
-        if why := await self._stopped(source):
-            report.frozen = why == "frozen"
-            return
-        failed = report.count("failed") > 0
-        advance = not failed and cursor is not None
-        if advance:
-            source.cursor = cursor
-        source.last_sync_at = self._clock()
-        source.status = "degraded" if failed else "active"
-        if await self._store.update_source(source):
-            report.cursor_stored = advance
 
-    def _frozen_report(self, source: RegisteredSource) -> SourceIngestReport:
-        return SourceIngestReport(source_id=source.source_id, frozen=True)
+    # ------------------------------------------------------------ run steps
+    # plan, next_items, stage, commit and finish take the run's `owner` (a workflow id). After
+    # another run took the source over, or after remove, they change nothing.
+
+    async def plan(
+        self, source_id: str, identity: Identity, owner: str, user_token: str | None = None, *, full: bool = False
+    ) -> SyncPlan:
+        """Decide what a sync must do and record it as staging rows. `full=True` re-resolves."""
+        return (await self._plan(source_id, identity, owner, user_token, full=full, reconcile=True))[0]
+
+    async def _plan(
+        self, source_id: str, identity: Identity, owner: str, user_token: str | None, *, full: bool, reconcile: bool,
+    ) -> tuple[SyncPlan, list[ItemResult]]:
+        """`reconcile=False` is `ingest`: resolve only, no deletions, no access refresh."""
+        source = await self.get(source_id, identity)
+        if source.status == "removing":
+            return SyncPlan(status="removed"), []
+        if source.frozen_at is not None:
+            return SyncPlan(status="frozen"), []
+        rows, warnings, cursor = await self._rows(source, identity, user_token, full, reconcile)
+        now = self._clock()  # stamped on the rows: a run is swept as stale by its newest row
+        dropped = await self._staging.begin(
+            source.tenant_id, source_id, owner, cursor, [r.model_copy(update={"updated_at": now}) for r in rows.values()], now
+        )
+        if dropped is None:
+            return SyncPlan(status="removed"), []
+        await self._drop_orphans(source.tenant_id, dropped)  # indexed but never committed
+        unchanged = [
+            ItemResult(item_key=r.item_key, name=r.item.name if r.item else "", status="unchanged")
+            for r in rows.values() if r.status == "done"
+        ]
+        todo = len(rows) - len(unchanged)
+        return SyncPlan(status="planned", count=todo, warnings=warnings), unchanged
+
+    async def _rows(
+        self, source: RegisteredSource, identity: Identity, user_token: str | None, full: bool, reconcile: bool
+    ) -> tuple[dict[str, StagingRow], list[str], str | None]:
+        ref, sid = source.ref, source.source_id
+        adapter = self._adapter(ref)
+        known = {s.item_key: s for s in await self._store.list_items(source.tenant_id, sid)}
+        refresh = reconcile and ref.access_mode != "assigned"
+        rows: dict[str, StagingRow] = {}
+        touched: set[str] = set()
+        warnings: list[str] = []
+
+        def consider(item: SourceItem) -> None:
+            state = known.get(item.item_key)
+            doc_id = doc_id_for(source.tenant_id, sid, item.item_key)
+            if state is not None and item.etag is not None and state.etag == item.etag:
+                if not refresh:  # otherwise the access pass below re-reads who may open it
+                    rows[item.item_key] = StagingRow(
+                        item_key=item.item_key, action="index", item=item, doc_id=doc_id, status="done",
+                        result="unchanged",
+                    )
+                return
+            touched.add(item.item_key)
+            rows[item.item_key] = StagingRow(item_key=item.item_key, action="index", item=item, doc_id=doc_id)
+
+        def delete(key: str) -> None:
+            touched.add(key)
+            state = known.get(key)
+            rows[key] = StagingRow(
+                item_key=key, action="delete", item=state.item if state else None, doc_id=state.doc_id if state else "",
+            )
+
+        change_set = None
+        if reconcile and source.cursor is not None and not full:
+            probe = ref.model_copy(update={"options": {**ref.options, "known_item_keys": list(known)}})
+            try:
+                change_set = await adapter.changes(probe, source.cursor, identity, user_token)
+            except NotImplementedError:
+                change_set = None
+        if change_set is not None:
+            cursor = change_set.cursor
+            for item in self._fill(sid, change_set.changed):
+                consider(item)
+            for key in change_set.deleted_keys:
+                delete(key)
+        else:
+            cursor = await self._baseline_cursor(source, identity, user_token)
+            items = self._fill(sid, await adapter.resolve(ref, identity, user_token))
+            for item in items:
+                consider(item)
+            if reconcile:
+                if len(items) >= int(ref.options.get("max_items", DEFAULT_MAX_ITEMS)):
+                    warnings.append("enumeration_truncated:deletions_skipped")
+                else:
+                    seen = {i.item_key for i in items}
+                    for key in known:
+                        if key not in seen:
+                            delete(key)
+        if refresh:
+            for key, state in known.items():
+                if key not in touched:
+                    rows[key] = StagingRow(item_key=key, action="access", item=state.item, doc_id=state.doc_id)
+        if reconcile and cursor is None:
+            cursor = source.cursor
+        return rows, warnings, cursor
+
+    async def next_items(
+        self, source_id: str, identity: Identity, owner: str, after: str | None = None, limit: int = 200
+    ) -> list[PlannedItem]:
+        """The next unfinished items after key `after`, in key order."""
+        return await self._staging.page(identity.tenant_id, source_id, owner, after, limit)
+
+    @staticmethod
+    def _row_result(row: StagingRow) -> ItemResult:
+        key, name = row.item_key, row.item.name if row.item else ""
+        if row.status == "done":
+            return ItemResult(item_key=key, name=name, status=row.result)  # type: ignore[arg-type]
+        if row.status == "rejected":
+            return ItemResult(item_key=key, name=name, status="rejected", detail=row.reject_reason)
+        if row.status == "held":
+            return SourceService._held(key, row.result, name)
+        if row.status == "failed":
+            return ItemResult(item_key=key, name=name, status="failed", detail=row.result)
+        return ItemResult(item_key=key, name=name, status="staged")
+
+    async def _write(self, source: RegisteredSource, owner: str, row: StagingRow, **changes: object) -> bool:
+        changes.setdefault("updated_at", self._clock())
+        return await self._staging.put(source.tenant_id, source.source_id, owner, row.model_copy(update=changes))
+
+    async def _settle(
+        self, source: RegisteredSource, owner: str, row: StagingRow, result: ItemResult, **changes: object
+    ) -> ItemResult:
+        """Record how an item ended (the result is also what a retry gets back) and drop its bytes."""
+        status = {"rejected": "rejected", "unchanged": "held" if result.detail else "done"}.get(result.status, "done")
+        shown = result.detail if status == "held" else result.status
+        await self._write(source, owner, row, status=status, result=shown, data=None, tree=None, **changes)
+        return result
+
+    async def stage(
+        self, source_id: str, identity: Identity, owner: str, item_key: str, user_token: str | None = None
+    ) -> ItemResult:
+        """Fetch an item, check it, read its access list and keep bytes and list for the parse
+        step. Status "staged" means parse and commit come next; any other status is final."""
+        source = await self._live(source_id, identity)
+        row = source and await self._staging.get(source.tenant_id, source_id, owner, item_key)
+        if source is None or row is None:
+            return self._held(item_key, "superseded")
+        if row.status != "planned":  # a retry after the first attempt landed
+            return self._row_result(row)
+        if row.action == "delete" or row.item is None:
+            raise ValueError("only index and access rows are staged")
+        item, ref = row.item, source.ref
+        if why := await self._stopped(source):
+            return await self._settle(source, owner, row, self._held(item_key, why, item.name))
+        prior = await self._store.get_item(source.tenant_id, source_id, item_key)
+        report = SourceIngestReport(source_id=source_id)
+        acl: list[str] | None = None
+        if row.action == "access" and prior is not None:
+            acl = await self._effective_acl(source, item, identity, user_token, report)
+            if sorted(acl) == sorted(prior.principals):
+                return await self._settle(
+                    source, owner, row, ItemResult(item_key=item_key, name=item.name, status="unchanged"),
+                    warnings=report.warnings,
+                )
+        blob = await self._adapter(ref).fetch(item, ref, identity, user_token)
+        blob = blob.model_copy(update={
+            "tenant_id": source.tenant_id, "doc_id": row.doc_id,
+            "media_type": sniff_media_type(blob.data, blob.filename), "collection_id": ref.collection_id,
+        })
+        decision = await self._intake.check(blob)
+        if not decision.ok:
+            return await self._reject(source, owner, row, prior, decision.reason)
+        if acl is None:
+            acl = await self._effective_acl(source, item, identity, user_token, report)
+        if why := await self._stopped(source):
+            return await self._settle(source, owner, row, self._held(item_key, why, item.name))
+        staged = await self._write(
+            source, owner, row, status="staged", acl=acl, filename=blob.filename, collection_id=blob.collection_id,
+            data=blob.data, warnings=report.warnings,
+        )
+        return ItemResult(item_key=item_key, name=item.name, status="staged") if staged else self._held(item_key, "superseded")
+
+    async def commit(self, source_id: str, identity: Identity, owner: str, item_key: str) -> ItemResult:
+        """Index the parsed tree and record the item, or delete it for a delete row. Safe to repeat."""
+        source = await self._live(source_id, identity)
+        row = source and await self._staging.get(source.tenant_id, source_id, owner, item_key)
+        if source is None or row is None:
+            return self._held(item_key, "superseded")
+        if row.status in ("done", "rejected", "held", "failed"):
+            return self._row_result(row)
+        if row.action == "delete":
+            return await self._commit_delete(source, owner, row)
+        item = row.item
+        if item is None or (row.tree is None and not row.reject_reason):
+            raise ValueError("commit needs a parsed item")
+        if row.reject_reason:  # the parse step refused it (parse limits)
+            prior = await self._store.get_item(source.tenant_id, source_id, item_key)
+            return await self._reject(source, owner, row, prior, row.reject_reason)
+        if why := await self._stopped(source):
+            if row.status == "indexing":  # a retry after a crash between index_tree and put_item
+                await self._discard(source, row, why)
+            return await self._settle(source, owner, row, self._held(item_key, why, item.name))
+        if row.acl is None:  # fail closed: a missing list must never become tenant-wide
+            raise ValueError("commit needs the access list")
+        acl = row.acl
+        if not await self._write(source, owner, row, status="indexing"):
+            return self._held(item_key, "superseded", item.name)
+        try:
+            await self._retrieval.index_tree(
+                DocumentTree.model_validate(row.tree), collection_id=row.collection_id, acl_principals=acl
+            )
+            state = ItemState(item_key=item_key, doc_id=row.doc_id, etag=item.etag, principals=acl, item=item)
+            written = await self._staging.owns(source.tenant_id, source_id, owner) and await self._store.put_item(
+                source.tenant_id, source_id, state, owner
+            )
+            if not written:  # removed, or taken over, while indexing: take the document out again
+                why = await self._stopped(source) or "superseded"
+                await self._discard(source, row, why)
+                return await self._settle(source, owner, row, self._held(item_key, why, item.name))
+        except BaseException:  # cancellation too: the document may be (partly) indexed
+            if await self._stopped(source) == "removed":
+                await self._retrieval.delete_document(source.tenant_id, row.doc_id)
+            raise
+        status = "access_updated" if row.action == "access" else "ingested"
+        return await self._settle(source, owner, row, ItemResult(item_key=item_key, name=item.name, status=status))
+
+    async def _commit_delete(self, source: RegisteredSource, owner: str, row: StagingRow) -> ItemResult:
+        key = row.item_key
+        if why := await self._stopped(source):
+            return await self._settle(source, owner, row, self._held(key, why))
+        state = await self._store.get_item(source.tenant_id, source.source_id, key)
+        if state is not None:
+            await self._retrieval.delete_document(source.tenant_id, state.doc_id)
+            await self._store.delete_item(source.tenant_id, source.source_id, key)
+        return await self._settle(
+            source, owner, row, ItemResult(item_key=key, name=state.item.name if state else "", status="deleted")
+        )
+
+    async def finish(self, source_id: str, identity: Identity, owner: str) -> SyncFinish:
+        """End the run: count the rows, store the cursor if nothing failed, delete the rows."""
+        tenant = identity.tenant_id
+        summary = await self._staging.summary(tenant, source_id, owner)
+        if summary is None:
+            return SyncFinish(status="superseded")
+        if summary.done:  # a repeat of a finish that landed: the cursor and the index are already settled
+            return SyncFinish(status="done")
+        source = await self._live(source_id, identity)
+        if source is None:
+            return SyncFinish(status="superseded")
+        out = SyncFinish(status="done", counts=summary.counts, warnings=summary.warnings)
+        if why := await self._stopped(source):
+            out.frozen = why == "frozen"
+            if failed := out.counts.pop("failed", 0):  # unstarted rows of a stopped run are not failures
+                out.counts["unchanged"] = out.counts.get("unchanged", 0) + failed
+        else:
+            advance = summary.failed == 0 and summary.cursor is not None
+            if advance:
+                source.cursor = summary.cursor
+            source.last_sync_at = self._clock()
+            source.status = "degraded" if summary.failed else "active"
+            if not (
+                await self._staging.owns(tenant, source_id, owner) and await self._store.update_source(source, owner)
+            ):
+                return SyncFinish(status="superseded")  # taken over, or removed, since the summary
+            out.cursor_stored = advance
+        # the only record of these documents is the row: no item row means nothing else refers to them
+        await self._drop_orphans(tenant, summary.indexing)
+        await self._staging.clear(tenant, source_id, owner)
+        return out
 
     # ------------------------------------------------------------ ingest and sync
 
@@ -306,27 +529,7 @@ class SourceService:
     ) -> SourceIngestReport:
         """Index everything the source currently denotes. Unchanged items (same etag) are not
         fetched again. One failing item never stops the others."""
-        source = await self.get(source_id, identity)
-        if source.status == "removing":
-            return SourceIngestReport(source_id=source_id)
-        if source.frozen_at is not None:
-            return self._frozen_report(source)
-        report = SourceIngestReport(source_id=source_id)
-        baseline = await self._baseline_cursor(source, identity, user_token)
-        items = self._fill(source_id, await self._adapter(source.ref).resolve(source.ref, identity, user_token))
-        for item in items:
-            report.items.append(await self._ingest_or_skip(source, item, identity, user_token, report))
-        await self._finish(source, report, baseline)
-        return report
-
-    async def _ingest_or_skip(
-        self, source: RegisteredSource, item: SourceItem, identity: Identity, user_token: str | None,
-        report: SourceIngestReport,
-    ) -> ItemResult:
-        state = await self._store.get_item(source.tenant_id, source.source_id, item.item_key)
-        if state is not None and item.etag is not None and state.etag == item.etag:
-            return ItemResult(item_key=item.item_key, name=item.name, status="unchanged")
-        return await self._index_item(source, item, identity, user_token, report)
+        return await self._run(source_id, identity, user_token, full=False, reconcile=False)
 
     async def sync(
         self, source_id: str, identity: Identity, user_token: str | None = None, *, full: bool = False
@@ -336,61 +539,48 @@ class SourceService:
         discover NEW files for feeds that only report known items, such as Google's).
         Access is refreshed for every known item in mirror modes even when content is unchanged.
         The cursor advances only when no item failed."""
-        source = await self.get(source_id, identity)
-        if source.status == "removing":
-            return SourceIngestReport(source_id=source_id)
-        if source.frozen_at is not None:
-            return self._frozen_report(source)
-        report = SourceIngestReport(source_id=source_id)
-        adapter = self._adapter(source.ref)
-        known = await self._store.list_items(source.tenant_id, source.source_id)
-        touched: set[str] = set()
-        new_cursor: str | None = None
+        return await self._run(source_id, identity, user_token, full=full, reconcile=True)
 
-        change_set = None
-        if source.cursor is not None and not full:
-            ref = source.ref.model_copy(update={
-                "options": {**source.ref.options, "known_item_keys": [s.item_key for s in known]}
-            })
-            try:
-                change_set = await adapter.changes(ref, source.cursor, identity, user_token)
-            except NotImplementedError:
-                change_set = None
-
-        if change_set is not None:
-            new_cursor = change_set.cursor
-            for item in self._fill(source_id, change_set.changed):
-                result = await self._ingest_or_skip(source, item, identity, user_token, report)
-                if result.status != "unchanged":  # unchanged content still needs its access re-read
-                    touched.add(item.item_key)
-                report.items.append(result)
-            for key in change_set.deleted_keys:
-                touched.add(key)
-                report.items.append(await self._delete_item(source, key))
-        else:
-            new_cursor = await self._baseline_cursor(source, identity, user_token)
-            items = self._fill(source_id, await adapter.resolve(source.ref, identity, user_token))
-            seen = {i.item_key for i in items}
-            for item in items:
-                result = await self._ingest_or_skip(source, item, identity, user_token, report)
-                if result.status != "unchanged":  # unchanged content still needs its access re-read
-                    touched.add(item.item_key)
-                report.items.append(result)
-            limit = int(source.ref.options.get("max_items", DEFAULT_MAX_ITEMS))
-            if len(items) >= limit:
-                report.warnings.append("enumeration_truncated:deletions_skipped")
-            else:
-                for state in known:
-                    if state.item_key not in seen:
-                        touched.add(state.item_key)
-                        report.items.append(await self._delete_item(source, state.item_key))
-
-        if source.ref.access_mode != "assigned":
-            for state in known:
-                if state.item_key in touched:
-                    continue
-                r = await self._refresh_access(source, state, identity, user_token, report)
-                if r is not None:
-                    report.items.append(r)
-        await self._finish(source, report, new_cursor if new_cursor is not None else source.cursor)
+    async def _run(
+        self, source_id: str, identity: Identity, user_token: str | None, *, full: bool, reconcile: bool
+    ) -> SourceIngestReport:
+        """All steps in this process: staging in memory unless a store was given."""
+        owner = "inline-" + uuid.uuid4().hex
+        plan, unchanged = await self._plan(source_id, identity, owner, user_token, full=full, reconcile=reconcile)
+        report = SourceIngestReport(source_id=source_id, frozen=plan.status == "frozen", warnings=plan.warnings)
+        if plan.status != "planned":
+            return report
+        report.items += unchanged
+        after = None
+        while page := await self.next_items(source_id, identity, owner, after):
+            for planned in page:
+                result = await self._run_item(source_id, identity, owner, planned, user_token)
+                if planned.action != "access" or result.status != "unchanged" or result.detail:
+                    report.items.append(result)  # an access check that found nothing new is not news
+            after = page[-1].item_key
+        done = await self.finish(source_id, identity, owner)
+        report.frozen, report.cursor_stored = done.frozen, done.cursor_stored
+        report.warnings += done.warnings
         return report
+
+    async def _run_item(
+        self, source_id: str, identity: Identity, owner: str, planned: PlannedItem, user_token: str | None
+    ) -> ItemResult:
+        key, tenant = planned.item_key, identity.tenant_id
+        try:
+            if planned.action == "delete":
+                return await self.commit(source_id, identity, owner, key)
+            result = await self.stage(source_id, identity, owner, key, user_token)
+            if result.status != "staged":
+                return result
+            row = await self._staging.get(tenant, source_id, owner, key)
+            assert row is not None
+            try:
+                tree, _ = await self._retrieval.parse_and_outline(row_blob(tenant, row))
+                await self._staging.set_tree(tenant, source_id, owner, key, tree.model_dump(mode="json"), "", now=self._clock())
+            except ParseLimitExceeded as e:
+                await self._staging.set_tree(tenant, source_id, owner, key, None, e.reason, now=self._clock())
+            return await self.commit(source_id, identity, owner, key)
+        except Exception as e:  # noqa: BLE001 - per-item isolation, reported not raised
+            log.warning("source %s item %s failed: %s", source_id, key, type(e).__name__)
+            return ItemResult(item_key=key, status="failed", detail=type(e).__name__)

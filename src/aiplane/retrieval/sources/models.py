@@ -81,7 +81,8 @@ class RegisteredSource(BaseModel):
 class ItemResult(BaseModel):
     item_key: str
     name: str = ""
-    status: Literal["ingested", "unchanged", "rejected", "failed", "deleted", "access_updated"]
+    # "staged" is only returned by SourceService.stage: the item waits for its parse and commit
+    status: Literal["staged", "ingested", "unchanged", "rejected", "failed", "deleted", "access_updated"]
     detail: str = ""  # rejection reason, or the error class name
 
 
@@ -94,3 +95,25 @@ class SourceIngestReport(BaseModel):
 
     def count(self, status: str) -> int:
         return sum(1 for i in self.items if i.status == status)
+
+
+class PlannedItem(BaseModel):
+    item_key: str
+    action: Literal["index", "access", "delete"]
+
+
+class SyncPlan(BaseModel):
+    """Outcome of `SourceService.plan`: only counts, so it is safe to carry in a workflow."""
+    status: Literal["planned", "frozen", "removed"]
+    count: int = 0  # rows that still need work
+    warnings: list[str] = Field(default_factory=list)
+
+
+class SyncFinish(BaseModel):
+    """Outcome of `SourceService.finish`. "superseded": another run took the source over (or it was
+    removed), nothing was changed."""
+    status: Literal["done", "superseded"]
+    counts: dict[str, int] = Field(default_factory=dict)
+    cursor_stored: bool = False
+    frozen: bool = False
+    warnings: list[str] = Field(default_factory=list)

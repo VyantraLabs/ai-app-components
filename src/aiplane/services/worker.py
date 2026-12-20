@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from ..genflow.deps import GenflowDeps
     from ..retrieval.service import RetrievalService
     from ..retrieval.sources import IdentityMap, SourceStore
+    from ..retrieval.sources.staging import SyncStagingStore
 
 log = logging.getLogger("aiplane.services.worker")
 
@@ -61,15 +62,17 @@ def graceful_shutdown_timeout(settings: Settings, pool: str) -> timedelta:
 
 def source_sync(
     harness: DefaultConnectorHarness | None, store: SourceStore, retrieval: RetrievalService,
-    documents: DocumentSource, identity_map: IdentityMap,
+    documents: DocumentSource, identity_map: IdentityMap, staging: SyncStagingStore | None = None,
+    concurrency: int = 4,
 ) -> tuple[list[type], list[Callable[..., Any]]]:
-    """Workflows and activities the ingest queue adds for scheduled source sync; none without connectors."""
+    """Workflows and activities the ingest queue adds for scheduled source sync; none without connectors.
+    The parse step is not here: it runs on the parse queue and needs no connectors."""
     if harness is None:
         return [], []
     from ..wiring import SourceServiceSyncer, build_source_service
 
-    service = build_source_service(harness.scheduled_view(), store, retrieval, documents, identity_map)
-    return [SourceSyncWorkflow], source_sync_activities(SourceServiceSyncer(service, store))
+    service = build_source_service(harness.scheduled_view(), store, retrieval, documents, identity_map, staging)
+    return [SourceSyncWorkflow], source_sync_activities(SourceServiceSyncer(service, store), concurrency)
 
 
 def _build_source_sync(res: Resources, deps: GenflowDeps) -> tuple[list[type], list[Callable[..., Any]]]:
@@ -77,12 +80,13 @@ def _build_source_sync(res: Resources, deps: GenflowDeps) -> tuple[list[type], l
     if connectors is None:
         return [], []
     from ..retrieval.sources import InMemorySourceStore, NamespacedIdentityMap
-    from ..retrieval.sources.pgstore import PostgresSourceStore
 
-    store = (
-        PostgresSourceStore(connection_factory=res.pg_pool.connection) if res.pg_pool else InMemorySourceStore()
+    # With PostgreSQL the staging store is also the source store (one class, one connection pool).
+    store = res.staging if res.pg_pool else InMemorySourceStore()
+    return source_sync(
+        connectors.harness, store, deps.retriever, deps.documents, NamespacedIdentityMap(), res.staging,
+        res.settings.source_sync_concurrency,
     )
-    return source_sync(connectors.harness, store, deps.retriever, deps.documents, NamespacedIdentityMap())
 
 
 async def _check_mcp(connectors: compose.Connectors, settings: Settings) -> None:

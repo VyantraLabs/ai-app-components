@@ -26,15 +26,17 @@ class SourceStore(Protocol):
         `frozen_at`, `cursor` and `last_sync_at`, whatever the given object says. "removing" is
         permanent too and wins over "frozen"."""
         ...
-    async def update_source(self, source: RegisteredSource) -> bool:
-        """Like `put_source`, but never inserts. False when the source does not exist."""
+    async def update_source(self, source: RegisteredSource, owner: str | None = None) -> bool:
+        """Like `put_source`, but never inserts. False when the source does not exist, or when
+        `owner` (a sync run) no longer owns it."""
         ...
     async def mark_removing(self, tenant_id: str, source_id: str) -> None: ...
     async def get_source(self, tenant_id: str, source_id: str) -> RegisteredSource | None: ...
     async def list_sources(self, tenant_id: str) -> list[RegisteredSource]: ...
     async def delete_source(self, tenant_id: str, source_id: str) -> None: ...
-    async def put_item(self, tenant_id: str, source_id: str, state: ItemState) -> bool:
-        """Write only if the source exists and is not being removed; returns whether written."""
+    async def put_item(self, tenant_id: str, source_id: str, state: ItemState, owner: str | None = None) -> bool:
+        """Write only if the source exists and is not being removed, and, with `owner` (a sync run),
+        only while that run owns it; returns whether written."""
         ...
     async def get_item(self, tenant_id: str, source_id: str, item_key: str) -> ItemState | None: ...
     async def list_items(self, tenant_id: str, source_id: str) -> list[ItemState]: ...
@@ -61,7 +63,8 @@ class InMemorySourceStore:
             new.status = "removing"
         self._sources[key] = new
 
-    async def update_source(self, source: RegisteredSource) -> bool:
+    async def update_source(self, source: RegisteredSource, owner: str | None = None) -> bool:
+        # shortcut: this store does not know run owners; the service checks the staging store's owner first
         if (source.tenant_id, source.source_id) not in self._sources:
             return False
         await self.put_source(source)
@@ -83,7 +86,7 @@ class InMemorySourceStore:
         self._sources.pop((tenant_id, source_id), None)
         self._items.pop((tenant_id, source_id), None)
 
-    async def put_item(self, tenant_id: str, source_id: str, state: ItemState) -> bool:
+    async def put_item(self, tenant_id: str, source_id: str, state: ItemState, owner: str | None = None) -> bool:
         source = self._sources.get((tenant_id, source_id))
         if source is None or source.status == "removing":
             return False

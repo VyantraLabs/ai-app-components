@@ -20,6 +20,12 @@ ALTER TABLE ai_sources ADD COLUMN IF NOT EXISTS schedule_assigned boolean NOT NU
 -- a row with frozen_at as frozen whatever this column says.
 ALTER TABLE ai_sources ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'active';
 
+-- The run that owns the source's sync (a workflow id) and the cursor it will store when it ends.
+ALTER TABLE ai_sources ADD COLUMN IF NOT EXISTS sync_owner text;
+ALTER TABLE ai_sources ADD COLUMN IF NOT EXISTS sync_cursor text;
+-- Set when the owner ended its run; the owner stays so that a repeated end is told from a takeover.
+ALTER TABLE ai_sources ADD COLUMN IF NOT EXISTS sync_done boolean NOT NULL DEFAULT false;
+
 CREATE TABLE IF NOT EXISTS ai_source_items (
     tenant_id  text NOT NULL,
     source_id  text NOT NULL,
@@ -33,13 +39,35 @@ CREATE TABLE IF NOT EXISTS ai_source_items (
 
 CREATE INDEX IF NOT EXISTS ai_source_items_doc_idx ON ai_source_items (tenant_id, doc_id);
 
+-- One sync run: the plan, and per item the fetched bytes and parsed tree until commit.
+CREATE TABLE IF NOT EXISTS ai_source_staging (
+    tenant_id     text NOT NULL,
+    source_id     text NOT NULL,
+    item_key      text NOT NULL,
+    action        text NOT NULL CHECK (action IN ('index', 'access', 'delete')),
+    status        text NOT NULL CHECK (status IN
+                  ('planned', 'staged', 'parsed', 'indexing', 'done', 'rejected', 'held', 'failed')),
+    item          jsonb,
+    doc_id        text NOT NULL DEFAULT '',
+    acl           text[],
+    filename      text NOT NULL DEFAULT '',
+    collection_id text,
+    data          bytea,
+    tree          jsonb,
+    reject_reason text NOT NULL DEFAULT '',
+    result        text NOT NULL DEFAULT '',
+    warnings      text[] NOT NULL DEFAULT '{}',
+    updated_at    double precision NOT NULL,
+    PRIMARY KEY (tenant_id, source_id, item_key)
+);
+
 -- After a transaction-local set_config PostgreSQL leaves the setting as '' (not NULL) for the
 -- rest of the session. The policy maps '' to NULL, which matches no row, and the CHECK refuses
 -- a stored empty tenant id, so a pooled connection that sets no tenant sees and writes nothing.
 DO $$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['ai_sources', 'ai_source_items'] LOOP
+    FOREACH t IN ARRAY ARRAY['ai_sources', 'ai_source_items', 'ai_source_staging'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);

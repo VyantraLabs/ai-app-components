@@ -194,6 +194,7 @@ class GenflowActivities:
             self.generate_artifact, self.artifact_from_structure, self.resolve_items, self.map_item,
             self.merge_items, self.translate_artifact, self.process_item, self.assemble_items,
             self.store_artifact, self.publish_progress, self.acquire_job_slot, self.release_job_slot,
+            self.parse_sync_item,
         ]
 
     # ------------------------------------------------------------ helpers
@@ -346,6 +347,27 @@ class GenflowActivities:
             },
         )
         return ref
+
+    @activity.defn
+    async def parse_sync_item(self, tenant_id: str, source_id: str, item_key: str) -> None:
+        """Parse the bytes a source-sync run staged and store the tree in the same row. A file over a
+        parse limit is recorded for the commit step to reject, not raised: retrying cannot help."""
+        staging = self.deps.staging
+        if staging is None:
+            raise _non_retryable("source sync staging is not configured on this worker", "NonRetryable")
+        owner = activity.info().workflow_id
+        blob = await staging.blob(tenant_id, source_id, item_key, owner)
+        if blob is None:  # parsed by an earlier attempt, or the run was taken over
+            return
+        try:
+            tree, _ = await _heartbeating(self.deps.ingestor.parse_and_outline(blob), source_id)
+        except Exception as exc:  # noqa: BLE001 - re-raised below with the class name only
+            # by name: genflow does not import the retrieval component that defines the exception
+            if type(exc).__name__ == "ParseLimitExceeded":
+                await staging.put_tree(tenant_id, source_id, item_key, owner, None, getattr(exc, "reason", "parse_limit_exceeded"))
+                return
+            raise ApplicationError(type(exc).__name__, type=type(exc).__name__) from None
+        await staging.put_tree(tenant_id, source_id, item_key, owner, tree, "")
 
     @activity.defn
     async def index_document(self, tenant_id: str, doc_id: str) -> dict:

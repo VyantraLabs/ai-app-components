@@ -313,17 +313,18 @@ async def _build_sources(
     if res.settings.connector_manifest_dir is None or res.settings.config_path is None:
         return None
     from ..retrieval.sources import InMemorySourceStore, NamespacedIdentityMap
-    from ..retrieval.sources.pgstore import PostgresSourceStore
+    from ..retrieval.sources.pgstore import PostgresStagingStore
     from ..wiring import build_source_service
 
     pool = await compose.open_pg_pool(res)
     connectors = await compose.build_connectors(res, compose.build_secret_store(res), pool)
     assert connectors is not None  # the manifest dir is set
-    store = PostgresSourceStore(connection_factory=pool.connection) if pool else InMemorySourceStore()
+    store = PostgresStagingStore(connection_factory=pool.connection) if pool else InMemorySourceStore()
     # No retrieval service: it and the identity map are used only by ingest and sync, which run on
     # the worker, so this process needs no gateway and no access to the chunk tables.
     service = build_source_service(
-        connectors.harness, store, None, ports.document_source, NamespacedIdentityMap()  # type: ignore[arg-type]
+        connectors.harness, store, None, ports.document_source, NamespacedIdentityMap(),  # type: ignore[arg-type]
+        staging=store if pool else None,
     )
     return (service, opening_check(connectors.harness)), connectors.harness
 
