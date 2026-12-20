@@ -5,6 +5,7 @@ Every statement runs in a transaction that sets `aiplane.tenant_id`, so row-leve
 """
 from __future__ import annotations
 
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from importlib import resources
@@ -71,7 +72,8 @@ class PostgresSourceStore:
                 _params(source),
             )
 
-    async def update_source(self, source: RegisteredSource) -> bool:
+    async def update_source(self, source: RegisteredSource, owner: str | None = None) -> bool:
+        """With `owner`: only while that run still owns the source."""
         # The same merge as put_source, with the new values as parameters instead of EXCLUDED.
         assignments = _MERGE
         for column in ("ref", "registered_by", "cursor", "frozen_at", "last_sync_at", "schedule_assigned", "status"):
@@ -79,8 +81,9 @@ class PostgresSourceStore:
         async with self._tx(source.tenant_id) as conn:
             cur = await conn.execute(
                 "UPDATE ai_sources SET " + assignments
-                + " WHERE tenant_id = %(tenant_id)s AND source_id = %(source_id)s",
-                _params(source),
+                + " WHERE tenant_id = %(tenant_id)s AND source_id = %(source_id)s"
+                " AND (%(owner)s::text IS NULL OR sync_owner = %(owner)s)",
+                {**_params(source), "owner": owner},
             )
         return cur.rowcount > 0
 
@@ -112,7 +115,7 @@ class PostgresSourceStore:
                     f"DELETE FROM {table} WHERE tenant_id = %s AND source_id = %s", (tenant_id, source_id)
                 )
 
-    async def put_item(self, tenant_id: str, source_id: str, state: ItemState) -> bool:
+    async def put_item(self, tenant_id: str, source_id: str, state: ItemState, owner: str | None = None) -> bool:
         from psycopg.types.json import Jsonb
 
         async with self._tx(tenant_id) as conn:
@@ -120,12 +123,13 @@ class PostgresSourceStore:
             cur = await conn.execute(
                 "INSERT INTO ai_source_items (tenant_id, source_id, item_key, doc_id, etag, principals, item)"
                 " SELECT %s,%s,%s,%s,%s,%s,%s FROM ai_sources"
-                " WHERE tenant_id = %s AND source_id = %s AND status <> 'removing' FOR SHARE"
+                " WHERE tenant_id = %s AND source_id = %s AND status <> 'removing'"
+                " AND (%s::text IS NULL OR sync_owner = %s) FOR SHARE"
                 " ON CONFLICT (tenant_id, source_id, item_key) DO UPDATE SET doc_id = EXCLUDED.doc_id,"
                 " etag = EXCLUDED.etag, principals = EXCLUDED.principals, item = EXCLUDED.item",
                 (
                     tenant_id, source_id, state.item_key, state.doc_id, state.etag, state.principals,
-                    Jsonb(state.item.model_dump(mode="json")), tenant_id, source_id,
+                    Jsonb(state.item.model_dump(mode="json")), tenant_id, source_id, owner, owner,
                 ),
             )
         return cur.rowcount > 0
@@ -227,18 +231,28 @@ class PostgresStagingStore(PostgresSourceStore):
     ) -> list[StagedDoc] | None:
         async with self._tx(tenant_id) as conn:
             cur = await conn.execute(
-                "UPDATE ai_sources SET sync_owner = %s, sync_cursor = %s"
+                "UPDATE ai_sources SET sync_owner = %s, sync_cursor = %s, sync_done = false"
                 " WHERE tenant_id = %s AND source_id = %s AND status <> 'removing'",
                 (owner, cursor, tenant_id, source_id),
             )
             if cur.rowcount == 0:
                 return None
             cur = await conn.execute(
-                "DELETE FROM ai_source_staging WHERE tenant_id = %s AND (source_id = %s OR updated_at < %s)"
+                "DELETE FROM ai_source_staging WHERE tenant_id = %(t)s AND (source_id = %(s)s OR source_id IN"
+                " (SELECT source_id FROM ai_source_staging WHERE tenant_id = %(t)s AND source_id <> %(s)s"
+                " GROUP BY source_id HAVING max(updated_at) < %(cutoff)s))"
                 " RETURNING source_id, item_key, doc_id, status",
-                (tenant_id, source_id, now - STALE_AFTER),
+                {"t": tenant_id, "s": source_id, "cutoff": now - STALE_AFTER},
             )
-            dropped = [StagedDoc(source_id=r[0], item_key=r[1], doc_id=r[2]) for r in await cur.fetchall() if r[3] == "indexing"]
+            gone = await cur.fetchall()
+            dropped = [StagedDoc(source_id=r[0], item_key=r[1], doc_id=r[2]) for r in gone if r[3] == "indexing"]
+            swept = sorted({r[0] for r in gone} - {source_id})
+            if swept:  # a swept run's owner must not keep the source
+                await conn.execute(
+                    "UPDATE ai_sources SET sync_owner = NULL, sync_cursor = NULL, sync_done = false"
+                    " WHERE tenant_id = %s AND source_id = ANY(%s)",
+                    (tenant_id, swept),
+                )
             async with conn.cursor() as c:
                 await c.executemany(
                     "INSERT INTO ai_source_staging (tenant_id, source_id, " + _ROW + ") VALUES (%s, %s, "
@@ -290,26 +304,36 @@ class PostgresStagingStore(PostgresSourceStore):
 
     async def set_tree(
         self, tenant_id: str, source_id: str, owner: str, item_key: str, tree: dict[str, Any] | None,
-        reject_reason: str,
+        reject_reason: str, now: float | None = None,
     ) -> bool:
         from psycopg.types.json import Jsonb
 
         async with self._tx(tenant_id) as conn:
             cur = await conn.execute(
-                "UPDATE ai_source_staging t SET tree = %(tree)s, reject_reason = %(reject)s, status = 'parsed'"
+                "UPDATE ai_source_staging t SET tree = %(tree)s, reject_reason = %(reject)s, status = 'parsed',"
+                " updated_at = %(now)s"
                 " FROM " + _OWNS + " WHERE t.tenant_id = %(t)s AND t.source_id = %(s)s AND t.item_key = %(key)s"
                 " AND t.status IN ('staged', 'parsed')",
                 {
                     "t": tenant_id, "s": source_id, "owner": owner, "key": item_key,
                     "tree": Jsonb(tree) if tree is not None else None, "reject": reject_reason,
+                    "now": time.time() if now is None else now,
                 },
             )
         return cur.rowcount > 0
 
+    async def owns(self, tenant_id: str, source_id: str, owner: str) -> bool:
+        async with self._tx(tenant_id) as conn:
+            cur = await conn.execute(
+                "SELECT 1 FROM ai_sources WHERE tenant_id = %s AND source_id = %s AND sync_owner = %s",
+                (tenant_id, source_id, owner),
+            )
+            return await cur.fetchone() is not None
+
     async def summary(self, tenant_id: str, source_id: str, owner: str) -> StagingSummary | None:
         async with self._tx(tenant_id) as conn:
             cur = await conn.execute(
-                "SELECT sync_cursor FROM ai_sources WHERE tenant_id = %s AND source_id = %s AND sync_owner = %s",
+                "SELECT sync_cursor, sync_done FROM ai_sources WHERE tenant_id = %s AND source_id = %s AND sync_owner = %s",
                 (tenant_id, source_id, owner),
             )
             run = await cur.fetchone()
@@ -327,12 +351,20 @@ class PostgresStagingStore(PostgresSourceStore):
                 (tenant_id, source_id),
             )
             warnings = [r[0] for r in await cur.fetchall()]
-        return StagingSummary(counts=counts, failed=failed, cursor=run[0], warnings=warnings)
+            cur = await conn.execute(
+                "SELECT item_key, doc_id FROM ai_source_staging WHERE tenant_id = %s AND source_id = %s"
+                " AND status = 'indexing' ORDER BY item_key",
+                (tenant_id, source_id),
+            )
+            indexing = [StagedDoc(source_id=source_id, item_key=r[0], doc_id=r[1]) for r in await cur.fetchall()]
+        return StagingSummary(
+            counts=counts, failed=failed, cursor=run[0], warnings=warnings, indexing=indexing, done=run[1]
+        )
 
     async def clear(self, tenant_id: str, source_id: str, owner: str) -> None:
         async with self._tx(tenant_id) as conn:
             cur = await conn.execute(
-                "UPDATE ai_sources SET sync_owner = NULL, sync_cursor = NULL"
+                "UPDATE ai_sources SET sync_cursor = NULL, sync_done = true"
                 " WHERE tenant_id = %s AND source_id = %s AND sync_owner = %s",
                 (tenant_id, source_id, owner),
             )
@@ -355,7 +387,8 @@ class PostgresStagingStore(PostgresSourceStore):
                 "DELETE FROM ai_source_staging WHERE tenant_id = %s AND source_id = %s", (tenant_id, source_id)
             )
             await conn.execute(
-                "UPDATE ai_sources SET sync_owner = NULL, sync_cursor = NULL WHERE tenant_id = %s AND source_id = %s",
+                "UPDATE ai_sources SET sync_owner = NULL, sync_cursor = NULL, sync_done = false"
+                " WHERE tenant_id = %s AND source_id = %s",
                 (tenant_id, source_id),
             )
 

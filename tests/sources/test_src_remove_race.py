@@ -10,7 +10,7 @@ from src_world import ALICE, FOLDER_URL, World
 from aiplane.genflow.source_sync import SyncRefused
 from aiplane.retrieval.sources import SourceRef
 from aiplane.retrieval.sources.models import RegisteredSource, SourceItem
-from aiplane.retrieval.sources.pgstore import PostgresSourceStore
+from aiplane.retrieval.sources.pgstore import PostgresSourceStore, PostgresStagingStore
 from aiplane.retrieval.sources.registry import ItemState
 from aiplane.wiring import SourceServiceSyncer
 
@@ -21,9 +21,9 @@ pytest_plugins = ["support.pg"]
 async def world(request):
     w = World()
     if request.param == "postgres":
-        w.store = PostgresSourceStore(request.getfixturevalue("pg_app_conninfo"))
+        w.store = w.staging = PostgresStagingStore(request.getfixturevalue("pg_app_conninfo"))  # one pair, as composed
         await w.store.create_schema()
-        w.service._store = w.store
+        w.service._store, w.service._staging = w.store, w.staging
     w.folder()
     return w
 

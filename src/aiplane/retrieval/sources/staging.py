@@ -8,6 +8,7 @@ serves library use and tests; `PostgresStagingStore` (pgstore.py) serves the ser
 """
 from __future__ import annotations
 
+import time
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
@@ -54,6 +55,8 @@ class StagingSummary(BaseModel):
     failed: int
     cursor: str | None
     warnings: list[str]
+    indexing: list[StagedDoc] = Field(default_factory=list)  # rows whose document may be an orphan
+    done: bool = False  # the run was already ended by `clear`
 
 
 class SyncStagingStore(Protocol):
@@ -62,7 +65,8 @@ class SyncStagingStore(Protocol):
     ) -> list[StagedDoc] | None:
         """Take the source over, replace its rows and drop the tenant's other rows older than
         STALE_AFTER. Returns the rows dropped while `indexing` (their documents may be orphans),
-        or None when the source does not exist or is being removed."""
+        or None when the source does not exist or is being removed. Only whole runs are swept: those
+        of other sources whose newest row is older than STALE_AFTER (their owner is released too)."""
         ...
     async def page(
         self, tenant_id: str, source_id: str, owner: str, after: str | None, limit: int
@@ -75,13 +79,17 @@ class SyncStagingStore(Protocol):
         ...
     async def set_tree(
         self, tenant_id: str, source_id: str, owner: str, item_key: str, tree: dict[str, Any] | None,
-        reject_reason: str,
+        reject_reason: str, now: float | None = None,
     ) -> bool:
-        """The parse step's write: only for a `staged` or `parsed` row."""
+        """The parse step's write: only for a `staged` or `parsed` row. Counts as progress of the run."""
         ...
     async def summary(self, tenant_id: str, source_id: str, owner: str) -> StagingSummary | None: ...
+    async def owns(self, tenant_id: str, source_id: str, owner: str) -> bool:
+        """Whether `owner` still owns the source's run (also after it ended the run)."""
+        ...
     async def clear(self, tenant_id: str, source_id: str, owner: str) -> None:
-        """End the run: delete the rows and release the source."""
+        """End the run: delete the rows and the planned cursor. The owner stays, marked done, so a
+        repeated `finish` can tell; the next `begin` replaces it."""
         ...
     async def doc_ids(self, tenant_id: str, source_id: str) -> list[str]: ...
     async def drop(self, tenant_id: str, source_id: str) -> None:
@@ -129,7 +137,9 @@ class InMemoryStagingStore:
     ) -> list[StagedDoc] | None:
         dropped: list[StagedDoc] = []
         for (t, sid), run in list(self._runs.items()):
-            stale = t == tenant_id and sid != source_id and all(r.updated_at < now - STALE_AFTER for r in run["rows"].values())
+            stale = t == tenant_id and sid != source_id and bool(run["rows"]) and all(
+                r.updated_at < now - STALE_AFTER for r in run["rows"].values()
+            )
             if t == tenant_id and (sid == source_id or stale):
                 dropped += [
                     StagedDoc(source_id=sid, item_key=k, doc_id=r.doc_id)
@@ -137,7 +147,7 @@ class InMemoryStagingStore:
                 ]
                 del self._runs[(t, sid)]
         self._runs[(tenant_id, source_id)] = {
-            "owner": owner, "cursor": cursor, "rows": {r.item_key: r.model_copy(deep=True) for r in rows},
+            "owner": owner, "cursor": cursor, "done": False, "rows": {r.item_key: r.model_copy(deep=True) for r in rows},
         }
         return dropped
 
@@ -161,13 +171,17 @@ class InMemoryStagingStore:
 
     async def set_tree(
         self, tenant_id: str, source_id: str, owner: str, item_key: str, tree: dict[str, Any] | None,
-        reject_reason: str,
+        reject_reason: str, now: float | None = None,
     ) -> bool:
         row = (self._rows(tenant_id, source_id, owner) or {}).get(item_key)
         if row is None or row.status not in ("staged", "parsed"):
             return False
         row.tree, row.reject_reason, row.status = tree, reject_reason, "parsed"
+        row.updated_at = time.time() if now is None else now
         return True
+
+    async def owns(self, tenant_id: str, source_id: str, owner: str) -> bool:
+        return self._rows(tenant_id, source_id, owner) is not None
 
     async def summary(self, tenant_id: str, source_id: str, owner: str) -> StagingSummary | None:
         rows = self._rows(tenant_id, source_id, owner)
@@ -177,11 +191,17 @@ class InMemoryStagingStore:
         return StagingSummary(
             counts=counts, failed=failed, cursor=self._runs[(tenant_id, source_id)]["cursor"],
             warnings=[w for k in sorted(rows) for w in rows[k].warnings],
+            indexing=[
+                StagedDoc(source_id=source_id, item_key=k, doc_id=r.doc_id)
+                for k, r in sorted(rows.items()) if r.status == "indexing"
+            ],
+            done=self._runs[(tenant_id, source_id)]["done"],
         )
 
     async def clear(self, tenant_id: str, source_id: str, owner: str) -> None:
-        if self._rows(tenant_id, source_id, owner) is not None:
-            del self._runs[(tenant_id, source_id)]
+        if (rows := self._rows(tenant_id, source_id, owner)) is not None:
+            rows.clear()
+            self._runs[(tenant_id, source_id)].update(cursor=None, done=True)
 
     async def doc_ids(self, tenant_id: str, source_id: str) -> list[str]:
         run = self._runs.get((tenant_id, source_id))

@@ -96,4 +96,34 @@ async def test_clear_ends_the_run_only_for_its_owner(store):
     assert await store.get(tenant, "s1", "a", "k1") is not None
     await store.clear(tenant, "s1", "a")
     assert await store.doc_ids(tenant, "s1") == []
-    assert await store.summary(tenant, "s1", "a") is None
+    ended = await store.summary(tenant, "s1", "a")  # the owner stays, so a repeated end is told from a takeover
+    assert ended.done and ended.cursor is None and ended.counts == {}
+    assert await store.summary(tenant, "s1", "b") is None
+
+
+async def test_item_and_source_writes_can_be_gated_on_the_run_owner(store):
+    from aiplane.retrieval.sources.models import SourceItem
+    from aiplane.retrieval.sources.registry import ItemState
+
+    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    await source(store, tenant)
+    await store.begin(tenant, "s1", "a", "c1", [row("k1")], 100.0)
+    state = ItemState(item_key="k1", doc_id="d", item=SourceItem(item_key="k1", name="n", source_id="s1"))
+    assert not await store.put_item(tenant, "s1", state, "b")
+    assert await store.put_item(tenant, "s1", state, "a")
+    got = await store.get_source(tenant, "s1")
+    assert not await store.update_source(got, "b")
+    assert await store.update_source(got, "a")
+
+
+async def test_a_plan_sweeps_only_whole_stale_runs_of_other_sources(store):
+    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    for sid in ("s1", "s2", "s3"):
+        await source(store, tenant, sid)
+    week = 7 * 24 * 3600.0
+    old, new = StagingRow(item_key="o", action="index", updated_at=10.0), StagingRow(item_key="n", action="index", updated_at=week)
+    await store.begin(tenant, "s2", "r2", "c2", [old, new], 100.0)  # one old row, one fresh row: kept whole
+    await store.begin(tenant, "s3", "r3", "c3", [old], 100.0)  # only old rows: swept
+    await store.begin(tenant, "s1", "r1", "c1", [], week + 100.0)
+    assert [p.item_key for p in await store.page(tenant, "s2", "r2", None, 10)] == ["n", "o"]
+    assert await store.summary(tenant, "s3", "r3") is None  # swept, owner released

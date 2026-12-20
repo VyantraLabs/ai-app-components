@@ -23,6 +23,8 @@ ALTER TABLE ai_sources ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'ac
 -- The run that owns the source's sync (a workflow id) and the cursor it will store when it ends.
 ALTER TABLE ai_sources ADD COLUMN IF NOT EXISTS sync_owner text;
 ALTER TABLE ai_sources ADD COLUMN IF NOT EXISTS sync_cursor text;
+-- Set when the owner ended its run; the owner stays so that a repeated end is told from a takeover.
+ALTER TABLE ai_sources ADD COLUMN IF NOT EXISTS sync_done boolean NOT NULL DEFAULT false;
 
 CREATE TABLE IF NOT EXISTS ai_source_items (
     tenant_id  text NOT NULL,

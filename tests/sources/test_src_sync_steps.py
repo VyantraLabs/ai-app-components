@@ -320,3 +320,154 @@ async def test_a_plan_sweeps_week_old_rows_of_the_tenants_other_sources(world, m
     await world.service.plan(other.source_id, ALICE, "run-3", full=True)
     assert await world.staging.doc_ids("t1", old.source_id) == []
     assert not world.chunks._doc_acl  # and the document nothing refers to went with it
+
+
+# ------------------------------------------------------------ review fixes
+
+async def put_item_dies(*args):
+    raise ConnectionError("died after index_tree")
+
+
+async def test_a_freeze_after_a_crash_between_index_and_record_leaves_no_orphan(world, monkeypatch):
+    library(world, 1)
+    src = await register(world)
+    await world.service.plan(src.source_id, ALICE, "run", full=True)
+    (planned,) = await world.service.next_items(src.source_id, ALICE, "run")
+    with monkeypatch.context() as m:
+        m.setattr(world.store, "put_item", put_item_dies)
+        with pytest.raises(ConnectionError):
+            await run_item(world, src, "run", planned)
+    await world.service.freeze(src.source_id, ALICE)
+    assert (await world.service.commit(src.source_id, ALICE, "run", planned.item_key)).detail == "frozen"
+    await world.service.finish(src.source_id, ALICE, "run")
+    assert await world.store.list_items("t1", src.source_id) == [] and not world.chunks._doc_acl
+
+
+async def test_finish_deletes_the_document_of_a_row_still_indexing(world, monkeypatch):
+    library(world, 1)
+    src = await register(world)
+    await world.service.plan(src.source_id, ALICE, "run", full=True)
+    (planned,) = await world.service.next_items(src.source_id, ALICE, "run")
+    monkeypatch.setattr(world.store, "put_item", put_item_dies)
+    with pytest.raises(ConnectionError):
+        await run_item(world, src, "run", planned)
+    done = await world.service.finish(src.source_id, ALICE, "run")
+    assert not done.cursor_stored and not world.chunks._doc_acl
+    await no_leftovers(world, src)
+
+
+async def test_a_finish_repeated_after_it_landed_is_done_and_the_cursor_stays(world):
+    library(world, 1)
+    src = await register(world)
+    await world.service.plan(src.source_id, ALICE, "run", full=True)
+    (planned,) = await world.service.next_items(src.source_id, ALICE, "run")
+    await run_item(world, src, "run", planned)
+    assert (await world.service.finish(src.source_id, ALICE, "run")).cursor_stored
+    again = await world.service.finish(src.source_id, ALICE, "run")
+    assert again.status == "done" and not again.cursor_stored
+    assert (await world.service.get(src.source_id, ALICE)).cursor == "cur-next"
+    # another owner still takes over, and the finished one is then superseded
+    assert (await world.service.plan(src.source_id, ALICE, "next", full=True)).status == "planned"
+    assert (await world.service.finish(src.source_id, ALICE, "run")).status == "superseded"
+    assert (await world.service.finish(src.source_id, ALICE, "other")).status == "superseded"
+
+
+async def test_a_run_that_lost_the_source_after_indexing_records_nothing(world, monkeypatch):
+    library(world, 1)
+    src = await register(world)
+    await world.service.plan(src.source_id, ALICE, "old", full=True)
+    (planned,) = await world.service.next_items(src.source_id, ALICE, "old")
+    real = world.retrieval.index_tree
+
+    async def takeover_after_index(*args, **kwargs):
+        await real(*args, **kwargs)
+        await world.service.plan(src.source_id, ALICE, "new", full=True)
+
+    monkeypatch.setattr(world.retrieval, "index_tree", takeover_after_index)
+    result = await run_item(world, src, "old", planned)
+    assert result.detail == "superseded"
+    assert await world.store.list_items("t1", src.source_id) == []
+    assert (await world.service.finish(src.source_id, ALICE, "old")).status == "superseded"
+
+
+async def test_a_superseded_finish_does_not_move_the_cursor(world, monkeypatch):
+    library(world, 1)
+    src = await register(world)
+    await world.service.plan(src.source_id, ALICE, "old", full=True)
+    (planned,) = await world.service.next_items(src.source_id, ALICE, "old")
+    await run_item(world, src, "old", planned)
+    real = world.service._stopped
+
+    async def takeover_after_the_checks(source):
+        why = await real(source)
+        await world.service.plan(src.source_id, ALICE, "new", full=True)
+        return why
+
+    monkeypatch.setattr(world.service, "_stopped", takeover_after_the_checks)
+    assert (await world.service.finish(src.source_id, ALICE, "old")).status == "superseded"
+    assert (await world.service.get(src.source_id, ALICE)).cursor is None
+
+
+async def test_a_row_without_an_access_list_is_not_indexed(world):
+    library(world, 1)
+    src = await register(world)
+    await world.service.plan(src.source_id, ALICE, "run", full=True)
+    (planned,) = await world.service.next_items(src.source_id, ALICE, "run")
+    await world.service.stage(src.source_id, ALICE, "run", planned.item_key)
+    await parse(world, src, "run", planned.item_key)
+    row = await world.staging.get("t1", src.source_id, "run", planned.item_key)
+    assert await world.staging.put("t1", src.source_id, "run", row.model_copy(update={"acl": None}))
+    with pytest.raises(ValueError):
+        await world.service.commit(src.source_id, ALICE, "run", planned.item_key)
+    assert not world.chunks._doc_acl
+
+
+async def test_a_plan_sweeps_only_whole_runs_and_releases_their_source(world):
+    library(world, 2)
+    a = await register(world)
+    world.service._new_id = lambda: "s-" + uuid.uuid4().hex[:12]
+    b = await register(world)
+    await world.service.plan(a.source_id, ALICE, "run-a", full=True)
+    first = (await world.service.next_items(a.source_id, ALICE, "run-a"))[0]
+    await world.service.stage(a.source_id, ALICE, "run-a", first.item_key)
+    world.now += 6 * 24 * 3600
+    await parse_at(world, a, "run-a", first.item_key)  # a parse is progress too
+    world.now += 2 * 24 * 3600
+    await world.service.plan(b.source_id, ALICE, "run-b", full=True)  # a's row 2 is 8 days old, its run is not
+    assert len(await world.service.next_items(a.source_id, ALICE, "run-a")) == 2
+
+    world.now += 8 * 24 * 3600
+    await world.service.plan(b.source_id, ALICE, "run-b2", full=True)
+    assert await world.service.next_items(a.source_id, ALICE, "run-a") == []
+    assert (await world.service.finish(a.source_id, ALICE, "run-a")).status == "superseded"
+
+
+async def parse_at(world, src, owner, key):
+    row = await world.staging.get("t1", src.source_id, owner, key)
+    tree, _ = await world.retrieval.parse_and_outline(row_blob("t1", row))
+    assert await world.staging.set_tree("t1", src.source_id, owner, key, tree.model_dump(mode="json"), "", now=world.now)
+
+
+async def test_a_superseded_run_does_not_delete_the_new_owners_version(world):
+    library(world, 1)
+    src = await register(world)
+    await drive(world, src, "run-1")
+    world.harness.update("f000", b"# New\n\nTopic changed.\n", "e-new")
+    await world.service.plan(src.source_id, ALICE, "old", full=True)
+    (planned,) = await world.service.next_items(src.source_id, ALICE, "old")
+    assert planned.action == "index"
+    await world.service.stage(src.source_id, ALICE, "old", planned.item_key)
+    assert await world.staging.set_tree("t1", src.source_id, "old", planned.item_key, None, "limit")
+    await world.service.plan(src.source_id, ALICE, "new", full=True)
+    assert (await world.service.commit(src.source_id, ALICE, "old", planned.item_key)).detail == "superseded"
+    assert len(await world.store.list_items("t1", src.source_id)) == 1
+    assert world.chunks._doc_acl
+
+
+async def test_a_frozen_run_reports_unstarted_rows_as_unchanged_not_failed(world):
+    library(world, 3)
+    src = await register(world)
+    await world.service.plan(src.source_id, ALICE, "run", full=True)
+    await world.service.freeze(src.source_id, ALICE)
+    done = await world.service.finish(src.source_id, ALICE, "run")
+    assert done.frozen and done.counts == {"unchanged": 3}

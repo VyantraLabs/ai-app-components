@@ -239,6 +239,8 @@ class SourceSyncWorkflow:
 
         def settled(planned_key: PlannedKey, out: Outcome[SyncStep]) -> None:
             nonlocal stopped, done
+            if out.skipped:  # never started: not progress
+                return
             done += 1
             if out.ok and out.value is not None and out.value.status == "unchanged" and out.value.detail in STOPPED:
                 stopped = True

@@ -42,7 +42,13 @@ from .models import (
     doc_id_for,
 )
 from .registry import ItemState, SourceStore
-from .staging import InMemoryStagingStore, StagingRow, SyncStagingStore, row_blob
+from .staging import (
+    InMemoryStagingStore,
+    StagedDoc,
+    StagingRow,
+    SyncStagingStore,
+    row_blob,
+)
 
 log = logging.getLogger(__name__)
 
@@ -199,14 +205,29 @@ class SourceService:
     # ------------------------------------------------------------ item pipeline
 
     async def _reject(
-        self, source: RegisteredSource, item: SourceItem, prior: ItemState | None, doc_id: str, reason: str
+        self, source: RegisteredSource, owner: str, row: StagingRow, prior: ItemState | None, reason: str
     ) -> ItemResult:
+        item = row.item
+        assert item is not None
         if why := await self._stopped(source):
-            return self._held(item.item_key, why, item.name)
+            return await self._settle(source, owner, row, self._held(item.item_key, why, item.name))
+        # Settle first: a write that fails means another run owns the source and its version stays.
+        # shortcut: a crash between this write and the deletion leaves the old version served until
+        # the next sync changes that item; closing it needs a "rejecting" row state.
+        if not await self._write(
+            source, owner, row, status="rejected", result="rejected", data=None, tree=None, reject_reason=reason
+        ):
+            return self._held(item.item_key, "superseded", item.name)
         if prior is not None:  # do not keep serving content that no longer passes
-            await self._retrieval.delete_document(source.tenant_id, doc_id)
+            await self._retrieval.delete_document(source.tenant_id, row.doc_id)
             await self._store.delete_item(source.tenant_id, source.source_id, item.item_key)
         return ItemResult(item_key=item.item_key, name=item.name, status="rejected", detail=reason)
+
+    async def _drop_orphans(self, tenant_id: str, docs: list[StagedDoc]) -> None:
+        """Delete documents that were indexed but never recorded: nothing else refers to them."""
+        for doc in docs:
+            if await self._store.get_item(tenant_id, doc.source_id, doc.item_key) is None:
+                await self._retrieval.delete_document(tenant_id, doc.doc_id)
 
     def _fill(self, source_id: str, items: list[SourceItem]) -> list[SourceItem]:
         return [i.model_copy(update={"source_id": source_id}) for i in items]
@@ -244,14 +265,13 @@ class SourceService:
         if source.frozen_at is not None:
             return SyncPlan(status="frozen"), []
         rows, warnings, cursor = await self._rows(source, identity, user_token, full, reconcile)
+        now = self._clock()  # stamped on the rows: a run is swept as stale by its newest row
         dropped = await self._staging.begin(
-            source.tenant_id, source_id, owner, cursor, list(rows.values()), self._clock()
+            source.tenant_id, source_id, owner, cursor, [r.model_copy(update={"updated_at": now}) for r in rows.values()], now
         )
         if dropped is None:
             return SyncPlan(status="removed"), []
-        for doc in dropped:  # indexed but never committed: nothing refers to the document
-            if await self._store.get_item(source.tenant_id, doc.source_id, doc.item_key) is None:
-                await self._retrieval.delete_document(source.tenant_id, doc.doc_id)
+        await self._drop_orphans(source.tenant_id, dropped)  # indexed but never committed
         unchanged = [
             ItemResult(item_key=r.item_key, name=r.item.name if r.item else "", status="unchanged")
             for r in rows.values() if r.status == "done"
@@ -389,8 +409,7 @@ class SourceService:
         })
         decision = await self._intake.check(blob)
         if not decision.ok:
-            result = await self._reject(source, item, prior, row.doc_id, decision.reason)
-            return await self._settle(source, owner, row, result, reject_reason=result.detail if result.status == "rejected" else "")
+            return await self._reject(source, owner, row, prior, decision.reason)
         if acl is None:
             acl = await self._effective_acl(source, item, identity, user_token, report)
         if why := await self._stopped(source):
@@ -416,23 +435,30 @@ class SourceService:
             raise ValueError("commit needs a parsed item")
         if row.reject_reason:  # the parse step refused it (parse limits)
             prior = await self._store.get_item(source.tenant_id, source_id, item_key)
-            result = await self._reject(source, item, prior, row.doc_id, row.reject_reason)
-            return await self._settle(source, owner, row, result, reject_reason=result.detail if result.status == "rejected" else "")
+            return await self._reject(source, owner, row, prior, row.reject_reason)
+        if row.acl is None:  # fail closed: a missing list must never become tenant-wide
+            raise ValueError("commit needs the access list")
+        acl = row.acl
         if why := await self._stopped(source):
+            if row.status == "indexing":  # a retry after a crash between index_tree and put_item
+                await self._drop_orphans(source.tenant_id, [StagedDoc(source_id=source_id, item_key=item_key, doc_id=row.doc_id)])
             return await self._settle(source, owner, row, self._held(item_key, why, item.name))
         if not await self._write(source, owner, row, status="indexing"):
             return self._held(item_key, "superseded", item.name)
-        acl = row.acl or []
         try:
             await self._retrieval.index_tree(
                 DocumentTree.model_validate(row.tree), collection_id=row.collection_id, acl_principals=acl
             )
-            written = await self._store.put_item(source.tenant_id, source_id, ItemState(
-                item_key=item_key, doc_id=row.doc_id, etag=item.etag, principals=acl, item=item,
-            ))
-            if not written:  # removed while indexing: take the document out again
-                await self._retrieval.delete_document(source.tenant_id, row.doc_id)
-                return await self._settle(source, owner, row, self._held(item_key, "removed", item.name))
+            state = ItemState(item_key=item_key, doc_id=row.doc_id, etag=item.etag, principals=acl, item=item)
+            written = await self._staging.owns(source.tenant_id, source_id, owner) and await self._store.put_item(
+                source.tenant_id, source_id, state, owner
+            )
+            if not written:  # removed, or taken over, while indexing: take the document out again
+                why = await self._stopped(source) or "superseded"
+                # shortcut: if the new owner indexed this same document meanwhile and has not recorded it
+                # yet, this delete takes its chunks too (its commit then fails the write and retries).
+                await self._drop_orphans(source.tenant_id, [StagedDoc(source_id=source_id, item_key=item_key, doc_id=row.doc_id)])
+                return await self._settle(source, owner, row, self._held(item_key, why, item.name))
         except BaseException:  # cancellation too: the document may be (partly) indexed
             if await self._stopped(source) == "removed":
                 await self._retrieval.delete_document(source.tenant_id, row.doc_id)
@@ -458,19 +484,29 @@ class SourceService:
         summary = await self._staging.summary(tenant, source_id, owner)
         if summary is None:
             return SyncFinish(status="superseded")
+        if summary.done:  # a repeat of a finish that landed: the cursor and the index are already settled
+            return SyncFinish(status="done")
         source = await self._live(source_id, identity)
         if source is None:
             return SyncFinish(status="superseded")
         out = SyncFinish(status="done", counts=summary.counts, warnings=summary.warnings)
         if why := await self._stopped(source):
             out.frozen = why == "frozen"
+            if failed := out.counts.pop("failed", 0):  # unstarted rows of a stopped run are not failures
+                out.counts["unchanged"] = out.counts.get("unchanged", 0) + failed
         else:
             advance = summary.failed == 0 and summary.cursor is not None
             if advance:
                 source.cursor = summary.cursor
             source.last_sync_at = self._clock()
             source.status = "degraded" if summary.failed else "active"
-            out.cursor_stored = await self._store.update_source(source) and advance
+            if not (
+                await self._staging.owns(tenant, source_id, owner) and await self._store.update_source(source, owner)
+            ):
+                return SyncFinish(status="superseded")  # taken over, or removed, since the summary
+            out.cursor_stored = advance
+        # the only record of these documents is the row: no item row means nothing else refers to them
+        await self._drop_orphans(tenant, summary.indexing)
         await self._staging.clear(tenant, source_id, owner)
         return out
 
