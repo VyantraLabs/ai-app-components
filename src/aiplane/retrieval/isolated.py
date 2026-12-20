@@ -25,8 +25,9 @@ from .parsing import ParseLimitExceeded, Parser
 
 @dataclass(frozen=True)
 class ParseLimits:
-    timeout_s: float = 60
-    memory_bytes: int = 1024**3
+    timeout_s: float = 180
+    memory_bytes: int = 3 * 1024**3
+    slots: int = 1  # children at a time in this process; each may use the whole memory limit
 
 
 DEFAULT_LIMITS = ParseLimits()
@@ -39,7 +40,6 @@ class ParseFailed(Exception):
 
 # shortcut: memory is sampled, so a child can overshoot by what it allocates in one interval.
 _POLL_S = 0.05
-_CHILDREN = 2  # each may use the whole memory limit
 # its own thread: a busy default executor must not delay the limits
 _POLLER = ThreadPoolExecutor(1, thread_name_prefix="parse-memory")
 # a 50 MB markdown file serializes to 70 to 130 MB of tree
@@ -69,7 +69,8 @@ async def parse_isolated(
 ) -> DocumentTree:
     """`parser.parse(blob)` in a child process. Raises ParseLimitExceeded or ParseFailed."""
     payload = await asyncio.to_thread(pickle.dumps, (parser, blob))
-    slot = _slots.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(_CHILDREN))
+    # sized by the first caller: a process has one configured limit
+    slot = _slots.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(limits.slots))
     async with slot:  # the clock starts once there is a slot
         reply, code = await _run(payload, limits)
     tree = await asyncio.to_thread(_decode, reply, code, limits)

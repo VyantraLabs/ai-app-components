@@ -30,7 +30,7 @@ from aiplane.connectors.harness import DefaultConnectorHarness, InMemoryAuditSin
 from aiplane.connectors.manifests import load_manifest
 from aiplane.connectors.registry import InMemoryConnectionStore, ManifestRegistry
 from aiplane.genflow.activities import GenflowActivities
-from aiplane.genflow.policies import INGEST_QUEUE, sandbox_runner
+from aiplane.genflow.policies import INGEST_QUEUE, sandbox_runner, tenant_priority
 from aiplane.genflow.source_sync import (
     SourceSyncActivities,
     SourceSyncInput,
@@ -371,6 +371,7 @@ async def test_ensure_schedule_spec():
     assert isinstance(action, ScheduleActionStartWorkflow)
     assert sid == action.id == schedule_id(TENANT, "s1")
     assert action.workflow == "SourceSyncWorkflow" and action.task_queue == INGEST_QUEUE
+    assert action.priority == tenant_priority(TENANT)
     assert action.args == [SourceSyncInput(tenant_id=TENANT, source_id="s1")]
     assert [i.every for i in sched.spec.intervals] == [timedelta(seconds=900)]
     assert sched.policy.overlap == ScheduleOverlapPolicy.SKIP

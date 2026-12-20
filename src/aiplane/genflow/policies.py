@@ -8,12 +8,13 @@ import hashlib
 from datetime import timedelta
 from typing import Any
 
-from temporalio.common import RetryPolicy
+from temporalio.common import Priority, RetryPolicy
 
 INTERACTIVE_QUEUE = "aiplane-interactive"
 BULK_QUEUE = "aiplane-bulk"
 INGEST_QUEUE = "aiplane-ingest"
-ALL_QUEUES = (INTERACTIVE_QUEUE, BULK_QUEUE, INGEST_QUEUE)
+PARSE_QUEUE = "aiplane-parse"  # parsing only, so its memory-hungry pods scale alone; no recipe may pick it
+ALL_QUEUES = (INTERACTIVE_QUEUE, BULK_QUEUE, INGEST_QUEUE, PARSE_QUEUE)
 
 # the queue names a recipe may ask for
 QUEUES = {"interactive": INTERACTIVE_QUEUE, "bulk": BULK_QUEUE, "ingest": INGEST_QUEUE}
@@ -35,6 +36,12 @@ HEARTBEAT_INTERVAL_S = 5.0
 def event_job_id(workflow_id: str) -> str:
     """Subject-safe id for a workflow id (which may contain ':'). Clients subscribe with this."""
     return "j" + hashlib.sha256(workflow_id.encode("utf-8")).hexdigest()[:32]
+
+
+def tenant_priority(tenant_id: str) -> Priority:
+    """One fairness key per tenant, so one tenant's backlog cannot starve the others. A server
+    without fairness support ignores it; the id is hashed because keys are stored and at most 64 bytes."""
+    return Priority(fairness_key=hashlib.sha256(tenant_id.encode("utf-8")).hexdigest()[:32])
 
 
 def _retry(max_attempts: int, initial_s: float = 2.0, max_interval_s: float = 60.0) -> RetryPolicy:
@@ -64,9 +71,10 @@ def io_opts() -> dict[str, Any]:
 
 
 def parse_opts() -> dict[str, Any]:
-    """Parsing waits for one of the parser's few slots, and every activity of a busy worker may be
-    ahead in that queue; heartbeats notice a lost worker sooner than the long timeout would."""
+    """Parsing runs on its own queue and may wait there, or for a parse slot, behind many documents;
+    heartbeats notice a lost worker sooner than the long timeout would."""
     return {
+        "task_queue": PARSE_QUEUE,
         "start_to_close_timeout": timedelta(minutes=60),
         "heartbeat_timeout": timedelta(seconds=60),
         "retry_policy": _retry(5),

@@ -44,6 +44,15 @@ data:
   {{- with .Values.config.workerGracefulShutdownIngestS }}
   AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INGEST_S: {{ . | quote }}
   {{- end }}
+  {{- with .Values.config.parseTimeoutS }}
+  AIPLANE_PARSE_TIMEOUT_S: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.parseMemoryMib }}
+  AIPLANE_PARSE_MEMORY_MIB: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.parseSlots }}
+  AIPLANE_PARSE_SLOTS: {{ . | quote }}
+  {{- end }}
   {{- with .Values.config.sourceAdminRoles }}
   AIPLANE_SOURCE_ADMIN_ROLES: {{ . | quote }}
   {{- end }}

@@ -8,7 +8,7 @@ There are four recipes plus pack ingest. A job type is an artifact type name tha
 
 | Recipe | Workflow | What it does |
 |---|---|---|
-| (job type `pack_ingest`) | `PackIngestWorkflow` (ingest queue) | per document, in parallel: `fetch_and_parse` then `index_document` (heartbeats) |
+| (job type `pack_ingest`) | `PackIngestWorkflow` (ingest queue) | per document, in parallel: `fetch_and_parse` (parse queue) then `index_document` (heartbeats) |
 | `extract_or_generate` | `ExtractOrGenerateWorkflow` | parse; if `extractor` finds a structure, `artifact_from_structure` (no model call), else optionally summarise sections then `generate_artifact`; `source` is `extracted` or `generated` |
 | `map_reduce` | `MapReduceWorkflow` | parse, optionally summarise, persona x item fan-out (bounded, each item isolated; with no `persona_ids` it runs once without a persona, one pass per item), `merge_items` per persona, store, one child `TranslateWorkflow` per language |
 | `per_item` | `PerItemWorkflow` | per item in parallel with `retrieval` or `transcript` evidence (retried until `wait_s`), assemble, store as `draft` |
@@ -19,6 +19,12 @@ There are four recipes plus pack ingest. A job type is an artifact type name tha
 All workflows expose the query `status() -> JobStatus` and the signal `cancel()` (cooperative: no new items start; running activities finish). `MapReduceWorkflow` also takes `retry_item(item_id)` (item ids are `{persona_id}:{item id or index}`) and stays open for `retry_window_s` (default 900) while failed items exist. Final state is `completed`, `completed_with_gaps` or `failed`; workflows return a result rather than raising.
 
 Defaults live in `policies.py`: model activities 5 min start-to-close, 6 attempts, backoff 2.0; non-retryable types listed there.
+
+## Parse queue and tenant fairness
+
+`fetch_and_parse` always runs on `aiplane-parse` (`policies.parse_opts`), whatever queue the job is on. The queue is in `ALL_QUEUES` but not in `QUEUES`, so no recipe can choose it, and a deployment without a `parse` or `all` worker never finishes a parse. The `parse` pool runs at most `AIPLANE_PARSE_SLOTS` activities at once and lets one finish for `AIPLANE_PARSE_TIMEOUT_S + 20` seconds after SIGTERM.
+
+Jobs and source-sync schedules start with `Priority(fairness_key=sha256(tenant_id)[:32])`, which activities and child workflows inherit. Whether the server applies it is unverified; a server without fairness ignores it. Changing the queue changes workflow histories, so recreate the dev Temporal namespace.
 
 ## Correlation id
 
@@ -52,9 +58,9 @@ Large data stays out of Temporal payloads: trees go to `TreeStore`, section summ
 
 Workers are started by the service layer, which builds the real adapters from the environment (see `docs/DECISIONS.md`, "Service composition and configuration"):
 
-    python -m aiplane.services.worker interactive   # or bulk, ingest, all
+    python -m aiplane.services.worker interactive   # or bulk, ingest, parse, all
 
-`aiplane.genflow.worker` offers `build_workers(client, deps, queues, max_concurrent_activities=None, graceful_shutdown_timeout=timedelta(0))` and `run_worker(...)` for a host that composes its own deps. Temporal's own default for the graceful shutdown timeout is zero, which cancels running activities the moment the worker is told to stop; the service layer therefore passes a per-pool value (`AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INTERACTIVE_S` 100, `..._BULK_S` 570, `..._INGEST_S` 570; the `all` pool takes the longest), chosen just under the chart's 120 s and 600 s termination grace periods. A host composing its own workers must set it too. The client must use `temporalio.contrib.pydantic.pydantic_data_converter`. Run separate processes per queue to scale them independently. A profile's `connector_tools` searches only shared organisation connections (`docs/CONNECTORS.md`, "Connectors in artifact generation"); a host that composes its own deps must build `GenflowDeps.tools` on `harness.generation_view()`. Host tools (the `tool_provider` host port) are used in chat only, never in generation. The job API is served by `python -m aiplane.services.job_api`.
+`aiplane.genflow.worker` offers `build_workers(client, deps, queues, max_concurrent_activities=None, graceful_shutdown_timeout=timedelta(0))` and `run_worker(...)` for a host that composes its own deps. Temporal's own default for the graceful shutdown timeout is zero, which cancels running activities the moment the worker is told to stop; the service layer therefore passes a per-pool value (`AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INTERACTIVE_S` 100, `..._BULK_S` 570, `..._INGEST_S` 570; `parse` uses `AIPLANE_PARSE_TIMEOUT_S + 20`; the `all` pool takes the longest), chosen just under the chart's 120 s and 600 s termination grace periods. A host composing its own workers must set it too. The client must use `temporalio.contrib.pydantic.pydantic_data_converter`. Run separate processes per queue to scale them independently. A profile's `connector_tools` searches only shared organisation connections (`docs/CONNECTORS.md`, "Connectors in artifact generation"); a host that composes its own deps must build `GenflowDeps.tools` on `harness.generation_view()`. Host tools (the `tool_provider` host port) are used in chat only, never in generation. The job API is served by `python -m aiplane.services.job_api`.
 
 Ports to implement for a host: `Ingestor` (the retrieval engine's parser and indexer), `ActivityCache` (`PostgresActivityCache` provided; table `ai_activity_cache`), `TreeStore`, `TranscriptSource`, plus the `aiplane.core` ports. Fakes for all are in `fakes.py`.
 

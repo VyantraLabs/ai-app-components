@@ -10,10 +10,13 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
+from retrieval import parse_doubles
 
 from aiplane.core.adapters import http as http_adapters
-from aiplane.core.models import Identity
+from aiplane.core.models import DocumentBlob, Identity
 from aiplane.core.ports import Tool
+from aiplane.retrieval import ParseLimitExceeded, ParseLimits
+from aiplane.retrieval.parsing import MarkdownParser
 from aiplane.services import chat_api, compose, job_api, retrieval_api, worker
 from aiplane.services.compose import Resources
 from aiplane.services.settings import Settings, SettingsError
@@ -451,3 +454,13 @@ async def test_a_publisher_url_without_its_key_is_a_startup_error_naming_the_key
     settings = Settings(centrifugo_api_url="http://centrifugo.invalid")
     with pytest.raises(SettingsError, match="AIPLANE_CENTRIFUGO_API_KEY"):
         compose.build_publisher(Resources(settings))
+
+
+async def test_the_composed_retrieval_service_parses_under_the_configured_limits(dev_settings):
+    res = Resources(dev_settings(parse_timeout_s=1, parse_memory_mib=512, parse_slots=2))
+    service = (await compose.build_genflow_deps(res)).ingestor._service
+    assert service._parse_limits == ParseLimits(timeout_s=1, memory_bytes=512 * 1024**2, slots=2)
+    blob = DocumentBlob(tenant_id="t", doc_id="d", filename="a.md", media_type="text/markdown", data=b"x")
+    with pytest.raises(ParseLimitExceeded, match="limit of 1 s"):
+        await service.parse_and_outline(blob, parse_doubles.STALLING[MarkdownParser]())
+    await res.aclose()

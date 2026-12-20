@@ -25,6 +25,8 @@ from aiplane.genflow.policies import (
     BULK_QUEUE,
     INGEST_QUEUE,
     INTERACTIVE_QUEUE,
+    PARSE_QUEUE,
+    QUEUES,
 )
 from aiplane.genflow.ports import ActivityCache, Ingestor, TranscriptSource, TreeStore
 from aiplane.genflow.source_sync import SourceSyncWorkflow
@@ -42,8 +44,32 @@ from aiplane.wiring import SegmentTranscripts
 
 def test_each_pool_polls_its_own_queues():
     assert worker.POOLS == {
-        "interactive": (INTERACTIVE_QUEUE,), "bulk": (BULK_QUEUE,), "ingest": (INGEST_QUEUE,), "all": ALL_QUEUES,
+        "interactive": (INTERACTIVE_QUEUE,), "bulk": (BULK_QUEUE,), "ingest": (INGEST_QUEUE,),
+        "parse": (PARSE_QUEUE,), "all": ALL_QUEUES,
     }
+    assert PARSE_QUEUE == "aiplane-parse" and PARSE_QUEUE in ALL_QUEUES and PARSE_QUEUE not in QUEUES.values()
+
+
+@pytest.mark.parametrize("pool", ["parse", "all"])
+async def test_only_the_parse_queue_is_limited_to_the_parse_slots(dev_settings, monkeypatch, pool):
+    built = {}
+
+    def record(client, *, task_queue, max_concurrent_activities, graceful_shutdown_timeout, **_):
+        built[task_queue] = (max_concurrent_activities, graceful_shutdown_timeout.total_seconds())
+
+    monkeypatch.setattr("aiplane.genflow.worker.Worker", record)
+    settings = dev_settings(worker_max_concurrent_activities=7, parse_slots=3, parse_timeout_s=50)
+    _, res = await worker.build(settings, pool, temporal=FakeTemporalClient())
+    await res.aclose()
+    if pool == "parse":
+        assert built == {PARSE_QUEUE: (3, 70)}
+    else:
+        assert built == {q: (3 if q == PARSE_QUEUE else 7, 570) for q in ALL_QUEUES}
+
+
+def test_the_parse_pool_drains_for_longer_than_one_parse(dev_settings):
+    assert worker.graceful_shutdown_timeout(dev_settings(), "parse").total_seconds() == 200
+    assert worker.graceful_shutdown_timeout(dev_settings(parse_timeout_s=900), "all").total_seconds() == 920
 
 
 async def test_dev_genflow_deps_satisfy_every_port(dev_settings):
@@ -192,7 +218,7 @@ async def test_insights_and_source_sync_share_one_connectors_instance(dev_settin
     monkeypatch.setattr(worker, "source_sync", lambda harness, *_: harnesses.append(harness) or ([], []))
     monkeypatch.setattr(worker, "build_workers", lambda client, deps, *_: [deps])
     settings = dev_settings(connector_manifest_dir=m365_manifests)
-    [deps], res = await worker.build(settings, "all", temporal=FakeTemporalClient())
+    [deps, _], res = await worker.build(settings, "all", temporal=FakeTemporalClient())  # the parse pool is built apart
     [connectors] = built
     # generation gets the restricted view of that harness, never the interactive one the chat API uses
     assert isinstance(deps.tools._harness, GenerationHarness) and deps.tools._harness._harness is connectors.harness

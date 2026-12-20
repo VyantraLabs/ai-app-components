@@ -156,7 +156,8 @@ def test_modules_referenced_in_deploy_files_are_in_the_decision_table():
 
 
 def test_each_component_runs_a_command_from_the_decision_table():
-    table = {row["command"] for row in entrypoint_rows()}
+    # the parse pool was added after that table ("Parse worker pool" decision)
+    table = {row["command"] for row in entrypoint_rows()} | {"python -m aiplane.services.worker parse"}
     for name, component in VALUES["components"].items():
         command = " ".join(["python", "-m", component["module"], *component["args"]])
         assert command in table, f"{name}: {command}"
@@ -228,7 +229,7 @@ def test_job_api_has_what_the_source_routes_need():
 
 def test_connector_hosts_are_reachable_only_from_chat_the_workers_and_the_source_routes():
     allowed = {n for n, c in VALUES["components"].items() if "connectors" in c["egress"]}
-    assert allowed == {"chat-api", "job-api", "worker-interactive", "worker-bulk", "worker-ingest"}
+    assert allowed == {"chat-api", "job-api", "worker-interactive", "worker-bulk", "worker-ingest"}  # never parse
     # A component that may reach connector hosts also gets the manifests, and nothing else does.
     assert allowed == {n for n, c in VALUES["components"].items() if "connectors" in c["mounts"]}
 
@@ -265,8 +266,10 @@ def test_worker_scaling_floors():
     workers = VALUES["components"]
     assert workers["worker-bulk"]["keda"]["minReplicaCount"] == 0
     assert workers["worker-interactive"]["keda"]["minReplicaCount"] >= 1
-    queues = {n: workers[n]["keda"]["taskQueue"] for n in ("worker-interactive", "worker-bulk", "worker-ingest")}
+    names = ("worker-interactive", "worker-bulk", "worker-ingest", "worker-parse")
+    queues = {n: workers[n]["keda"]["taskQueue"] for n in names}
     assert queues == {
+        "worker-parse": "aiplane-parse",
         "worker-interactive": "aiplane-interactive",
         "worker-bulk": "aiplane-bulk",
         "worker-ingest": "aiplane-ingest",
@@ -410,6 +413,48 @@ def test_tiktoken_reads_its_cache_directory_from_the_variable_the_image_sets():
     assert "hashlib.sha1(blobpath.encode())" in source
 
 
+def mib(quantity: str) -> int:
+    return int(quantity[:-2]) * {"Mi": 1, "Gi": 1024}[quantity[-2:]]
+
+
+def test_the_parse_worker_holds_only_what_parsing_needs():
+    parse = VALUES["components"]["worker-parse"]
+    assert parse["args"] == ["parse"]
+    assert parse["egress"] == ["postgres", "redis", "temporal", "nats", "hostApi"]
+    assert parse["mounts"] == ["platformConfig", "hostPorts", "rateLimits"]
+    assert set(parse["secretEnv"]) == {
+        "AIPLANE_PG_URL", "AIPLANE_REDIS_URL", "AIPLANE_NATS_URL", "AIPLANE_SECRET_HOST_API_TOKEN",
+    }
+    assert parse["resources"]["requests"] == {"cpu": 1, "memory": "4Gi"}
+    assert parse["resources"]["limits"] == {"memory": "4Gi"}
+    assert parse["keda"] == {
+        "minReplicaCount": 1, "maxReplicaCount": 20, "taskQueue": "aiplane-parse",
+        "targetQueueSize": 2, "activationTargetQueueSize": 0,
+    }
+    assert parse["terminationGracePeriodSeconds"] == 240 > VALUES["config"]["parseTimeoutS"] + 20
+
+
+@pytest.mark.parametrize("name", ["worker-parse", "worker-ingest"])
+def test_parse_memory_fits_every_pod_that_parses(name):
+    config = VALUES["config"]
+    component = VALUES["components"][name]
+    needed = config["parseMemoryMib"] * config["parseSlots"] + 1024
+    assert needed <= mib(component["resources"]["limits"]["memory"])
+    assert component["resources"]["requests"]["memory"] == "4Gi"
+
+
+def test_parse_limits_reach_every_pod_as_the_code_defaults():
+    from aiplane.services.settings import Settings
+
+    config, defaults = VALUES["config"], Settings()
+    assert (config["parseTimeoutS"], config["parseMemoryMib"], config["parseSlots"]) == (
+        defaults.parse_timeout_s, defaults.parse_memory_mib, defaults.parse_slots)
+    text = (CHART / "templates" / "configmaps.yaml").read_text()
+    for name, value in (("AIPLANE_PARSE_TIMEOUT_S", "parseTimeoutS"), ("AIPLANE_PARSE_MEMORY_MIB", "parseMemoryMib"),
+                        ("AIPLANE_PARSE_SLOTS", "parseSlots")):
+        assert re.search(rf"\.Values\.config\.{value} \}}\}}\s+{name}: ", text), name
+
+
 HELM = shutil.which("helm")
 HELM_SETS = [
     "--set", "image.repository=registry.test/aiplane",
@@ -434,15 +479,24 @@ def test_helm_lint_and_template_are_clean(values_file):
     assert rendered.returncode == 0, rendered.stderr
     docs = [d for d in yaml.safe_load_all(rendered.stdout) if d]
     kinds = [d["kind"] for d in docs]
-    assert kinds.count("Deployment") == 7
+    assert kinds.count("Deployment") == 8
     assert kinds.count("HorizontalPodAutoscaler") == 3
-    assert kinds.count("ScaledObject") == 3
-    assert kinds.count("PodDisruptionBudget") == 7
+    assert kinds.count("ScaledObject") == 4
+    assert kinds.count("PodDisruptionBudget") == 8
     assert kinds.count("Job") == 1
     for deployment in (d for d in docs if d["kind"] == "Deployment"):
         container = deployment["spec"]["template"]["spec"]["containers"][0]
         modes = [e["value"] for e in container["env"] if e["name"] == "AIPLANE_MODE"]
         assert modes == ["production"]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_parse_limits_are_rendered():
+    args = [str(CHART), "-f", str(CHART / "values-onprem.yaml"), *HELM_SETS]
+    docs = [d for d in yaml.safe_load_all(helm("template", "aiplane", *args).stdout) if d]
+    [env] = [d["data"] for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "aiplane-env"]
+    assert (env["AIPLANE_PARSE_TIMEOUT_S"], env["AIPLANE_PARSE_MEMORY_MIB"], env["AIPLANE_PARSE_SLOTS"]) == (
+        "180", "3072", "1")
 
 
 @pytest.mark.skipif(HELM is None, reason="helm is not installed")

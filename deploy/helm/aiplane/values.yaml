@@ -27,6 +27,12 @@ config:
   workerGracefulShutdownInteractiveS: 100   # must stay below components.worker-interactive.terminationGracePeriodSeconds
   workerGracefulShutdownBulkS: 570          # must stay below components.worker-bulk.terminationGracePeriodSeconds
   workerGracefulShutdownIngestS: 570        # must stay below components.worker-ingest.terminationGracePeriodSeconds
+  # Limits for parsing one document, in a child process. parseMemoryMib x parseSlots + 1024 must fit
+  # the memory limit of worker-parse and worker-ingest; parseTimeoutS + 20 must stay below
+  # components.worker-parse.terminationGracePeriodSeconds.
+  parseTimeoutS: 180
+  parseMemoryMib: 3072
+  parseSlots: 1
   sourceAdminRoles: ""    # comma-separated roles that may schedule sources with assigned access (job API)
   # Connector secrets. Empty means `env`: add AIPLANE_SECRET_<REF> entries to a component's secretEnv.
   # Any other store also needs the `vaults` extra in that image. A public vault endpoint is covered by
@@ -255,13 +261,34 @@ components:
     replicas: 1
     terminationGracePeriodSeconds: 600
     resources:
-      requests: {cpu: "1", memory: 2Gi}
+      requests: {cpu: "1", memory: 4Gi}
       limits: {memory: 4Gi}
     mounts: [platformConfig, hostPorts, rateLimits, connectors]
     egress: [postgres, redis, temporal, nats, gateway, hostApi, connectors]
     secretEnv: *workerSecrets
     serviceAccountAnnotations: {}
     keda: {minReplicaCount: 1, maxReplicaCount: 8, taskQueue: aiplane-ingest, targetQueueSize: 5, activationTargetQueueSize: 0}
+  worker-parse:             # parsing only: no model gateway, no connectors
+    enabled: true
+    kind: worker
+    image: aiplane-worker
+    module: aiplane.services.worker
+    args: [parse]
+    port: 8081
+    replicas: 1
+    terminationGracePeriodSeconds: 240
+    resources:
+      requests: {cpu: 1, memory: 4Gi}
+      limits: {memory: 4Gi}
+    mounts: [platformConfig, hostPorts, rateLimits]
+    egress: [postgres, redis, temporal, nats, hostApi]
+    secretEnv:
+      AIPLANE_PG_URL: {name: aiplane-worker-db, key: url}
+      AIPLANE_REDIS_URL: {name: aiplane-redis, key: url}
+      AIPLANE_NATS_URL: {name: aiplane-nats, key: url}
+      AIPLANE_SECRET_HOST_API_TOKEN: {name: aiplane-host-api, key: token}
+    serviceAccountAnnotations: {}
+    keda: {minReplicaCount: 1, maxReplicaCount: 20, taskQueue: aiplane-parse, targetQueueSize: 2, activationTargetQueueSize: 0}
   bridge:
     enabled: true
     kind: bridge

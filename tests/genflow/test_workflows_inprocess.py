@@ -19,7 +19,7 @@ from aiplane.core.models import Identity
 from aiplane.genflow import workflows
 from aiplane.genflow.api import create_app
 from aiplane.genflow.orchestration import StatusTracker
-from aiplane.genflow.policies import parse_opts
+from aiplane.genflow.policies import parse_opts, tenant_priority
 from aiplane.genflow.types import PackIngestInput
 from aiplane.genflow.workflows import (
     ExtractOrGenerateWorkflow,
@@ -43,7 +43,9 @@ async def test_every_parse_is_scheduled_with_the_parse_timeouts(monkeypatch, act
 
     async def recording(method, **opts):
         if method.__name__ == "fetch_and_parse":
-            scheduled.append(opts["start_to_close_timeout"])
+            scheduled.append((opts["start_to_close_timeout"], opts.get("task_queue")))
+        else:
+            assert "task_queue" not in opts, method.__name__  # only parsing leaves the job's own queue
         return await execute(method, **opts)
 
     shim.execute_activity_method = recording
@@ -51,7 +53,7 @@ async def test_every_parse_is_scheduled_with_the_parse_timeouts(monkeypatch, act
     inp = SimpleNamespace(tenant_id=TENANT, user_id="u")
     await workflows._parse_docs(StatusTracker(), inp, ["docB"], None, 1)
 
-    assert scheduled == [parse_opts()["start_to_close_timeout"]] * 2
+    assert scheduled == [(parse_opts()["start_to_close_timeout"], "aiplane-parse")] * 2
 
 async def test_pack_ingest_parses_and_indexes_all_docs(monkeypatch, acts, stack):
     install(monkeypatch, acts, "t1:pack_ingest:k")
@@ -93,3 +95,19 @@ async def test_a_job_api_caller_cannot_set_the_audience():
             "inputs": {"artifacts": [], "language": "fr", "audience": ["everyone"]}})
     assert res.status_code == 202, res.text
     assert temporal.start_calls[0]["arg"].audience is None
+
+
+async def test_jobs_start_with_their_tenants_fairness_key():
+    cfg = load_config(ROOT / "config" / "default.yaml", CONFIG_PATH)
+    temporal = FakeTemporalClient()
+    users = {t: Identity(tenant_id=t, user_id="u1") for t in ("acme", "globex")}
+    app = create_app(temporal, InMemoryTokenVerifier(users), cfg)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as http:
+        for tenant, key in (("acme", "a"), ("acme", "b"), ("globex", "c")):
+            res = await http.post("/v1/jobs", headers={"authorization": f"Bearer {tenant}"}, json={
+                "type": "translation", "idempotency_key": key, "inputs": {"artifacts": [], "language": "fr"}})
+            assert res.status_code == 202, res.text
+    first, second, other = [c["priority"].fairness_key for c in temporal.start_calls]
+    assert first == second == tenant_priority("acme").fairness_key
+    assert other != first
+    assert len(first) == 32 and "acme" not in first

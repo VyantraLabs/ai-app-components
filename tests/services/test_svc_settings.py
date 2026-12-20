@@ -60,6 +60,19 @@ def test_defaults_and_ignored_variables():
     assert (s.worker_graceful_shutdown_interactive_s, s.worker_graceful_shutdown_bulk_s,
             s.worker_graceful_shutdown_ingest_s) == (100, 570, 570)
     assert s.connector_approval_ttl_s == 60.0 and s.connector_mcp_check_interval_s == 3600.0
+    assert (s.parse_timeout_s, s.parse_memory_mib, s.parse_slots) == (180, 3072, 1)
+
+
+def test_parse_limits_come_from_the_environment():
+    s = load_settings({"AIPLANE_PARSE_TIMEOUT_S": "1.5", "AIPLANE_PARSE_MEMORY_MIB": "2048", "AIPLANE_PARSE_SLOTS": "2"})
+    assert (s.parse_timeout_s, s.parse_memory_mib, s.parse_slots) == (1.5, 2048, 2)
+
+
+@pytest.mark.parametrize("name", ["AIPLANE_PARSE_TIMEOUT_S", "AIPLANE_PARSE_MEMORY_MIB", "AIPLANE_PARSE_SLOTS"])
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
+def test_parse_limits_must_be_positive(name, value):
+    with pytest.raises(SettingsError, match=name):
+        load_settings({name: value})
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])

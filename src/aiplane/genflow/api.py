@@ -19,7 +19,7 @@ from ..core import correlation
 from ..core.config import PlatformConfig
 from ..core.models import Identity, JobStatus
 from ..core.ports import TokenVerifier
-from .policies import event_job_id
+from .policies import event_job_id, tenant_priority
 from .recipes import job_routes, recipes
 from .types import (
     ExtractOrGenerateInput,
@@ -118,6 +118,7 @@ def create_app(
                 arg,
                 id=job_id,
                 task_queue=queue,
+                priority=tenant_priority(who.tenant_id),  # activities and child workflows inherit it
                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
                 id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
             )

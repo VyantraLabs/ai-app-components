@@ -68,6 +68,9 @@ async def all_dead(pids: list[int]) -> bool:
     return False
 
 
+TIGHT = ParseLimits(timeout_s=60, memory_bytes=1024**3)
+
+
 async def breach(parser, what, limits: ParseLimits) -> ParseLimitExceeded:
     with pytest.raises(ParseLimitExceeded) as error:
         await parse_isolated(parser, what, limits)
@@ -111,7 +114,7 @@ def test_memory_reading_sees_a_real_allocation():
 
 
 async def test_child_memory_error_is_a_limit_breach_without_its_message():
-    error = await breach(doubles.OutOfMemory(), blob("SECRET"), ParseLimits())
+    error = await breach(doubles.OutOfMemory(), blob("SECRET"), TIGHT)
     assert "memory" in str(error) and "SECRET" not in str(error)
 
 
@@ -163,7 +166,7 @@ def grid_pptx() -> bytes:
 )
 async def test_huge_grid_span_is_stopped_by_the_default_limits(parser, make):
     pytest.importorskip(PACKAGES[parser])
-    error = await breach(parser(), document(make(), "a.docx"), ParseLimits())
+    error = await breach(parser(), document(make(), "a.docx"), TIGHT)
     assert "memory" in str(error) or "wall-clock" in str(error)
 
 
@@ -198,7 +201,7 @@ async def test_huge_pptx_grid_span_costs_nothing(parser):
 
 
 async def test_markdown_with_millions_of_blocks_is_stopped_by_the_default_limits():
-    error = await breach(MarkdownParser(), document(b"a\n\n" * 4_000_000, "a.md"), ParseLimits())
+    error = await breach(MarkdownParser(), document(b"a\n\n" * 4_000_000, "a.md"), TIGHT)
     assert "memory" in str(error) or "wall-clock" in str(error)
 
 
@@ -211,7 +214,7 @@ async def test_very_large_workbook_grid_is_the_same_rejection():
     out = io.BytesIO()
     book.save(out)
 
-    error = await breach(DoclingParser(), document(out.getvalue(), "a.xlsx"), ParseLimits())
+    error = await breach(DoclingParser(), document(out.getvalue(), "a.xlsx"), TIGHT)
 
     assert "200000 cells" in str(error)
 
@@ -233,7 +236,7 @@ async def test_element_caps_are_the_same_rejection():
     pytest.importorskip("docx")
     bomb = rewrite(make_docx(), "word/document.xml",
                    lambda xml: xml.replace(b"<w:sectPr", b"<w:p/>" * 1_000_001 + b"<w:sectPr", 1))
-    error = await breach(DocxParser(), document(bomb, "a.docx"), ParseLimits())
+    error = await breach(DocxParser(), document(bomb, "a.docx"), TIGHT)
     assert "1000000 XML elements" in str(error)
 
 
@@ -373,9 +376,18 @@ async def test_empty_path_entries_do_not_put_the_working_directory_back(monkeypa
     assert str(tmp_path) not in tree.title.split(os.pathsep)
 
 
-async def test_at_most_two_children_and_waiting_does_not_count():
+async def test_one_slot_never_runs_two_children():
     async def one():
         await breach(doubles.STALLING[MarkdownParser](), blob("x"), ParseLimits(timeout_s=1.5))
+        return time.monotonic()
+
+    done = sorted(await asyncio.gather(one(), one(), one()))
+    assert min(done[1] - done[0], done[2] - done[1]) > 1
+
+
+async def test_as_many_children_as_slots_and_waiting_does_not_count():
+    async def one():
+        await breach(doubles.STALLING[MarkdownParser](), blob("x"), ParseLimits(timeout_s=1.5, slots=2))
         return time.monotonic()
 
     started = time.monotonic()
@@ -399,7 +411,7 @@ async def test_service_parses_in_a_child_with_its_limits():
         InMemoryChunkStore(), CachedEmbedder(FakeLLM(), "m"), InMemoryPrincipalResolver({}),
         parse_limits=ParseLimits(timeout_s=2),
     )
-    assert ParseLimits() == ParseLimits(timeout_s=60, memory_bytes=1024**3)
+    assert ParseLimits() == ParseLimits(timeout_s=180, memory_bytes=3072 * MB, slots=1)
     with pytest.raises(ParseLimitExceeded):
         await service.ingest(blob("x"), doubles.STALLING[MarkdownParser]())
     tree, _ = await service.parse_and_outline(blob("x"), doubles.EnvProbe())
