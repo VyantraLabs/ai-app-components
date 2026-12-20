@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import signal
 import subprocess
@@ -153,3 +154,105 @@ class ScratchProbe:
         tree = MarkdownParser().parse(blob)
         tree.title = "\n".join([os.environ["TMPDIR"], os.environ["HOME"], os.environ.get("HF_HOME", "")])
         return tree
+
+
+def _outcomes_tree(blob, outcomes: dict[str, str]):
+    return DocumentTree(tenant_id=blob.tenant_id, doc_id=blob.doc_id, title=json.dumps(outcomes), sections=[])
+
+
+class Hostile:
+    """Tries each call the sandbox denies and reports what came back, as an errno name or "allowed"."""
+
+    def parse(self, blob):
+        import errno
+        import socket
+        import threading
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.syscall.restype = ctypes.c_long
+        arm = os.uname().machine in ("aarch64", "arm64")
+        ppid = os.getppid()
+
+        def attempt(call):
+            try:
+                result = call()
+            except OSError as exc:
+                return errno.errorcode.get(exc.errno, str(exc.errno))
+            if isinstance(result, int) and result < 0:
+                return errno.errorcode.get(ctypes.get_errno(), "?")
+            return "allowed"
+
+        def fork():
+            pid = os.fork()
+            if pid == 0:
+                os._exit(0)
+            os.waitpid(pid, 0)
+
+        def sys_(number, *args):
+            return lambda: libc.syscall(ctypes.c_long(number), *(ctypes.c_long(a) for a in (args or (0, 0, 0, 0))))
+
+        def setown():
+            import fcntl
+            write = os.pipe()[1]
+            fcntl.fcntl(write, 8, ppid)  # F_SETOWN: its signals would go to the worker
+
+        pick = (lambda x86, arm_: arm_ if arm else x86)
+
+        outcomes = {
+            "fork": attempt(fork),
+            "clone3": attempt(sys_(435)),
+            "setsid": attempt(os.setsid),
+            "setpgid": attempt(lambda: os.setpgid(ppid, ppid)),
+            "socket": attempt(lambda: socket.socket()),
+            "socketpair": attempt(socket.socketpair),
+            "ptrace": attempt(lambda: libc.ptrace(16, ppid, 0, 0)),
+            "kill": attempt(lambda: os.kill(ppid, 0)),
+            "tgkill": attempt(lambda: libc.tgkill(ppid, ppid, 0)),
+            "process_vm_readv": attempt(lambda: libc.process_vm_readv(ppid, None, 0, None, 0, 0)),
+            "io_uring_setup": attempt(sys_(425)),
+            "shmget": attempt(lambda: libc.shmget(0, 1, 0)),
+            "keyctl": attempt(sys_(219 if arm else 250)),
+            "unshare": attempt(lambda: libc.unshare(0x10000000)),  # CLONE_NEWUSER
+            "kill_group0": attempt(lambda: os.kill(0, 0)),
+            "kill_all": attempt(lambda: os.kill(-1, 0)),
+            "kill_parent_group": attempt(lambda: os.kill(-ppid, 0)),
+            "tkill": attempt(sys_(pick(200, 130), ppid, 0)),
+            "pidfd_send_signal": attempt(sys_(424, 0, 0, 0, 0)),
+            "rt_tgsigqueueinfo": attempt(sys_(pick(297, 240), ppid, ppid, 0, 0)),
+            "fcntl_setown": attempt(setown),
+            "prlimit64": attempt(lambda: libc.prlimit(ppid, 7, None, None)),
+            "setpriority": attempt(lambda: libc.setpriority(2, os.getuid(), 0)),  # PRIO_USER
+            "kill_self": attempt(lambda: os.kill(os.getpid(), 0)),
+        }
+        ran = []
+        thread = threading.Thread(target=lambda: ran.append(1))
+        thread.start()
+        thread.join()
+        outcomes["thread"] = "ran" if ran else "did not run"
+        return _outcomes_tree(blob, outcomes)
+
+
+class Leaver:
+    """Reports its own process id, so a test can check nothing of it is left."""
+
+    def parse(self, blob):
+        return _outcomes_tree(blob, {"pid": os.getpid()})
+
+
+class FileProbe:
+    """Reads (or with write=True creates) one path and reports whether it could."""
+
+    def __init__(self, path: str, write: bool = False):
+        self.path, self.write = path, write
+
+    def parse(self, blob):
+        try:
+            with open(self.path, "w" if self.write else "rb") as stream:
+                if self.write:
+                    stream.write("x")
+                else:
+                    stream.read(1)
+            outcome = "allowed"
+        except OSError as exc:
+            outcome = type(exc).__name__
+        return _outcomes_tree(blob, {"file": outcome})

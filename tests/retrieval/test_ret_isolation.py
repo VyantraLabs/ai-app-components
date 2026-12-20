@@ -253,6 +253,13 @@ def pids_in(path) -> list[int]:
     return [int(p) for p in path.read_text().split()]
 
 
+@pytest.fixture
+def unsandboxed(monkeypatch):
+    """These tests make the child start processes, which the sandbox exists to refuse."""
+    monkeypatch.setattr(isolated, "_sandbox_mode", lambda limits: "off")
+
+
+@pytest.mark.usefixtures("unsandboxed")
 async def test_child_and_grandchildren_die_on_a_breach(tmp_path):
     pid_file = tmp_path / "pids"
     await breach(doubles.Spawner(str(pid_file)), blob("x"), ParseLimits(timeout_s=8))
@@ -260,6 +267,7 @@ async def test_child_and_grandchildren_die_on_a_breach(tmp_path):
     assert len(pids) == 3 and await all_dead(pids)
 
 
+@pytest.mark.usefixtures("unsandboxed")
 async def test_child_and_grandchildren_die_on_cancellation(tmp_path):
     pid_file = tmp_path / "pids"
     task = asyncio.create_task(parse_isolated(doubles.Spawner(str(pid_file)), blob("x")))
@@ -271,6 +279,7 @@ async def test_child_and_grandchildren_die_on_cancellation(tmp_path):
     assert await all_dead(pids_in(pid_file))
 
 
+@pytest.mark.usefixtures("unsandboxed")
 async def test_grandchildren_holding_the_result_pipe_do_not_hang_a_successful_parse(tmp_path):
     pid_file = tmp_path / "pids"
     started = time.monotonic()
@@ -387,6 +396,7 @@ async def test_one_slot_never_runs_two_children():
     assert min(done[1] - done[0], done[2] - done[1]) > 1
 
 
+@pytest.mark.usefixtures("unsandboxed")  # several slots would require Landlock
 async def test_as_many_children_as_slots_and_waiting_does_not_count():
     async def one():
         await breach(doubles.STALLING[MarkdownParser](), blob("x"), ParseLimits(timeout_s=1.5, slots=2))
