@@ -114,9 +114,12 @@ PDF is rejected.
   it relies on the harness refusing unconfirmed `action` calls and on the result carrying `content`.
 - `ObjectStorageAdapter` cannot enforce tenant layout: the supplied `ObjectStore` must be scoped to the tenant,
   and who may register storage sources is the host's decision. No real S3/GCS/Azure store is included.
-- Items are processed sequentially (no concurrency limit tuning), every `ConnectorLinkAdapter` call re-reads
-  `connections()`, and changing only an ACL re-fetches the file (a store-level `set_acl` would avoid that). Follow-ups.
-- Only an in-memory `SourceStore` exists; there is no persistent store, scheduler for periodic sync, or
+- The in-process `SourceService.ingest` and `sync` process items one after another. The scheduled
+  `SourceSyncWorkflow` runs up to `AIPLANE_SOURCE_SYNC_CONCURRENCY` items at once (default 4; stage, parse on
+  `aiplane-parse`, commit, per item). Every `ConnectorLinkAdapter` call re-reads `connections()`, and changing
+  only an ACL re-fetches the file (a store-level `set_acl` would avoid that). Follow-ups.
+- The source store is PostgreSQL (`PostgresSourceStore`, `PostgresStagingStore`) when a pool is configured and
+  in memory otherwise (dev). Periodic sync has a scheduler (Temporal Schedules, `docs/GENFLOW.md`). There is no
   transactional guarantee between the index and the source state (a crash between indexing and saving state
   re-ingests the item next time, which is idempotent).
 - Not in the parsers' reach yet, so rejected as `unsupported_type`: legacy doc/ppt/xls, images.

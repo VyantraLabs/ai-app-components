@@ -505,7 +505,7 @@ Decision:
 - `AIPLANE_PARSE_TIMEOUT_S` (180), `AIPLANE_PARSE_MEMORY_MIB` (3072), `AIPLANE_PARSE_SLOTS` (1), in code and Helm `config`. These replace the 60 s / 1 GB defaults. `memory x slots + 1 GiB` must fit the parse and ingest pod limits.
 - Helm `worker-parse`: KEDA on `aiplane-parse` (1 to 20, target 2), egress postgres, redis, temporal, nats and host API only, no gateway key, no connectors.
 - Job and source-sync workflows start with `Priority(fairness_key=sha256(tenant_id)[:32])`. Server support: see the T49 entries below.
-- Source sync still parses in the ingest pool under the same limits.
+- Source sync still parses in the ingest pool under the same limits until T51; since T51 it parses on the parse queue.
 - T45: a separate parse worker image with the models baked in; interactive and bulk images drop the parsing extra.
 
 Rejected: larger pods for every pool; parsing on the ingest queue; a warm child reused across documents (breaks isolation between tenants).
