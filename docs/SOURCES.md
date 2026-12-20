@@ -68,10 +68,14 @@ stream), `zip_bomb` (uncompressed size, compression ratio or entry count), `unsu
 (only what the parsers read: pdf, pptx, docx, xlsx, markdown, text), `malware_scan_failed` (a `scan` hook
 returning false or raising). An item that was indexed and later fails intake is removed from the index.
 
-The parsers are stricter than intake: they refuse any office file over 50,000,000 bytes uncompressed or
-1,000,000 XML elements (`ValueError`). A heavily formatted real file, or a deck or document with large
-embedded images or media, can hit these caps even though intake (50 MB compressed, 500 MB uncompressed)
-lets it through.
+The parsers are stricter than intake. Every document is parsed in a child process with a 60 s wall-clock
+and 1 GB memory limit (`ParseLimits`, passed to `RetrievalService`), and office files over 50,000,000
+bytes uncompressed or 1,000,000 XML elements are refused. A breach reports `rejected` with
+`parse_limit_exceeded` and removes a previously indexed version. A heavily formatted real file, or a
+deck or document with large embedded images or media, can hit these caps even though intake (50 MB
+compressed, 500 MB uncompressed) lets it through. The docling PDF pipeline needs more than 1 GB (its
+models alone take about 0.9 to 1 GB; two text pages peaked at 1.3 to 2 GB), so at the default every
+PDF is rejected.
 
 ## Sync and freeze
 

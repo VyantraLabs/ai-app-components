@@ -1,5 +1,8 @@
 {{- range $name, $c := .Values.components }}
 {{- if $c.enabled }}
+{{- if and (eq $c.kind "worker") (not (index $.Values.components "worker-parse").enabled) }}
+{{- fail (printf "components.worker-parse is disabled while components.%s is enabled: only it parses documents, so jobs would wait and then fail" $name) }}
+{{- end }}
 {{- $fullname := printf "%s-%s" $.Release.Name $name }}
 {{- $isApi := eq $c.kind "api" }}
 {{- $portName := ternary "http" "health" $isApi }}

@@ -31,6 +31,13 @@ def _interval(raw: str) -> float:
     return value
 
 
+def _count(raw: str) -> int:
+    value = int(raw)
+    if value <= 0:
+        raise ValueError(raw)
+    return value
+
+
 def _choice(*options: str) -> Callable[[str], str]:
     def parse(raw: str) -> str:
         if raw not in options:
@@ -80,6 +87,10 @@ class Settings(BaseModel):
     centrifugo_api_url: str | None = None
     centrifugo_api_key: SecretStr | None = None
     worker_max_concurrent_activities: int | None = None
+    # One document's parse child; memory x slots + 1 GiB must fit a parsing pod's limit.
+    parse_timeout_s: float = 180
+    parse_memory_mib: int = 3072
+    parse_slots: int = 1
     # Just under the chart's termination grace periods (120 s interactive, 600 s bulk and ingest).
     worker_graceful_shutdown_interactive_s: int = 100
     worker_graceful_shutdown_bulk_s: int = 570
@@ -140,6 +151,9 @@ _TABLE: tuple[tuple[str, str, Callable[[str], Any], str], ...] = (
     ("reranker_url", "AIPLANE_RERANKER_URL", str, "text"),
     ("centrifugo_api_url", "AIPLANE_CENTRIFUGO_API_URL", str, "text"),
     ("centrifugo_api_key", "AIPLANE_CENTRIFUGO_API_KEY", SecretStr, "text"),
+    ("parse_timeout_s", "AIPLANE_PARSE_TIMEOUT_S", _interval, "a number above 0"),
+    ("parse_memory_mib", "AIPLANE_PARSE_MEMORY_MIB", _count, "an integer above 0"),
+    ("parse_slots", "AIPLANE_PARSE_SLOTS", _count, "an integer above 0"),
     (
         "worker_max_concurrent_activities", "AIPLANE_WORKER_MAX_CONCURRENT_ACTIVITIES", int, "an integer",
     ),

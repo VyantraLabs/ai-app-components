@@ -17,7 +17,12 @@ from temporalio.worker import Worker
 
 from aiplane.core.ports import NonRetryable
 from aiplane.genflow.activities import GenflowActivities
-from aiplane.genflow.policies import BULK_QUEUE, INTERACTIVE_QUEUE, sandbox_runner
+from aiplane.genflow.policies import (
+    BULK_QUEUE,
+    INTERACTIVE_QUEUE,
+    PARSE_QUEUE,
+    sandbox_runner,
+)
 from aiplane.genflow.types import ExtractOrGenerateInput, MapReduceInput
 from aiplane.genflow.workflows import (
     ALL_WORKFLOWS,
@@ -47,12 +52,13 @@ def workers(env, stack):
     return [
         Worker(env.client, task_queue=q, workflows=ALL_WORKFLOWS, activities=acts,
                workflow_runner=sandbox_runner())
-        for q in (INTERACTIVE_QUEUE, BULK_QUEUE)
+        for q in (INTERACTIVE_QUEUE, BULK_QUEUE, PARSE_QUEUE)
     ]
 
 
 async def test_agenda_extracted_end_to_end(env, stack):
-    async with workers(env, stack)[0]:
+    ws = workers(env, stack)
+    async with ws[0], ws[2]:
         result = await env.client.execute_workflow(
             ExtractOrGenerateWorkflow.run,
             ExtractOrGenerateInput(
@@ -78,7 +84,7 @@ async def test_insights_with_failing_persona_and_retry_item(env, stack):
         items=[{"id": "a1", "title": "Budget capex increase"}], retry_window_s=3600,
     )
     ws = workers(env, stack)
-    async with ws[0], ws[1]:
+    async with ws[0], ws[1], ws[2]:
         handle = await env.client.start_workflow(
             MapReduceWorkflow.run, inp, id=f"{TENANT}:insights:{uuid.uuid4()}",
             task_queue=BULK_QUEUE,

@@ -22,6 +22,7 @@ with workflow.unsafe.imports_passed_through():
         io_opts,
         model_opts,
         notify_opts,
+        parse_opts,
         waiting_opts,
     )
     from .ports import StructureItem, WorkItem
@@ -121,7 +122,7 @@ async def _parse_docs(
 
     await run_bounded(
         doc_ids,
-        lambda d: _act(A.fetch_and_parse, [inp.tenant_id, d], io_opts()),
+        lambda d: _act(A.fetch_and_parse, [inp.tenant_id, d], parse_opts()),
         limit=limit,
         should_stop=lambda: t.cancelled,
         on_start=lambda d: t.item(f"parse:{d}", "running"),
@@ -182,7 +183,7 @@ class PackIngestWorkflow:
         finished = 0
 
         async def one(doc_id: str) -> ParsedRef:
-            ref = await _act(A.fetch_and_parse, [inp.tenant_id, doc_id], io_opts())
+            ref = await _act(A.fetch_and_parse, [inp.tenant_id, doc_id], parse_opts())
             refs[doc_id] = ref
             await _act(A.index_document, [inp.tenant_id, doc_id], index_opts())
             return ref

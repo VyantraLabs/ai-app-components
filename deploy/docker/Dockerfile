@@ -26,15 +26,25 @@ RUN mkdir /opt/tiktoken-cache \
       done ;; \
     esac
 
+# Docling would download its models on first use, which blocked egress and a read-only root both
+# prevent. These are the ones its default PDF pipeline loads: layout, table structure and OCR.
+RUN mkdir /opt/docling-models \
+ && case ",${EXTRAS}," in *,parsing,*) \
+      /opt/venv/bin/docling-tools models download -o /opt/docling-models layout tableformer rapidocr ;; \
+    esac
+
 FROM python:3.11-slim-bookworm
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOME=/tmp \
     TMPDIR=/tmp \
-    TIKTOKEN_CACHE_DIR=/opt/tiktoken-cache
+    TIKTOKEN_CACHE_DIR=/opt/tiktoken-cache \
+    DOCLING_ARTIFACTS_PATH=/opt/docling-models \
+    HF_HUB_OFFLINE=1
 COPY --from=build /opt/venv /opt/venv
 COPY --from=build /opt/tiktoken-cache /opt/tiktoken-cache
+COPY --from=build /opt/docling-models /opt/docling-models
 # Fixed UID so Kubernetes runAsNonRoot checks and volume ownership are predictable.
 # Nothing installs packages at run time, so the base image's installers go.
 RUN /usr/local/bin/python -m pip uninstall -y setuptools wheel pip \

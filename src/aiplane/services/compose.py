@@ -467,6 +467,7 @@ def build_retrieval(
     res: Resources, config: PlatformConfig, llm: LLMClient, pool: AsyncConnectionPool | None, ports: HostPorts
 ) -> RetrievalService:
     from ..retrieval.embedder import CachedEmbedder
+    from ..retrieval.isolated import ParseLimits
     from ..retrieval.pgstore import PostgresChunkStore
     from ..retrieval.rerank import HttpReranker
     from ..retrieval.service import RetrievalService
@@ -477,7 +478,13 @@ def build_retrieval(
     if res.settings.reranker_url:
         reranker = HttpReranker(res.settings.reranker_url)
         res.on_close(reranker.aclose)
-    return RetrievalService(store, CachedEmbedder(llm, config.embed_model), ports.principal_resolver, reranker)
+    limits = ParseLimits(
+        timeout_s=res.settings.parse_timeout_s, memory_bytes=res.settings.parse_memory_mib * 1024**2,
+        slots=res.settings.parse_slots,
+    )
+    return RetrievalService(
+        store, CachedEmbedder(llm, config.embed_model), ports.principal_resolver, reranker, parse_limits=limits,
+    )
 
 
 async def _refresh_approvals(manifests: ManifestRegistry, approvals: ApprovalStore, settings: Settings) -> None:

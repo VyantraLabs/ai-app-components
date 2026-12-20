@@ -21,6 +21,7 @@ from aiplane.core.ports import PrincipalResolver, Reranker
 
 from .chunking import chunk_tree
 from .embedder import CachedEmbedder
+from .isolated import DEFAULT_LIMITS, ParseLimits, parse_isolated
 from .outline import outline
 from .parsing import Parser, parser_for
 from .store import ChunkStore
@@ -43,6 +44,8 @@ class IngestResult(BaseModel):
 
 
 class RetrievalService:
+    """A custom `Parser` passed to ingestion must be picklable and importable in the parse child."""
+
     def __init__(
         self,
         store: ChunkStore,
@@ -54,6 +57,7 @@ class RetrievalService:
         clock: Callable[[], float] = time.monotonic,
         max_chars: int = 1200,
         overlap_blocks: int = 0,
+        parse_limits: ParseLimits = DEFAULT_LIMITS,
     ):
         self._store = store
         self._embedder = embedder
@@ -64,6 +68,7 @@ class RetrievalService:
         self._clock = clock
         self._max_chars = max_chars
         self._overlap = overlap_blocks
+        self._parse_limits = parse_limits
         self._principals: dict[tuple[str, str], tuple[float, set[str]]] = {}
 
     # ------------------------------------------------------------ principals
@@ -136,9 +141,9 @@ class RetrievalService:
         self, blob: DocumentBlob, parser: Parser | None = None
     ) -> tuple[DocumentTree, list[dict]]:
         """First half of ingestion: cheap and model-free, so the workflow can publish the
-        outline before embedding finishes."""
+        outline before embedding finishes. The parser runs in a child process (see isolated.py)."""
         parser = parser or parser_for(blob.media_type or blob.filename)
-        tree = await asyncio.to_thread(parser.parse, blob)
+        tree = await parse_isolated(parser, blob, self._parse_limits)
         return tree, outline(tree)
 
     async def index_tree(

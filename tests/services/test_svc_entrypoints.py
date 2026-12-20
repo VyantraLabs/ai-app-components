@@ -34,7 +34,7 @@ def test_the_worker_needs_a_pool_name(tmp_path):
         [sys.executable, "-m", "aiplane.services.worker"], capture_output=True, text=True, env={}, cwd=tmp_path,
         timeout=START_BUDGET_S, check=False,
     )
-    assert done.returncode == 1 and "interactive|bulk|ingest|all" in done.stderr
+    assert done.returncode == 1 and "interactive|bulk|ingest|parse|all" in done.stderr
 
 
 @pytest.mark.parametrize(("env", "named"), [

@@ -293,7 +293,7 @@ def stack(database, tmp_path_factory):
         s.start("retrieval-api", "retrieval_api", role="retrieval")
         s.start("job-api", "job_api", role="job")
         s.start("chat-api", "chat_api", role="chat")
-        for pool in ("interactive", "bulk", "ingest"):
+        for pool in ("interactive", "bulk", "ingest", "parse"):
             s.start(f"worker-{pool}", "worker", pool, role="worker")
         s.start("bridge", "bridge")
         yield s
@@ -312,6 +312,7 @@ CHECKS = {
     "worker-interactive": {"pg", "redis", "temporal", "nats"},
     "worker-bulk": {"pg", "redis", "temporal", "nats"},
     "worker-ingest": {"pg", "redis", "temporal", "nats"},
+    "worker-parse": {"pg", "redis", "temporal", "nats"},
     "bridge": {"redis", "nats"},
 }
 

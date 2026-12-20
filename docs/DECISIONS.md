@@ -240,6 +240,7 @@ Retrieval stays in-process in the chat API and the workers. They need PostgreSQL
 | interactive worker | `aiplane.services.worker` | `python -m aiplane.services.worker interactive` | genflow, retrieval, ctxbuild, limiter, bus, connectors, parsing | 8081 health | KEDA, `aiplane-interactive` backlog |
 | bulk worker | same | `python -m aiplane.services.worker bulk` | same | 8081 | KEDA, `aiplane-bulk` backlog |
 | ingest worker | same | `python -m aiplane.services.worker ingest` | same | 8081 | KEDA, `aiplane-ingest` backlog |
+| parse worker | same | `python -m aiplane.services.worker parse` | same | 8081 | KEDA, `aiplane-parse` backlog |
 | bus-to-realtime bridge | `aiplane.services.bridge` | `python -m aiplane.services.bridge` | realtime, bus, limiter | 8081 | fixed 2 replicas |
 | schema migration | `aiplane.services.migrate` | `python -m aiplane.services.migrate` | retrieval, genflow, speech, connectors, agents | none | Helm pre-install/pre-upgrade Job |
 
@@ -506,6 +507,6 @@ Decision:
 
 Rejected: larger pods for every pool; parsing on the ingest queue; a warm child reused across documents (breaks isolation between tenants).
 
-Consequences: workflow histories change, so the dev Temporal namespace is recreated. Scanned PDFs over about 50 pages exceed 180 s and are rejected.
+Consequences: workflow histories change, so the dev Temporal namespace is recreated. PDFs over about 60 text pages (2 CPUs, 2 threads) exceed 180 s and are rejected; at 1 CPU and 4 threads the limit is about 13 pages. Scanned PDFs were not measured. These are review measurements; page content matters a lot (plain synthetic text pages ran several times faster, see `deploy/README.md`).
 
 Reverse if: parse pods are still killed for memory (move to a cgroup per child), or source sync moves all parsing to the parse queue (the ingest pod shrinks).

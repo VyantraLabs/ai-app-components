@@ -1,6 +1,6 @@
-"""Genflow worker process. Run with `python -m aiplane.services.worker interactive|bulk|ingest|all`.
+"""Genflow worker process. Run with `python -m aiplane.services.worker interactive|bulk|ingest|parse|all`.
 
-Every pool gets the same dependencies; the pool only selects which task queues it polls.
+Every pool builds the same dependencies; the pool selects which task queues it polls.
 """
 from __future__ import annotations
 
@@ -14,7 +14,13 @@ from typing import TYPE_CHECKING, Any
 from temporalio.client import Client
 from temporalio.worker import Worker
 
-from ..genflow.policies import ALL_QUEUES, BULK_QUEUE, INGEST_QUEUE, INTERACTIVE_QUEUE
+from ..genflow.policies import (
+    ALL_QUEUES,
+    BULK_QUEUE,
+    INGEST_QUEUE,
+    INTERACTIVE_QUEUE,
+    PARSE_QUEUE,
+)
 from ..genflow.source_sync import SourceSyncWorkflow, source_sync_activities
 from ..genflow.worker import build_workers
 from . import compose
@@ -36,6 +42,7 @@ POOLS = {
     "interactive": (INTERACTIVE_QUEUE,),
     "bulk": (BULK_QUEUE,),
     "ingest": (INGEST_QUEUE,),
+    "parse": (PARSE_QUEUE,),
     "all": ALL_QUEUES,
 }
 REQUIRED = ("config_path", "host_ports_path", "pg_url", "redis_url", "temporal_address", "nats_url", "gateway_url")
@@ -47,6 +54,7 @@ def graceful_shutdown_timeout(settings: Settings, pool: str) -> timedelta:
         "interactive": settings.worker_graceful_shutdown_interactive_s,
         "bulk": settings.worker_graceful_shutdown_bulk_s,
         "ingest": settings.worker_graceful_shutdown_ingest_s,
+        "parse": settings.parse_timeout_s + 20,  # one whole parse, then storing its result
     }
     return timedelta(seconds=max(seconds.values()) if pool == "all" else seconds[pool])
 
@@ -101,10 +109,14 @@ async def build(settings: Settings, pool: str, *, temporal: Client | None = None
         workflows, activities = [], []
         if INGEST_QUEUE in POOLS[pool]:
             workflows, activities = _build_source_sync(res, deps)
-        workers = build_workers(
-            client, deps, POOLS[pool], settings.worker_max_concurrent_activities,
-            graceful_shutdown_timeout(settings, pool), workflows, activities,
-        )
+        grace = graceful_shutdown_timeout(settings, pool)
+        workers = []
+        if queues := tuple(q for q in POOLS[pool] if q != PARSE_QUEUE):
+            workers += build_workers(
+                client, deps, queues, settings.worker_max_concurrent_activities, grace, workflows, activities,
+            )
+        if PARSE_QUEUE in POOLS[pool]:  # no more activities than parse children, so none waits in a pod
+            workers += build_workers(client, deps, (PARSE_QUEUE,), settings.parse_slots, grace)
         if INGEST_QUEUE in POOLS[pool]:
             if res.connectors is None:
                 log.warning("no connectors are configured: MCP manifests are not checked for drift")

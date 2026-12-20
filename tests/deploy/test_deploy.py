@@ -49,7 +49,7 @@ def build_lines() -> dict[str, set[str]]:
 def test_entrypoint_table_is_parsed():
     commands = [row["command"] for row in entrypoint_rows()]
     assert "python -m aiplane.services.worker interactive" in commands
-    assert len(commands) == 8
+    assert len(commands) == 9
 
 
 def test_every_extra_used_in_the_build_exists_in_pyproject():
@@ -63,7 +63,9 @@ def test_image_extras_match_the_decision_table():
         "retrieval-api": by_process["retrieval API"],
         "job-api": by_process["job API"],
         "chat-api": by_process["chat API"],
-        "worker": by_process["interactive worker"],
+        # "Parse worker pool" decision: only the parsing pools' image carries the parsing extra
+        "worker": by_process["interactive worker"] - {"parsing"},
+        "worker-parse": by_process["interactive worker"],  # ingest and parse
         "bridge": by_process["bus-to-realtime bridge"],
         "migrate": by_process["schema migration"],
     }
@@ -75,6 +77,7 @@ IMAGE_MODULES = {
     "job-api": "aiplane.services.job_api",
     "chat-api": "aiplane.services.chat_api",
     "worker": "aiplane.services.worker",
+    "worker-parse": "aiplane.services.worker",
     "bridge": "aiplane.services.bridge",
     "migrate": "aiplane.services.migrate",
 }
@@ -109,14 +112,18 @@ def top_level_names(requirements: list[str]) -> set[str]:
     return names
 
 
-def import_with_only(module: str, extras: set[str]) -> subprocess.CompletedProcess:
+def import_with_only(
+    module: str, extras: set[str], then: str = "", args: list[str] | None = None
+) -> subprocess.CompletedProcess:
     """Imports `module` in a fresh interpreter where packages outside `extras` cannot be imported."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     groups = {k: v for k, v in project["optional-dependencies"].items() if k != "dev"}
     allowed = top_level_names(project["dependencies"] + [r for e in extras for r in groups[e]])
     blocked = top_level_names([r for group in groups.values() for r in group]) - allowed
     return subprocess.run(
-        [sys.executable, "-c", BLOCKER, module, ",".join(sorted(blocked))],
+        # the blocker stays installed while `then` runs, with `args` as its own argv
+        [sys.executable, "-c", BLOCKER + "sys.argv[1:] = sys.argv[3:]\n" + then,
+         module, ",".join(sorted(blocked)), *(args or [])],
         capture_output=True, text=True, check=False,
     )
 
@@ -125,6 +132,53 @@ def import_with_only(module: str, extras: set[str]) -> subprocess.CompletedProce
 def test_entrypoint_imports_with_only_its_image_extras(image):
     result = import_with_only(IMAGE_MODULES[image], build_lines()[image])
     assert result.returncode == 0, result.stderr[-600:]
+
+
+START_POOL = """
+import asyncio, sys
+from aiplane.services import worker
+from aiplane.services.settings import Settings
+
+async def main():
+    # workers are not constructed: that needs a Temporal server; everything they are built from is
+    worker.build_workers = lambda *args: []
+    settings = Settings(mode="dev", config_path=sys.argv[1], host_ports_path=sys.argv[2],
+                        packs="aiplane_packs.meetings", temporal_address="temporal.invalid:7233")
+    _, res = await worker.build(settings, sys.argv[3], temporal=object())
+    await res.aclose()
+
+asyncio.run(main())
+"""
+
+
+@pytest.mark.parametrize("pool", ["interactive", "bulk"])
+def test_pools_that_do_not_parse_start_without_the_parsing_extra(pool, tmp_path):
+    ports = tmp_path / "ports.yaml"
+    ports.write_text("".join(
+        f'{name}: {{adapter: http, base_url: "http://host.invalid/ai"}}\n'
+        for name in ("token_verifier", "principal_resolver", "document_source", "result_sink", "notification_sink")
+    ))
+    result = import_with_only(
+        "aiplane.services.worker", build_lines()["worker"], then=START_POOL,
+        args=[str(ROOT / "config" / "default.yaml"), str(ports), pool],
+    )
+    assert result.returncode == 0, result.stderr[-1200:]
+
+
+def test_the_parsing_image_is_used_by_exactly_the_pools_that_parse():
+    images = {name: c["image"] for name, c in VALUES["components"].items() if c["module"] == "aiplane.services.worker"}
+    assert images == {
+        "worker-interactive": "aiplane-worker", "worker-bulk": "aiplane-worker",
+        "worker-ingest": "aiplane-worker-parse", "worker-parse": "aiplane-worker-parse",
+    }
+    assert "parsing" not in build_lines()["worker"] and "parsing" in build_lines()["worker-parse"]
+
+
+def test_parsing_images_carry_the_docling_models():
+    build, final = (DOCKER / "Dockerfile").read_text().rsplit("\nFROM ", 1)
+    assert re.search(r"\*,parsing,\*\).*?docling-tools models download -o /opt/docling-models", build, re.DOTALL)
+    assert "COPY --from=build /opt/docling-models /opt/docling-models" in final
+    assert "DOCLING_ARTIFACTS_PATH=/opt/docling-models" in final
 
 
 def test_migrate_needs_more_than_retrieval_and_genflow():
@@ -228,7 +282,7 @@ def test_job_api_has_what_the_source_routes_need():
 
 def test_connector_hosts_are_reachable_only_from_chat_the_workers_and_the_source_routes():
     allowed = {n for n, c in VALUES["components"].items() if "connectors" in c["egress"]}
-    assert allowed == {"chat-api", "job-api", "worker-interactive", "worker-bulk", "worker-ingest"}
+    assert allowed == {"chat-api", "job-api", "worker-interactive", "worker-bulk", "worker-ingest"}  # never parse
     # A component that may reach connector hosts also gets the manifests, and nothing else does.
     assert allowed == {n for n, c in VALUES["components"].items() if "connectors" in c["mounts"]}
 
@@ -265,8 +319,10 @@ def test_worker_scaling_floors():
     workers = VALUES["components"]
     assert workers["worker-bulk"]["keda"]["minReplicaCount"] == 0
     assert workers["worker-interactive"]["keda"]["minReplicaCount"] >= 1
-    queues = {n: workers[n]["keda"]["taskQueue"] for n in ("worker-interactive", "worker-bulk", "worker-ingest")}
+    names = ("worker-interactive", "worker-bulk", "worker-ingest", "worker-parse")
+    queues = {n: workers[n]["keda"]["taskQueue"] for n in names}
     assert queues == {
+        "worker-parse": "aiplane-parse",
         "worker-interactive": "aiplane-interactive",
         "worker-bulk": "aiplane-bulk",
         "worker-ingest": "aiplane-ingest",
@@ -410,6 +466,62 @@ def test_tiktoken_reads_its_cache_directory_from_the_variable_the_image_sets():
     assert "hashlib.sha1(blobpath.encode())" in source
 
 
+def mib(quantity: str) -> int:
+    return int(quantity[:-2]) * {"Mi": 1, "Gi": 1024}[quantity[-2:]]
+
+
+def test_the_parse_worker_holds_only_what_parsing_needs():
+    parse = VALUES["components"]["worker-parse"]
+    assert parse["args"] == ["parse"]
+    assert parse["egress"] == ["postgres", "redis", "temporal", "nats", "hostApi"]
+    assert parse["mounts"] == ["platformConfig", "hostPorts", "rateLimits"]
+    assert set(parse["secretEnv"]) == {
+        "AIPLANE_PG_URL", "AIPLANE_REDIS_URL", "AIPLANE_NATS_URL", "AIPLANE_SECRET_HOST_API_TOKEN",
+    }
+    assert parse["resources"]["requests"] == {"cpu": 2, "memory": "4Gi"}
+    assert parse["resources"]["limits"] == {"cpu": 2, "memory": "4Gi"}
+    assert parse["keda"] == {
+        "minReplicaCount": 1, "maxReplicaCount": 20, "taskQueue": "aiplane-parse",
+        "targetQueueSize": 2, "activationTargetQueueSize": 0,
+    }
+    assert parse["terminationGracePeriodSeconds"] == 240 > VALUES["config"]["parseTimeoutS"] + 20
+
+
+@pytest.mark.parametrize("name", ["worker-parse", "worker-ingest"])
+def test_parse_memory_fits_every_pod_that_parses(name):
+    config = VALUES["config"]
+    component = VALUES["components"][name]
+    needed = config["parseMemoryMib"] * config["parseSlots"] + 1024
+    assert needed <= mib(component["resources"]["limits"]["memory"])
+    assert component["resources"]["requests"]["memory"] == "4Gi"
+
+
+@pytest.mark.parametrize("name", ["worker-parse", "worker-ingest"])
+def test_parsing_uses_as_many_threads_as_its_pod_has_cpus(name):
+    resources = VALUES["components"][name]["resources"]
+    assert VALUES["config"]["parseThreads"] == resources["requests"]["cpu"] == resources["limits"]["cpu"] == 2
+    text = (CHART / "templates" / "configmaps.yaml").read_text()
+    block = text.split(".Values.config.parseThreads }}", 1)[1].split("{{- end }}")[0]
+    assert "OMP_NUM_THREADS:" in block and "DOCLING_NUM_THREADS:" in block
+
+
+def test_parsing_images_never_call_the_model_hub():
+    final = (DOCKER / "Dockerfile").read_text().rsplit("\nFROM ", 1)[1]
+    assert "HF_HUB_OFFLINE=1" in final
+
+
+def test_parse_limits_reach_every_pod_as_the_code_defaults():
+    from aiplane.services.settings import Settings
+
+    config, defaults = VALUES["config"], Settings()
+    assert (config["parseTimeoutS"], config["parseMemoryMib"], config["parseSlots"]) == (
+        defaults.parse_timeout_s, defaults.parse_memory_mib, defaults.parse_slots)
+    text = (CHART / "templates" / "configmaps.yaml").read_text()
+    for name, value in (("AIPLANE_PARSE_TIMEOUT_S", "parseTimeoutS"), ("AIPLANE_PARSE_MEMORY_MIB", "parseMemoryMib"),
+                        ("AIPLANE_PARSE_SLOTS", "parseSlots")):
+        assert re.search(rf"\.Values\.config\.{value} \}}\}}\s+{name}: ", text), name
+
+
 HELM = shutil.which("helm")
 HELM_SETS = [
     "--set", "image.repository=registry.test/aiplane",
@@ -434,15 +546,36 @@ def test_helm_lint_and_template_are_clean(values_file):
     assert rendered.returncode == 0, rendered.stderr
     docs = [d for d in yaml.safe_load_all(rendered.stdout) if d]
     kinds = [d["kind"] for d in docs]
-    assert kinds.count("Deployment") == 7
+    assert kinds.count("Deployment") == 8
     assert kinds.count("HorizontalPodAutoscaler") == 3
-    assert kinds.count("ScaledObject") == 3
-    assert kinds.count("PodDisruptionBudget") == 7
+    assert kinds.count("ScaledObject") == 4
+    assert kinds.count("PodDisruptionBudget") == 8
     assert kinds.count("Job") == 1
     for deployment in (d for d in docs if d["kind"] == "Deployment"):
         container = deployment["spec"]["template"]["spec"]["containers"][0]
         modes = [e["value"] for e in container["env"] if e["name"] == "AIPLANE_MODE"]
         assert modes == ["production"]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_parse_limits_are_rendered():
+    args = [str(CHART), "-f", str(CHART / "values-onprem.yaml"), *HELM_SETS]
+    docs = [d for d in yaml.safe_load_all(helm("template", "aiplane", *args).stdout) if d]
+    [env] = [d["data"] for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "aiplane-env"]
+    assert (env["AIPLANE_PARSE_TIMEOUT_S"], env["AIPLANE_PARSE_MEMORY_MIB"], env["AIPLANE_PARSE_SLOTS"]) == (
+        "180", "3072", "1")
+    assert (env["OMP_NUM_THREADS"], env["DOCLING_NUM_THREADS"]) == ("2", "2")
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_the_chart_refuses_workers_without_a_parse_worker():
+    base = [str(CHART), "-f", str(CHART / "values-onprem.yaml"), *HELM_SETS,
+            "--set", "components.worker-parse.enabled=false"]
+    refused = helm("template", "aiplane", *base)
+    assert refused.returncode != 0 and "worker-parse" in refused.stderr
+    others = [f"components.worker-{pool}.enabled=false" for pool in ("interactive", "bulk", "ingest")]
+    without_workers = helm("template", "aiplane", *base, *[a for s in others for a in ("--set", s)])
+    assert without_workers.returncode == 0, without_workers.stderr
 
 
 @pytest.mark.skipif(HELM is None, reason="helm is not installed")

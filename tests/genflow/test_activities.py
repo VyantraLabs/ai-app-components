@@ -1,6 +1,7 @@
 """Activity logic without Temporal: ingestion, idempotency, schema repair, error mapping, events."""
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 
 import pytest
@@ -11,6 +12,7 @@ from temporalio.testing import ActivityEnvironment
 from aiplane.core.events import job_subject
 from aiplane.core.models import Artifact, JobEvent
 from aiplane.core.ports import NonRetryable, RateLimited
+from aiplane.genflow import activities
 from aiplane.genflow.fakes import blob_for
 from aiplane.genflow.policies import event_job_id
 from aiplane.genflow.types import SectionSummaryRef
@@ -241,3 +243,20 @@ async def test_store_artifact_refuses_a_session_artifact_nobody_built_for_its_au
         await run(acts.store_artifact, art)  # a caller-supplied artifact, as a translation job sends it
     assert err.value.type == "NoAudience" and err.value.non_retryable
     assert stack.results.artifacts == []
+
+
+async def test_fetch_and_parse_heartbeats_while_waiting_for_the_parser(monkeypatch, acts, stack):
+    parse = stack.ingestor.parse_and_outline
+
+    async def slow(blob):
+        await asyncio.sleep(0.1)
+        return await parse(blob)
+
+    monkeypatch.setattr(stack.ingestor, "parse_and_outline", slow)
+    monkeypatch.setattr(activities, "HEARTBEAT_INTERVAL_S", 0.01)
+    env, beats = ActivityEnvironment(), []
+    env.on_heartbeat = lambda *details: beats.append(details)
+
+    await env.run(acts.fetch_and_parse, TENANT, "docA")
+
+    assert len(beats) > 3

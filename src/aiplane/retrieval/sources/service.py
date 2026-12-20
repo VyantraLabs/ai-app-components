@@ -23,6 +23,7 @@ from collections.abc import Callable
 from aiplane.core.access import NOBODY
 from aiplane.core.models import DocumentBlob, Identity
 
+from ..parsing import ParseLimitExceeded
 from ..service import RetrievalService
 from .adapter import SourceAdapter
 from .identity_map import IdentityMap, resolve_access
@@ -199,12 +200,7 @@ class SourceService:
             })
             decision = await self._intake.check(blob)
             if not decision.ok:
-                if why := await self._stopped(source):
-                    return self._held(item.item_key, why, item.name)
-                if prior is not None:  # do not keep serving content that no longer passes
-                    await self._retrieval.delete_document(source.tenant_id, doc_id)
-                    await self._store.delete_item(source.tenant_id, source.source_id, item.item_key)
-                return ItemResult(item_key=item.item_key, name=item.name, status="rejected", detail=decision.reason)
+                return await self._reject(source, item, prior, doc_id, decision.reason)
             acl = await self._effective_acl(source, item, identity, user_token, report)
             if why := await self._stopped(source):
                 return self._held(item.item_key, why, item.name)
@@ -216,6 +212,8 @@ class SourceService:
                 if not written:  # removed while indexing: take the document out again
                     await self._retrieval.delete_document(source.tenant_id, doc_id)
                     return self._held(item.item_key, "removed", item.name)
+            except ParseLimitExceeded as e:
+                return await self._reject(source, item, prior, doc_id, e.reason)
             except BaseException:  # cancellation too: the document may be (partly) indexed
                 if await self._stopped(source) == "removed":
                     await self._retrieval.delete_document(source.tenant_id, doc_id)
@@ -224,6 +222,16 @@ class SourceService:
         except Exception as e:  # noqa: BLE001 - per-item isolation, reported not raised
             log.warning("source %s item %s failed: %s", source.source_id, item.item_key, type(e).__name__)
             return ItemResult(item_key=item.item_key, name=item.name, status="failed", detail=type(e).__name__)
+
+    async def _reject(
+        self, source: RegisteredSource, item: SourceItem, prior: ItemState | None, doc_id: str, reason: str
+    ) -> ItemResult:
+        if why := await self._stopped(source):
+            return self._held(item.item_key, why, item.name)
+        if prior is not None:  # do not keep serving content that no longer passes
+            await self._retrieval.delete_document(source.tenant_id, doc_id)
+            await self._store.delete_item(source.tenant_id, source.source_id, item.item_key)
+        return ItemResult(item_key=item.item_key, name=item.name, status="rejected", detail=reason)
 
     @staticmethod
     def _with_acl(blob: DocumentBlob, acl: list[str]) -> DocumentBlob:

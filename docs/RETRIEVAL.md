@@ -21,6 +21,10 @@ app = create_app(svc, token_verifier)   # POST /v1/search, GET /v1/documents/{id
 
 Detecting a structure that already exists in a document is application logic: it sits in a domain pack behind genflow's `StructureExtractor` port (the meetings pack's detector is `aiplane_packs/meetings/agenda.py`). `outline(tree)` returns the section outline.
 
+## Parse limits
+
+Every document is parsed in a child process (`isolated.parse_isolated`). `ParseLimits` sets the wall-clock limit (180 s), the memory limit (3 GiB) and how many children one process runs at a time (1); the services read them from `AIPLANE_PARSE_TIMEOUT_S`, `AIPLANE_PARSE_MEMORY_MIB` and `AIPLANE_PARSE_SLOTS`. A breach kills the child and rejects the file with `parse_limit_exceeded`. A parsing pod needs `memory x slots + 1 GiB`. In review, text PDFs over about 60 pages exceeded it at 2 CPUs and 2 threads, and about 13 pages did at 1 CPU and 4 threads; it depends on page content, and multi-page scans were not measured at these settings. The child cannot read the worker's `/proc` entries (`PR_SET_DUMPABLE`, Linux), but it can read any file mounted in the pod.
+
 ## Schema (`schema.sql`, `PostgresChunkStore.create_schema(embedding_dim)`)
 
 `ai_documents`, `ai_sections` (outline and section text), `ai_chunks` (`text`, generated `tsvector`
@@ -46,7 +50,7 @@ document, higher is better. A failing reranker falls back to fused order (logged
 
 ## Not verified / not done
 
-- `DoclingParser` handles PDF and XLSX. PDF sections are flat (Docling gives every heading level 1). OCR needs `onnxruntime`. Models download on first use (Hugging Face, and modelscope.cn for OCR), so prefetch them for offline or read-only deployments. Office files (DOCX, PPTX and XLSX, in every parser for them) over 1,000,000 XML elements or 50 MB unzipped are rejected, as are workbooks over 200,000 cells. `DoclingParser` also refuses a zip that is not a single office document. Scanned and real-world PDFs are unverified.
+- `DoclingParser` handles PDF and XLSX. PDF sections are flat (Docling gives every heading level 1). OCR needs `onnxruntime`. Models download on first use (Hugging Face, and modelscope.cn for OCR); the `aiplane-worker-parse` image has them baked in (`DOCLING_ARTIFACTS_PATH`, see `deploy/README.md`), other installs must prefetch them for offline or read-only deployments. Office files (DOCX, PPTX and XLSX, in every parser for them) over 1,000,000 XML elements or 50 MB unzipped are rejected, as are workbooks over 200,000 cells. `DoclingParser` also refuses a zip that is not a single office document. Scanned and real-world PDFs are unverified.
 - Embedding model change: content hashes do not include the model, so call `ingest(..., force=True)`
   (or re-ingest after deleting) to re-embed.
 - Postgres integration test (`test_postgres_store_end_to_end`) needs pgvector and starts a throwaway

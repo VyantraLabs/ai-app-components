@@ -2,15 +2,15 @@
 
 Images: `deploy/docker/`. Kubernetes: the chart in `deploy/helm/aiplane/`. Local development: `deploy/compose/`.
 
-**Status (2026-12-20):** all six images were built and their entrypoints run on Docker 27.4.0, linux/arm64. The chart passes `helm lint` and `helm template` (helm v4.3.3) for the three platform files. Nothing was pushed or installed on a cluster, and no amd64 image was built. See "Checked" and "Not verified".
+**Status (2026-12-20):** the images were built and their entrypoints run on Docker 27.4.0, linux/arm64 (the two worker images as they are now, the others before the worker split). The chart passes `helm lint` and `helm template` (helm v4.3.3) for the three platform files. Nothing was pushed or installed on a cluster, and no amd64 image was built. See "Checked" and "Not verified".
 
 ## Images
 
-One `Dockerfile` and a build argument, not one Dockerfile per service. The six images differ only in which optional-dependency groups they install (`EXTRAS`); the command comes from the chart, so a second Dockerfile would be a copy that can drift. `deploy/docker/build.sh` is the single place that lists image name and extras, and a test compares that list with the entrypoint table in `docs/DECISIONS.md`.
+One `Dockerfile` and a build argument, not one Dockerfile per service. The seven images differ only in which optional-dependency groups they install (`EXTRAS`); the command comes from the chart, so a second Dockerfile would be a copy that can drift. `deploy/docker/build.sh` is the single place that lists image name and extras, and a test compares that list with the entrypoint table in `docs/DECISIONS.md`.
 
 ```
 deploy/docker/build.sh 0.1.0      # builds aiplane-<name>:0.1.0 for every image, from the repository root
-docker run --rm aiplane-worker:0.1.0 aiplane.services.worker interactive
+docker run --rm aiplane-worker:0.1.0 aiplane.services.worker interactive   # aiplane-worker-parse for ingest and parse
 ```
 
 | Image | Extras | Used by |
@@ -18,11 +18,15 @@ docker run --rm aiplane-worker:0.1.0 aiplane.services.worker interactive
 | aiplane-retrieval-api | retrieval | retrieval API |
 | aiplane-job-api | genflow, limiter, connectors | job API |
 | aiplane-chat-api | agents, retrieval, ctxbuild, limiter, realtime, connectors | chat API |
-| aiplane-worker | genflow, retrieval, ctxbuild, limiter, bus, connectors, parsing | the three worker pools |
+| aiplane-worker | genflow, retrieval, ctxbuild, limiter, bus, connectors | interactive and bulk workers |
+| aiplane-worker-parse | the same plus parsing, with the Docling models | ingest and parse workers |
 | aiplane-bridge | realtime, bus, limiter | bridge |
 | aiplane-migrate | retrieval, genflow, speech, connectors, agents | migration Job (it imports every component's schema module) |
 
-Build stage installs with `uv` into `/opt/venv`, taking the CPU build of torch (`--torch-backend=cpu`, from download.pytorch.org; docling pulls torch, and the PyPI Linux wheel adds NVIDIA CUDA libraries); the final stage is a fresh `python:3.11-slim-bookworm` that receives only the venv. No compiler, no `uv`, no `pip` executable (the base image's copy is uninstalled, though its bytes remain in the base layer, as do the wheels bundled with `ensurepip`; torch brings `setuptools` into the worker venv), no source tree; `apt-get` and `dpkg` from Debian remain. UID/GID 10001, `ENTRYPOINT ["python", "-m"]`, nothing writes outside `/tmp`. No configuration or secret is in the image. 
+Build stage installs with `uv` into `/opt/venv`, taking the CPU build of torch (`--torch-backend=cpu`, from download.pytorch.org; docling pulls torch, and the PyPI Linux wheel adds NVIDIA CUDA libraries); the final stage is a fresh `python:3.11-slim-bookworm` that receives only the venv. No compiler, no `uv`, no `pip` executable (the base image's copy is uninstalled, though its bytes remain in the base layer, as do the wheels bundled with `ensurepip`; torch brings `setuptools` into the parsing venv), no source tree; `apt-get` and `dpkg` from Debian remain. UID/GID 10001, `ENTRYPOINT ["python", "-m"]`, nothing writes outside `/tmp`. No configuration or secret is in the image.
+
+Docling models: an image whose extras include `parsing` downloads the layout, table-structure and OCR models at build time (`docling-tools models download`) into `/opt/docling-models`; the image sets `DOCLING_ARTIFACTS_PATH` and `HF_HUB_OFFLINE=1`, so PDF parsing needs no egress and writes nothing. The build needs network access to Hugging Face and modelscope.cn. `all` pools need this image.
+
 Token encodings: `tiktoken` downloads an encoding on first use with no timeout, so with restricted egress the chat API's start-up and each worker's first activity would stall. For every image whose extras include `ctxbuild`, the build stage fills a cache by calling `tiktoken.get_encoding` for each name in the `ENCODINGS` build argument (default `o200k_base`, the only tokenizer in `config/default.yaml`), the final image copies it to `/opt/tiktoken-cache` and sets `TIKTOKEN_CACHE_DIR` to it. The installed `tiktoken` source stores each file under the sha1 of its download URL, which is why the cache is filled by tiktoken and not by copying files. **A deployment whose platform config names models with other tokenizers must rebuild with `--build-arg ENCODINGS="o200k_base cl100k_base"`** (or whatever it uses); an encoding missing from the cache is still downloaded at first use and, with egress blocked, falls back to the conservative estimate (README item 6) after the wait. The build needs network access to `openaipublic.blob.core.windows.net`.
 
 ## Chart
@@ -37,7 +41,7 @@ helm install aiplane deploy/helm/aiplane -f deploy/helm/aiplane/values-azure.yam
   --set-file files.platformConfig=config/default.yaml
 ```
 
-- One Deployment per row of the entrypoint table: `retrieval-api`, `job-api`, `chat-api`, `worker-interactive`, `worker-bulk`, `worker-ingest`, `bridge`. Set `components.<name>.enabled=false` to leave one out. A pre-install/pre-upgrade Job runs `aiplane.services.migrate` with the owner DSN. `config.centrifugoApiUrl` is required while `components.bridge` is enabled; the render fails without it.
+- One Deployment per row of the entrypoint table: `retrieval-api`, `job-api`, `chat-api`, `worker-interactive`, `worker-bulk`, `worker-ingest`, `worker-parse`, `bridge`. `worker-parse` polls only `aiplane-parse` (document parsing), reaches PostgreSQL, Redis, Temporal, NATS and the host API, and has no gateway key and no connectors. `config.parseTimeoutS` (180), `config.parseMemoryMib` (3072) and `config.parseSlots` (1) limit parsing: both pods request and are limited to 2 CPUs, and `config.parseThreads` (2, rendered as `OMP_NUM_THREADS` and `DOCLING_NUM_THREADS`) must stay equal to that request; the chart refuses to render other workers while `worker-parse` is disabled. A parse that no worker picks up within 6 hours fails. Keep `parseMemoryMib x parseSlots + 1024` within the memory limit of `worker-parse` and `worker-ingest` (which parses during source sync), and `parseTimeoutS + 20` below `worker-parse`'s grace period (240 s). Set `components.<name>.enabled=false` to leave one out. A pre-install/pre-upgrade Job runs `aiplane.services.migrate` with the owner DSN. `config.centrifugoApiUrl` is required while `components.bridge` is enabled; the render fails without it.
 - `AIPLANE_MODE=production` is written in the templates; there is no value for it.
 - Domain packs: `config.packs` (default `aiplane_packs.meetings`) sets `AIPLANE_PACKS` for every service and the migrate job. The pack ships in the same wheel as `aiplane`, and its config is merged into `files.platformConfig`; a name defined twice stops the process at start-up.
 - Database prerequisite: `migrate` runs `CREATE EXTENSION IF NOT EXISTS vector`. When the owner role is not a superuser, an administrator runs `CREATE EXTENSION vector` in the database before the first `migrate`, because pgvector is not a trusted extension.
@@ -96,14 +100,17 @@ Then set `config.centrifugoApiUrl` to its in-cluster API address and keep the AP
 Run by hand:
 
 - `helm lint` and `helm template` for azure, aws and onprem, each with `keda.enabled` true and false, with the `--set` values under "Chart" plus `image.tag`: no failures, one INFO (`Chart.yaml: icon is recommended`). Every rendered Deployment and Job runs `python -m` from the table as UID 10001 with a read-only root and `/tmp` mounted.
-- Images (same arguments as `build.sh`), size uncompressed arm64: retrieval-api 222 MB, job-api 249 MB, chat-api 256 MB, worker 1.59 GB (torch is 641 MB of it), bridge 172 MB, migrate 339 MB. All run as uid/gid 10001.
+- Images (same arguments as `build.sh`), size uncompressed arm64: retrieval-api 222 MB, job-api 249 MB, chat-api 256 MB, worker 301 MB, worker-parse 2.4 GB (models 731 MB), bridge 172 MB, migrate 339 MB. All run as uid/gid 10001.
 - Containers with `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges`: every process without settings exits naming the missing variables. The three APIs, the four worker pools and the bridge serve `/healthz`; with real PostgreSQL (pgvector pg17), a Temporal dev server, NATS and Redis, the worker pools and bridge report ready in production mode. The retrieval API reported ready with PostgreSQL; the job and chat APIs were run without Redis and reported it. `migrate` completed against an empty PostgreSQL, skipping grants for the roles that did not exist. Host API, model gateway and Centrifugo were never reachable, so no request was served end to end.
-- With `--network none`: `get_encoding('o200k_base')` works in the chat-api and worker images; the worker parses generated DOCX, PPTX and XLSX files with `DoclingParser`.
+- With `--network none`: `get_encoding('o200k_base')` works in the chat-api and worker images; the worker-parse image parses PDFs (below); DOCX, PPTX and XLSX were last parsed with `DoclingParser` in the earlier combined worker image.
+- worker-parse with `--network none --read-only --tmpfs /tmp --user 10001:10001 --cap-drop ALL --memory 4g`, default parse limits, in-memory host: the `fetch_and_parse` activity parsed, at 2 CPUs and 2 threads, a hand-written two-page text PDF (42 s), a one-page image-only PDF with OCR (26 s), and generated plain-text PDFs of 13 pages (53 s) and 60 pages (98 s); at 1 CPU and 4 threads the 13-page one took 55 s. Review measured slower, denser pages: about 60 text pages reach the 180 s limit at 2 CPUs and 2 threads, about 13 at 1 CPU and 4 threads. Every document loads the models again. Container peak 2.3 GiB; the worker process itself stayed under 100 MiB.
+- In the parse image as uid 10001 with all capabilities dropped, a parse child reading `/proc/<parent>/environ` gets `PermissionError`.
+- The four worker pools from their two images, same hardening, dev mode against a Temporal 1.11.0 dev server: each reported ready, a `pack_ingest` job's `fetch_and_parse` ran in the parse container (the document did not exist, so nothing was parsed there), each parent process used 107 to 116 MiB, and all exited 0 on SIGTERM.
 
 ## Not verified
 
 - Python dependencies are resolved at build time with no lock file, so two builds of one tag can differ.
-- **PDF parsing needs models that are not in the worker image.** With `--network none`, `DoclingParser` on a PDF fails (`LocalEntryNotFoundError` from Hugging Face). Docling downloads them on first use (`docs/RETRIEVAL.md`; OCR models come from modelscope.cn), and the chart's NetworkPolicy allows that only where the connector egress rule is open. Prefetch them or open egress before relying on PDF intake. No PDF was converted in an image.
+- Docling model revisions are not pinned, so two builds can bake different models. Large, scanned multi-page and real-world PDFs were not run in the image; parse times on the target nodes' CPUs are unmeasured.
 - amd64 images: not built or run. Image scanning was not run, and the base image is not pinned by digest.
 - `vaults` is in no image (see above).
 - A worker or bridge that cannot reach NATS takes about two minutes to exit, and does not stop on SIGTERM during that time (it was killed after the 15 s stop timeout).

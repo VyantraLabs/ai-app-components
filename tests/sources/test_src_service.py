@@ -14,6 +14,7 @@ from aiplane.connectors.contracts import (
     ConnectorDenied,
     OperationResult,
 )
+from aiplane.retrieval import ParseLimits
 from aiplane.retrieval.sources import NOBODY, SourceRef, doc_id_for
 
 
@@ -335,3 +336,19 @@ async def test_cross_tenant_source_id_is_not_found(world):
     with pytest.raises(KeyError):
         await world.service.get("does-not-exist", ALICE)
     assert await world.service.list(CAROL) == []
+
+
+async def test_file_over_the_parse_limits_is_rejected_and_its_old_version_removed(world):
+    src, _ = await registered(world)
+    doc = doc_id_for("t1", src.source_id, "d1:f1")
+    world.harness.update("f1", md("Revenue shrank in cloud"), "e-f1-2")
+    world.retrieval._parse_limits = ParseLimits(timeout_s=0.001)
+
+    report = await world.service.sync(src.source_id, ALICE, full=True)
+
+    by = {i.item_key: i for i in report.items}
+    assert (by["d1:f1"].status, by["d1:f1"].detail) == ("rejected", "parse_limit_exceeded")
+    assert ("t1", doc) not in world.chunks._doc_acl
+    assert await world.store.get_item("t1", src.source_id, "d1:f1") is None  # fetched again next time
+    assert await world.has(ALICE, "cyber risk")
+    assert report.cursor_stored  # a rejection is not a failure
