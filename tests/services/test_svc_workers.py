@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 from dataclasses import replace
 from datetime import timedelta
 
@@ -133,6 +134,26 @@ def test_each_pool_drains_for_just_under_its_grace_period(dev_settings):
     tuned = dev_settings(worker_graceful_shutdown_interactive_s=700)
     assert worker.graceful_shutdown_timeout(tuned, "interactive").total_seconds() == 700
     assert worker.graceful_shutdown_timeout(tuned, "all").total_seconds() == 700  # the longest of its pools
+
+
+def without_docling(monkeypatch):
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "docling" else real(name, *a))
+
+
+@pytest.mark.parametrize("pool", ["parse", "ingest", "all"])
+async def test_a_pool_that_parses_refuses_an_image_without_docling(dev_settings, monkeypatch, pool):
+    without_docling(monkeypatch)
+    with pytest.raises(SettingsError, match="docling"):
+        await worker.build(dev_settings(), pool, temporal=FakeTemporalClient())
+
+
+@pytest.mark.parametrize("pool", ["interactive", "bulk"])
+async def test_a_pool_that_does_not_parse_starts_without_docling(dev_settings, monkeypatch, pool):
+    without_docling(monkeypatch)
+    monkeypatch.setattr("aiplane.genflow.worker.Worker", lambda *a, **k: None)
+    _, res = await worker.build(dev_settings(), pool, temporal=FakeTemporalClient())
+    await res.aclose()
 
 
 async def test_an_unknown_pool_is_rejected(dev_settings):
