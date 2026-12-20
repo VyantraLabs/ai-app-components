@@ -19,6 +19,14 @@ the `ChannelPolicy` (role -> suffixes). There is no built-in map, so a role gets
 configured: build the policy as `ChannelPolicy(role_suffixes=config.realtime.role_suffixes)` from the platform
 configuration (a domain pack supplies `realtime.role_suffixes`).
 
+Two types take back excluded speech (see `docs/SPEECH.md`), and clients must honour both:
+
+- `segment.retracted` (durable, transcript suffix): remove the segment with this `segment_id`; `text` is empty.
+- `caption.retracted` (ephemeral, `captions`): `{start_ms, end_ms}`; remove interim captions overlapping the range.
+  `end_ms` null means everything after `start_ms`.
+- A `segment` can arrive after its `segment.retracted`: once retracted, keep that `segment_id` removed.
+  Ephemeral messages are not recovered, so also drop stale interim captions on reconnect.
+
 ## Library
 
 - `RealtimeTokenIssuer(secret, ttl_s=900, clock)`: `connection_token(identity)` (HS256, `sub`, `iat`, `exp`),

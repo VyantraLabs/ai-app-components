@@ -6,20 +6,41 @@ Engines are adopted, not built. This package holds the logic that must not chang
 
 - `engine.py`: `SpeechEngine` (stream), `BatchSpeechEngine` (corrected pass), `EngineResult`, fakes.
 - `spans.py` `ExcludedSpans`: `add(start, end, reason)`, `open(start, reason)`, `close(end)`,
-  `excluded(start, end) -> reason | None`. A segment is excluded when more than `min_overlap` (0.5) of it lies in
-  spans; open spans count until closed or `max_open_ms`. The reason is the caller's label and is not stored.
+  `restore(rows)`, `excluded(start, end) -> reason | None`. A segment is excluded when any part of it lies in a
+  span (touching an edge does not count). A span opened with `open` counts until closed or `max_open_ms`; a saved
+  row without an end, given to `restore`, has no limit. The reason is the caller's label and is not stored.
 - `voices.py` `VoiceRegistry`: enrol (consent required), forget, match (score >= threshold AND margin over runner-up).
   Voice embeddings are biometric data: the production `VoiceStore` must encrypt at rest, apply a retention policy and
   implement deletion for `forget`.
 - `store.py`: `SegmentStore` port plus in-memory; deterministic `segment_id(tenant, session, pass, start_ms)`;
-  `last_acked_offset_ms`; host-given group names.
+  `last_acked_offset_ms`; host-given group names. It also saves excluded spans (times only) and takes segments back:
+  `add_span`, `close_span`, `excluded_spans`, `exclude_overlapping`, `get`. `upsert` never turns an excluded row back into
+  primary, and returns True only for a new or changed primary row.
 - `pipeline.py` `LiveTranscriber`: interim -> ephemeral `captions` only. Final -> stored `Segment`; excluded segments are
   stored with `source="excluded"` and never published or put on the bus. Speaker from `VoiceRegistry.match`, else
   `speaker_id=None` and `voice_group_id` = engine label. Upsert makes reprocessing idempotent (no second publish when
-  unchanged). A new worker resumes audio at `resume_offset_ms`.
+  unchanged). A new worker resumes audio at `resume_offset_ms`. The saved spans are read for every result, so a
+  span added by another worker or by the host's own transcriber applies at once.
+  One transcriber serves one session; another raises `ValueError`.
+- Excluding speech: the host calls `exclude(tenant, session, start_ms, end_ms, reason)`,
+  `open_exclusion(tenant, session, start_ms, reason)` and `close_exclusion(tenant, session, end_ms)` on the
+  transcriber, not `spans.add`/`open`/`close`, which neither save the span nor take anything back. Each saves the
+  span, marks overlapping segments of both passes excluded, publishes `caption.retracted` `{start_ms, end_ms}` and,
+  per segment, `segment.retracted` (the segment with empty text and `source="excluded"`, also put on the bus), and
+  returns those segments. Calling again after a failure publishes again.
+- A saved open span has **no end**: everything after its start is excluded from the live transcript and the
+  corrected pass, and opening takes it back, until it is closed. A forgotten open span therefore empties the rest of
+  both transcripts, across restarts. The host must always close what it opens. To repair a forgotten one, call
+  `close_exclusion(tenant, session, end_ms)` with the time the excluded speech ended, on the session's transcriber or
+  a new one, then run the corrected pass again. Live segments already excluded stay excluded. `close_exclusion` with `end_ms` at or before the start raises
+  `ValueError` and the span stays open. `open_exclusion` closes an earlier open span at its own start; one that
+  starts at or after it stays open. `caption.retracted` for an opening has `end_ms: null`.
+- Never call the transcriber from inside a publish or bus callback, nor from a task such a callback spawns and
+  awaits. A direct call raises `RuntimeError`; through an awaited task it deadlocks. Hand the work to a task that is
+  not awaited, or to a queue.
 - `captions.py` `CaptionTranslator`: finals translated only into languages with subscribers, small tier, cached by
   (text, language); interim text skipped when the budget says `pause_interim_translation`.
-- `corrected.py` `CorrectedPass`: batch transcribe, drop excluded spans, group by engine speaker (`vg-<label>`), match
+- `corrected.py` `CorrectedPass`: batch transcribe, drop excluded spans (the injected ones and the saved ones), group by engine speaker (`vg-<label>`), match
   each group's mean embedding, write `pass="corrected"` segments, return unnamed groups; `name_group` names a group
   once for all its segments (and re-runs); `corrected_segments` is the `TranscriptSource`-compatible read.
 
@@ -76,7 +97,22 @@ who spoke into it.
 ## Limits
 
 - There is no WhisperLiveKit binding, on purpose: live STT goes through LiveKit Agents plugins.
-- A caption or segment published before its excluded span was opened is not recalled.
+- A retraction is a request to clients and consumers, not a guarantee. Clients must remove retracted segments on
+  `segment.retracted` (durable) and interim captions in the range of `caption.retracted`. What someone already
+  read, copied or translated stays with them; the host drops its own translations of retracted segments.
+- Artifacts generated before the retraction still contain the text: the host regenerates them.
+- The host's clock and the audio timeline differ: the host pads its spans.
+- Over-exclusion is intended: a segment that only partly overlaps a span is dropped whole, and what
+  `open_exclusion` took back stays taken back when the span is closed early.
+- One lock orders results and exclusions, so interim captions wait behind stores and publishes.
+- Corrected pass: rows are written and then checked against spans saved meanwhile. A reader can see them in
+  between. If that step fails the corrected rows are deleted; if the delete also fails, or the process dies, they
+  stay as written until the pass is run again.
+- A retraction that failed is published again only if the host repeats the call. What a transcriber remembers for
+  that (and an opening the store never received) is lost on restart.
+- With more than one process on a session, a retraction can reach a client before the segment or interim it takes
+  back. The publishing transcriber checks again afterwards and retracts after its own publish, so expect duplicates.
+  It cannot do so if it dies or loses the store in between.
 
 ## Unverified
 
@@ -92,5 +128,4 @@ Read from source, not run against services: `livekit` 1.2.1, `livekit-agents` 1.
   not been checked.
 - No WhisperX run: model loading, accuracy, memory use, and embedding compatibility. Enrolled voice prints
   must come from the same embedding model as the diarizer, or matching is meaningless.
-- Excluded speech is dropped per segment (more than half inside a span). A short excluded phrase that an
-  engine merges into a longer segment stays in.
+- Exclusion is by time. An engine that timestamps words outside the span lets them through.

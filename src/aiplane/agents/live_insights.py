@@ -53,6 +53,7 @@ class InsightTrigger:
     context: dict[str, str]  # the session facts seen when it fired
     topic_hash: str
     window_text: str = ""
+    retractions: int = 0  # how many the session had seen when the window was read
 
 
 @dataclass
@@ -63,6 +64,7 @@ class _SessionState:
     last_fired: float | None = None
     in_flight: bool = False
     pending: InsightTrigger | None = None
+    retractions: int = 0
 
 
 class LiveInsightTrigger:
@@ -88,6 +90,11 @@ class LiveInsightTrigger:
 
     def _st(self, tenant_id: str, session_id: str) -> _SessionState:
         return self._state[(tenant_id, session_id)]
+
+    def retracted_since(self, event: InsightTrigger) -> bool:
+        """True when speech was taken back after the event's window was read."""
+        st = self._st(event.tenant_id, event.session_id)
+        return bool(event.window_text) and event.retractions != st.retractions
 
     def finished(self, tenant_id: str, session_id: str) -> None:
         self._st(tenant_id, session_id).in_flight = False
@@ -126,6 +133,10 @@ class LiveInsightTrigger:
     ) -> InsightTrigger | None:
         """Feed a batch of final segments. Embeds at most once per call."""
         st = self._st(tenant_id, session_id)
+        if any(s.source == "excluded" for s in segments):
+            st.buffer = []  # it may hold the text being taken back
+            st.prev_embedding = None
+            st.retractions += 1
         fresh = [
             s.text for s in segments if s.is_final and s.source != "excluded" and s.text.strip()
         ]
@@ -139,16 +150,19 @@ class LiveInsightTrigger:
             return None
         text = " ".join(st.buffer)
         st.buffer = []
+        seen = st.retractions
         (embedding,) = await self.llm.embed(
             [text],
             self.config.embed_model,
             headers=call_headers(tenant_id, "live_insight_embed", session_id),
         )
+        if seen != st.retractions:
+            return None
         previous, st.prev_embedding = st.prev_embedding, embedding
         if previous is None or _cosine(embedding, previous) >= self.similarity_threshold:
             return None
         trig = InsightTrigger(
-            tenant_id, session_id, "topic_shift", dict(st.facts), content_hash("topic", text), text
+            tenant_id, session_id, "topic_shift", dict(st.facts), content_hash("topic", text), text, seen
         )
         return self._try_fire(st, trig)
 
@@ -197,6 +211,8 @@ class LiveInsightGenerator:
     async def _generate(
         self, event: InsightTrigger, identity: Identity, ctx: LiveContext
     ) -> Artifact | None:
+        if self.trigger.retracted_since(event):
+            return await self._skip(event, "speech_retracted")
         audience = await self._audience(event)
         if not audience:
             return await self._skip(event, "no_audience")
@@ -211,7 +227,9 @@ class LiveInsightGenerator:
                 return await self._skip(event, "retriever_refuses_audience")
             if artifact is None:
                 return None
-            self._cache[key] = artifact
+        if self.trigger.retracted_since(event):  # taken back during the search or model call
+            return await self._skip(event, "speech_retracted")
+        self._cache[key] = artifact
         current = await self._audience(event)  # someone may have joined during the model call
         if not current or set(current) - set(audience):
             return await self._skip(event, "audience_changed")
