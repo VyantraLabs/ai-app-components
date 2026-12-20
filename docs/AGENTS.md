@@ -51,7 +51,7 @@ non-overlapping windows of N final segments below a threshold), gated by debounc
 `finished()`, which `LiveInsightGenerator.run` does) and budget; excluded segments are ignored. A context change that
 is only debounced is kept pending and fires on the next feed. One embedding per window, at most one per batch.
 `LiveInsightGenerator`: one retrieval for the current topic, one small-tier call, cache by
-(tenant, session, facts, topic hash). Web search only when `LiveContext.web_search` is true.
+(tenant, session, audience key, hash of facts and topic).
 
 ## Publishing and API
 

@@ -9,7 +9,6 @@ audience may read. No audience: nothing is searched, generated or published.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
 import time
@@ -29,7 +28,7 @@ from ..core.models import (
     Segment,
     content_hash,
 )
-from ..core.ports import LLMClient, Retriever, SessionAudience, ToolProvider
+from ..core.ports import LLMClient, Retriever, SessionAudience
 from ..ctxbuild import evidence_slot, verify_citations
 from .budget import SessionBudget
 from .llmcall import ModelCaller
@@ -158,7 +157,6 @@ class LiveContext:
     title: str = ""  # empty: the configured title fact of the triggering context
     doc_ids: list[str] | None = None
     recent_text: str = ""
-    web_search: bool = False  # only true when the user explicitly asked for it
 
 
 class LiveInsightGenerator:
@@ -174,7 +172,6 @@ class LiveInsightGenerator:
         retriever: Retriever,
         trigger: LiveInsightTrigger,
         publish: Publish | None = None,
-        tools: ToolProvider | None = None,
         sessions: SessionAudience | None = None,
     ):
         if caller.config.agents.live_insight is None:
@@ -184,7 +181,6 @@ class LiveInsightGenerator:
         self.retriever = retriever
         self.trigger = trigger
         self.publish = publish
-        self.tools = tools
         self.sessions = sessions
         self._cache: dict[tuple[str, str, str, str], Artifact] = {}
 
@@ -250,19 +246,6 @@ class LiveInsightGenerator:
                 audience=audience,
             )
         )
-        if ctx.web_search and self.tools is not None:
-            for tool in await self.tools.tools(identity):
-                if tool.name == "web_search":
-                    try:
-                        found = await asyncio.wait_for(tool.run({"query": query}), tool.timeout_s)
-                    except Exception:  # noqa: BLE001  web search is optional extra evidence
-                        found = []
-                    passages += [
-                        p.model_copy(
-                            update={"citation": p.citation.model_copy(update={"external_source": "web_search"})}
-                        )
-                        for p in found
-                    ]
         if not passages:
             return None
         art_type = self.caller.config.artifact_type(self.config.job_type)

@@ -277,3 +277,12 @@ async def test_any_other_search_error_is_not_reported_as_a_skip(cfg):
     ev = await t.on_context_change("t1", "s1", {"agenda_item_id": "a1"})
     with pytest.raises(ValueError, match="unexpected body"):
         await gen.run(ev, ID, LiveContext("x"))
+
+
+def test_live_insights_take_no_tools_and_offer_no_web_search(cfg):
+    t, _ = trig(cfg)
+    caller = ModelCaller(FakeLLM(), InMemoryTokenLimiter(), cfg)
+    with pytest.raises(TypeError):
+        LiveInsightGenerator(caller, FakeRetriever([]), t, tools=None)
+    with pytest.raises(TypeError):
+        LiveContext(web_search=True)
