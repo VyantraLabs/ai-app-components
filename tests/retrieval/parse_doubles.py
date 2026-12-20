@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 
+from aiplane.core.models import DocumentTree
 from aiplane.retrieval.parsing import (
     DoclingParser,
     DocxParser,
@@ -119,3 +120,15 @@ class Raises:
 
     def parse(self, blob):
         raise type(self.name, (Exception,), {})()
+
+
+class ParentEnvironProbe:
+    """What a parser exploited by a crafted file would try first: the worker's own secrets."""
+
+    def parse(self, blob):
+        try:
+            with open(f"/proc/{os.getppid()}/environ", "rb") as environ:
+                outcome = f"read {len(environ.read())} bytes"
+        except OSError as exc:
+            outcome = type(exc).__name__
+        return DocumentTree(tenant_id=blob.tenant_id, doc_id=blob.doc_id, title=outcome, sections=[])

@@ -77,7 +77,17 @@ async def parse_isolated(
     return tree.model_copy(update={"tenant_id": blob.tenant_id, "doc_id": blob.doc_id})
 
 
+def _hide_from_children() -> None:
+    """The child runs as the same user and could read this process's secrets from /proc: a process
+    that is not dumpable refuses that. Here rather than in each entrypoint, so no caller can forget."""
+    if sys.platform == "linux":
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
+            raise OSError(ctypes.get_errno(), "cannot protect this process from its parse children")
+
+
 async def _run(payload: bytes, limits: ParseLimits) -> tuple[bytearray, int]:
+    _hide_from_children()
     env = {name: os.environ[name] for name in _ENV if name in os.environ}
     env["PYTHONPATH"] = os.pathsep.join(os.path.abspath(p) for p in sys.path if p)  # "" is the cwd
     env["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"

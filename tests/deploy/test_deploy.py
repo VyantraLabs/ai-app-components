@@ -49,7 +49,7 @@ def build_lines() -> dict[str, set[str]]:
 def test_entrypoint_table_is_parsed():
     commands = [row["command"] for row in entrypoint_rows()]
     assert "python -m aiplane.services.worker interactive" in commands
-    assert len(commands) == 8
+    assert len(commands) == 9
 
 
 def test_every_extra_used_in_the_build_exists_in_pyproject():
@@ -210,8 +210,7 @@ def test_modules_referenced_in_deploy_files_are_in_the_decision_table():
 
 
 def test_each_component_runs_a_command_from_the_decision_table():
-    # the parse pool was added after that table ("Parse worker pool" decision)
-    table = {row["command"] for row in entrypoint_rows()} | {"python -m aiplane.services.worker parse"}
+    table = {row["command"] for row in entrypoint_rows()}
     for name, component in VALUES["components"].items():
         command = " ".join(["python", "-m", component["module"], *component["args"]])
         assert command in table, f"{name}: {command}"
@@ -479,8 +478,8 @@ def test_the_parse_worker_holds_only_what_parsing_needs():
     assert set(parse["secretEnv"]) == {
         "AIPLANE_PG_URL", "AIPLANE_REDIS_URL", "AIPLANE_NATS_URL", "AIPLANE_SECRET_HOST_API_TOKEN",
     }
-    assert parse["resources"]["requests"] == {"cpu": 1, "memory": "4Gi"}
-    assert parse["resources"]["limits"] == {"memory": "4Gi"}
+    assert parse["resources"]["requests"] == {"cpu": 2, "memory": "4Gi"}
+    assert parse["resources"]["limits"] == {"cpu": 2, "memory": "4Gi"}
     assert parse["keda"] == {
         "minReplicaCount": 1, "maxReplicaCount": 20, "taskQueue": "aiplane-parse",
         "targetQueueSize": 2, "activationTargetQueueSize": 0,
@@ -495,6 +494,20 @@ def test_parse_memory_fits_every_pod_that_parses(name):
     needed = config["parseMemoryMib"] * config["parseSlots"] + 1024
     assert needed <= mib(component["resources"]["limits"]["memory"])
     assert component["resources"]["requests"]["memory"] == "4Gi"
+
+
+@pytest.mark.parametrize("name", ["worker-parse", "worker-ingest"])
+def test_parsing_uses_as_many_threads_as_its_pod_has_cpus(name):
+    resources = VALUES["components"][name]["resources"]
+    assert VALUES["config"]["parseThreads"] == resources["requests"]["cpu"] == resources["limits"]["cpu"] == 2
+    text = (CHART / "templates" / "configmaps.yaml").read_text()
+    block = text.split(".Values.config.parseThreads }}", 1)[1].split("{{- end }}")[0]
+    assert "OMP_NUM_THREADS:" in block and "DOCLING_NUM_THREADS:" in block
+
+
+def test_parsing_images_never_call_the_model_hub():
+    final = (DOCKER / "Dockerfile").read_text().rsplit("\nFROM ", 1)[1]
+    assert "HF_HUB_OFFLINE=1" in final
 
 
 def test_parse_limits_reach_every_pod_as_the_code_defaults():
@@ -551,6 +564,18 @@ def test_parse_limits_are_rendered():
     [env] = [d["data"] for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "aiplane-env"]
     assert (env["AIPLANE_PARSE_TIMEOUT_S"], env["AIPLANE_PARSE_MEMORY_MIB"], env["AIPLANE_PARSE_SLOTS"]) == (
         "180", "3072", "1")
+    assert (env["OMP_NUM_THREADS"], env["DOCLING_NUM_THREADS"]) == ("2", "2")
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_the_chart_refuses_workers_without_a_parse_worker():
+    base = [str(CHART), "-f", str(CHART / "values-onprem.yaml"), *HELM_SETS,
+            "--set", "components.worker-parse.enabled=false"]
+    refused = helm("template", "aiplane", *base)
+    assert refused.returncode != 0 and "worker-parse" in refused.stderr
+    others = [f"components.worker-{pool}.enabled=false" for pool in ("interactive", "bulk", "ingest")]
+    without_workers = helm("template", "aiplane", *base, *[a for s in others for a in ("--set", s)])
+    assert without_workers.returncode == 0, without_workers.stderr
 
 
 @pytest.mark.skipif(HELM is None, reason="helm is not installed")

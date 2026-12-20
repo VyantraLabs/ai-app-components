@@ -75,6 +75,7 @@ def parse_opts() -> dict[str, Any]:
     heartbeats notice a lost worker sooner than the long timeout would."""
     return {
         "task_queue": PARSE_QUEUE,
+        "schedule_to_start_timeout": timedelta(hours=6),  # no parse worker running: fail, do not hang
         "start_to_close_timeout": timedelta(minutes=60),
         "heartbeat_timeout": timedelta(seconds=60),
         "retry_policy": _retry(5),

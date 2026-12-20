@@ -23,7 +23,7 @@ Detecting a structure that already exists in a document is application logic: it
 
 ## Parse limits
 
-Every document is parsed in a child process (`isolated.parse_isolated`). `ParseLimits` sets the wall-clock limit (180 s), the memory limit (3 GiB) and how many children one process runs at a time (1); the services read them from `AIPLANE_PARSE_TIMEOUT_S`, `AIPLANE_PARSE_MEMORY_MIB` and `AIPLANE_PARSE_SLOTS`. A breach kills the child and rejects the file with `parse_limit_exceeded`. A parsing pod needs `memory x slots + 1 GiB`. Scanned PDFs over about 50 pages exceed the time limit (measured before this default, on linux/arm64 CPU: 20 pages took 66 s and 2358 MiB).
+Every document is parsed in a child process (`isolated.parse_isolated`). `ParseLimits` sets the wall-clock limit (180 s), the memory limit (3 GiB) and how many children one process runs at a time (1); the services read them from `AIPLANE_PARSE_TIMEOUT_S`, `AIPLANE_PARSE_MEMORY_MIB` and `AIPLANE_PARSE_SLOTS`. A breach kills the child and rejects the file with `parse_limit_exceeded`. A parsing pod needs `memory x slots + 1 GiB`. In review, text PDFs over about 60 pages exceeded it at 2 CPUs and 2 threads, and about 13 pages did at 1 CPU and 4 threads; it depends on page content, and multi-page scans were not measured at these settings. The child cannot read the worker's `/proc` entries (`PR_SET_DUMPABLE`, Linux), but it can read any file mounted in the pod.
 
 ## Schema (`schema.sql`, `PostgresChunkStore.create_schema(embedding_dim)`)
 

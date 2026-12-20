@@ -101,3 +101,7 @@ def test_parsing_may_queue_behind_a_full_worker_for_a_parse_slot():
     # 100 activities by default, 2 parse slots, 60 s each
     assert parse_opts()["start_to_close_timeout"] > timedelta(seconds=100 / 2 * 60)
     assert parse_opts()["heartbeat_timeout"] <= timedelta(seconds=60)
+
+
+def test_a_parse_nobody_picks_up_fails_instead_of_waiting_for_ever():
+    assert parse_opts()["schedule_to_start_timeout"] == timedelta(hours=6)

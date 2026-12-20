@@ -53,6 +53,10 @@ data:
   {{- with .Values.config.parseSlots }}
   AIPLANE_PARSE_SLOTS: {{ . | quote }}
   {{- end }}
+  {{- with .Values.config.parseThreads }}
+  OMP_NUM_THREADS: {{ . | quote }}
+  DOCLING_NUM_THREADS: {{ . | quote }}
+  {{- end }}
   {{- with .Values.config.sourceAdminRoles }}
   AIPLANE_SOURCE_ADMIN_ROLES: {{ . | quote }}
   {{- end }}

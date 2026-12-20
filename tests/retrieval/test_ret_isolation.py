@@ -416,3 +416,16 @@ async def test_service_parses_in_a_child_with_its_limits():
         await service.ingest(blob("x"), doubles.STALLING[MarkdownParser]())
     tree, _ = await service.parse_and_outline(blob("x"), doubles.EnvProbe())
     assert str(os.getpid()) not in tree.title and "PATH" in tree.title.split(",")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="/proc and PR_SET_DUMPABLE are Linux")
+async def test_the_child_cannot_read_its_parents_environment():
+    tree = await parse_isolated(doubles.ParentEnvironProbe(), blob("x"))
+    assert tree.title == "PermissionError"
+
+
+async def test_thread_settings_reach_the_child(monkeypatch):
+    monkeypatch.setenv("OMP_NUM_THREADS", "2")
+    monkeypatch.setenv("DOCLING_NUM_THREADS", "2")
+    tree = await parse_isolated(doubles.EnvProbe(), blob("x"))
+    assert {"OMP_NUM_THREADS", "DOCLING_NUM_THREADS"} <= set(tree.title.split(","))

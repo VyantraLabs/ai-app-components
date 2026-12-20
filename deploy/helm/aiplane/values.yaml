@@ -33,6 +33,7 @@ config:
   parseTimeoutS: 180
   parseMemoryMib: 3072
   parseSlots: 1
+  parseThreads: 2         # model threads; keep equal to the CPU request of worker-parse and worker-ingest
   sourceAdminRoles: ""    # comma-separated roles that may schedule sources with assigned access (job API)
   # Connector secrets. Empty means `env`: add AIPLANE_SECRET_<REF> entries to a component's secretEnv.
   # Any other store also needs the `vaults` extra in that image. A public vault endpoint is covered by
@@ -261,8 +262,8 @@ components:
     replicas: 1
     terminationGracePeriodSeconds: 600
     resources:
-      requests: {cpu: "1", memory: 4Gi}
-      limits: {memory: 4Gi}
+      requests: {cpu: 2, memory: 4Gi}
+      limits: {cpu: 2, memory: 4Gi}
     mounts: [platformConfig, hostPorts, rateLimits, connectors]
     egress: [postgres, redis, temporal, nats, gateway, hostApi, connectors]
     secretEnv: *workerSecrets
@@ -278,8 +279,8 @@ components:
     replicas: 1
     terminationGracePeriodSeconds: 240
     resources:
-      requests: {cpu: 1, memory: 4Gi}
-      limits: {memory: 4Gi}
+      requests: {cpu: 2, memory: 4Gi}
+      limits: {cpu: 2, memory: 4Gi}
     mounts: [platformConfig, hostPorts, rateLimits]
     egress: [postgres, redis, temporal, nats, hostApi]
     secretEnv:
