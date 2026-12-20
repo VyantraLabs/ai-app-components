@@ -88,7 +88,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T44 Orphaned documents after a crash or failed clean-up** (implementer). If the process dies between indexing and recording an item, or a clean-up delete fails, the document stays searchable and `remove` cannot find it. Done: a pending item row or a sweep, with a failing test first.
 - [x] **T45 PDF models in the worker image** (implementer). Separate `aiplane-worker-parse` image with the Docling models baked in. Status: PDFs parse with no network (arm64); amd64 not built.
 - [ ] **T46 NATS outage shutdown** (implementer). A worker or bridge that cannot reach NATS takes about two minutes to exit and ignores SIGTERM. Done: exits promptly on SIGTERM.
-- [ ] **T47 Excluded speech that slips through** (architect first). A caption or segment published before its excluded span is opened is not recalled, and an excluded phrase covering half or less of a segment stays in. Done: a decision, and tests for it.
+- [x] **T47 Excluded speech that slips through** (architect first). A caption or segment published before its excluded span is opened is not recalled, and an excluded phrase covering half or less of a segment stays in. Done: a decision, and tests for it.
 - [ ] **T48 Reranker failure refuses every answer** (architect first). If a configured reranker fails, every document-based chat answer says the documents do not cover the question. Done: a decision on what the scores mean, and tests.
 - [ ] **T49 Tenant fairness on the production Temporal server** (needs user: server and version). Enable fairness and show two tenants' parse backlogs interleave.
 - [ ] **T50 Per-tenant parse cap** (implementer, only if T49 finds no server support).

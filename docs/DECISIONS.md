@@ -545,3 +545,17 @@ Decision:
 - `fetch_and_parse` has no schedule-to-start timeout (replaces the 6 hours added with T38). The chart refuses workers without `worker-parse`; operators alert on `aiplane-parse` having no pollers or a growing backlog.
 
 Limit: all parse children run as one user, so a hostile process that outlives its parse can still reach files of later ones. A user or container per child would close that.
+
+## 2026-12-20 Excluded speech that slips through (T47)
+
+Context: an excluded span opened after its speech was transcribed did not recall what was already published or stored, and a segment was excluded only when more than half of it lay inside spans. Spans lived only in memory. Privacy rule: over-exclude rather than leak.
+
+Decision:
+- Any overlap excludes the whole segment (`min_overlap` removed; touching an edge is not overlap). Word-level trimming rejected: engines may not supply word times.
+- Spans are saved in the speech store (`ai_excluded_spans`: tenant, session, start, end or NULL while open; no reason; row-level security). An open span has no end.
+- `LiveTranscriber.exclude/open_exclusion/close_exclusion` are the only supported way to set spans for a live session. They save the span, exclude overlapping stored segments, publish `segment.retracted` and `caption.retracted`, and return the segments so the host can retract derived output.
+- A transcriber serves one tenant and session under one lock, reads saved spans for every result, and rechecks after publishing.
+- The corrected pass applies saved spans before and after writing, and deletes its rows if that fails.
+- No fixed contract changes.
+
+Consequences: more speech is lost around excluded spans, and a span never closed blanks the rest of the session. Clients must honour both retraction types. The host regenerates artifacts and pads spans for clock differences. Remaining exposure: text already displayed, channel and bus history, text already sent to models, a process dying mid-publish, a failed recall until the host retries.
