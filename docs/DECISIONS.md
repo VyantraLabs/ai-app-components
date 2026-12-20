@@ -518,3 +518,15 @@ Context: whether one tenant's bulk work can delay others depends on the producti
 Decision: production runs self-hosted Temporal on a current release with task queue fairness enabled (dynamic config `matching.enableFairness = true` on the bulk, ingest and parse task queues). Every workflow and activity carries the tenant's fairness key; interactive work also gets a higher priority than bulk. Fairness is soft, so T50 is built as a backstop: a per-tenant cap on concurrently running bulk and parse jobs, with excess jobs queued, not rejected.
 
 Note: the fairness key is the one already decided for T38, a hash of the tenant id (keys are limited to 64 bytes and tenant ids are opaque). It is one key per tenant.
+
+## 2026-12-20 No connector or tool search in shared output (T43)
+
+Context: connector search in generation picks connections by the requester's roles, but the result goes to the whole session. The host gives members only as opaque user ids; PrincipalResolver gives document principals, not roles. Every usable connection is role-limited.
+
+Decision: generation runs connector tools only for jobs without a session_id. A session artifact never lists or calls a tool, whatever the persona, retrieval profile or shared_in_artifacts flag. Personal jobs are unchanged. Live insights use no tools: the host web_search ran with the requester's identity and its results went to the whole session, so LiveInsightGenerator(tools=...) and LiveContext.web_search are removed. This replaces the connector search exception of "Audience access: exact shape (T40)" and amends points 1 and 2 of "Five open points settled".
+
+Rejected: checking every member's roles (needs a contract change); reading shared_in_artifacts as "everyone may read"; a "readable by any audience" connection setting (can be added later); web search with a requester-free identity.
+
+Consequences: connector_tools personas search only in personal jobs.
+
+Reverse if: the user approves a "readable by any audience" setting or a contract change giving members' roles.

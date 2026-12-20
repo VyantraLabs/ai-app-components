@@ -109,11 +109,9 @@ Anything delivered to the whole session (live insights, and batch artifacts of a
 
 A job without a `session_id` is personal and reads what the requester may read.
 
-A pack's `ItemSource` must return only data of the session it is asked for (items the whole audience may see). Its items go into prompts and artifacts without a further access check. The same holds for `current()`'s facts and recent text.
+A pack's `ItemSource` must return only data of the session it is asked for (items the whole audience may see). Its items go into prompts and artifacts without a further access check. The same holds for `current()`'s facts and recent text. `LiveContext.title` and `recent_text` must likewise be readable by the whole session: live insights use them without an access check and publish the result to the session.
 
-Session artifacts run no connector search. It runs in personal jobs only, on connections an administrator marked `shared_in_artifacts` (`docs/CONNECTORS.md`).
-
-Live insights never call tools.
+Session artifacts and live insights run no connector or web search. Connector search runs in personal jobs only, on connections an administrator marked `shared_in_artifacts` (`docs/CONNECTORS.md`).
 
 ## Chat answers
 
