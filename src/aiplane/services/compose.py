@@ -164,6 +164,12 @@ async def connect_temporal(res: Resources, *, lazy: bool = True) -> Client:
             client_cert=s.temporal_tls_cert_path.read_bytes(),
             client_private_key=s.temporal_tls_key_path.read_bytes(),
         )
+    elif s.temporal_tls_cert or s.temporal_tls_ca:
+        cert, key, ca = (
+            value.get_secret_value().encode() if value else None
+            for value in (s.temporal_tls_cert, s.temporal_tls_key, s.temporal_tls_ca)
+        )
+        tls = TLSConfig(client_cert=cert, client_private_key=key, server_root_ca_cert=ca)
     try:
         client = await Client.connect(
             str(s.temporal_address), namespace=s.temporal_namespace, data_converter=pydantic_data_converter,

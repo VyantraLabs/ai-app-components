@@ -629,3 +629,61 @@ def test_images_install_cpu_torch():
 def test_final_stage_removes_the_base_image_pip():
     final = (DOCKER / "Dockerfile").read_text().rsplit("\nFROM ", 1)[1]
     assert "/usr/local/bin/python -m pip uninstall -y setuptools wheel pip" in final
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_temporal_tls_reaches_pods_as_environment_variables_and_no_secret_is_mounted():
+    args = [str(CHART), "-f", str(CHART / "values-onprem.yaml"), *HELM_SETS, "--set", "temporalTlsSecret=temporal-client"]
+    rendered = helm("template", "aiplane", *args)
+    assert rendered.returncode == 0, rendered.stderr
+    pods = {d["metadata"]["name"].removeprefix("aiplane-"): d["spec"]["template"]["spec"]
+            for d in yaml.safe_load_all(rendered.stdout) if d and d["kind"] == "Deployment"}
+    for name in ("worker-parse", "worker-ingest", "worker-interactive", "worker-bulk", "job-api"):
+        volumes = pods[name]["volumes"]
+        assert not [v for v in volumes if "secret" in v or "projected" in v], name
+        env = {e["name"]: e.get("valueFrom", {}).get("secretKeyRef") for e in pods[name]["containers"][0]["env"]}
+        for variable, key in (("CERT", "tls.crt"), ("KEY", "tls.key"), ("CA", "ca.crt")):
+            ref = env[f"AIPLANE_TEMPORAL_TLS_{variable}"]
+            assert (ref["name"], ref["key"]) == ("temporal-client", key), name
+        assert env["AIPLANE_TEMPORAL_TLS_CA"]["optional"] is True
+        assert not [e for e in env if e.startswith("AIPLANE_TEMPORAL_TLS_") and e.endswith("_PATH")]
+    assert "AIPLANE_TEMPORAL_TLS_KEY" not in str(pods["chat-api"])
+
+
+AZURE_LABEL = "azure.workload.identity/use"
+IDENTITY = [
+    "--set-string", r"podLabels.azure\.workload\.identity/use=true", "--set-string", "podLabels.team=ai",
+    "--set", r"serviceAccount.annotations.azure\.workload\.identity/client-id=shared-client",
+    "--set", r"serviceAccount.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::1:role/shared",
+    "--set", "config.secretStore=aws_secrets_manager",
+]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+@pytest.mark.parametrize("values_file", PLATFORM_FILES)
+def test_the_parse_worker_gets_no_cloud_identity(values_file):
+    rendered = helm("template", "aiplane", str(CHART), "-f", str(CHART / values_file), *HELM_SETS, *IDENTITY)
+    assert rendered.returncode == 0, rendered.stderr
+    docs = [d for d in yaml.safe_load_all(rendered.stdout) if d]
+    pods = {d["metadata"]["name"]: d["spec"]["template"] for d in docs if d["kind"] == "Deployment"}
+    accounts = {d["metadata"]["name"]: d["metadata"] for d in docs if d["kind"] == "ServiceAccount"}
+
+    parse = pods["aiplane-worker-parse"]
+    assert AZURE_LABEL not in parse["metadata"]["labels"] and parse["metadata"]["labels"]["team"] == "ai"
+    assert parse["spec"]["serviceAccountName"] == "aiplane-worker-parse"
+    assert "annotations" not in accounts["aiplane-worker-parse"]
+    # the token it would need a vault for already arrives as a variable
+    env = {e["name"]: e.get("value") for e in parse["spec"]["containers"][0]["env"]}
+    assert env["AIPLANE_SECRET_STORE"] == "env" and "AIPLANE_SECRET_HOST_API_TOKEN" in env
+
+    other = pods["aiplane-worker-ingest"]
+    assert other["metadata"]["labels"][AZURE_LABEL] == "true"
+    assert len(accounts["aiplane-worker-ingest"]["annotations"]) == 2
+    assert "AIPLANE_SECRET_STORE" not in {e["name"] for e in other["spec"]["containers"][0]["env"]}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_the_chart_refuses_an_identity_for_the_parse_worker():
+    refused = helm("template", "aiplane", str(CHART), "-f", str(CHART / "values-aws.yaml"), *HELM_SETS,
+                   "--set", r"components.worker-parse.serviceAccountAnnotations.eks\.amazonaws\.com/role-arn=x")
+    assert refused.returncode != 0 and "worker-parse gets no cloud identity" in refused.stderr

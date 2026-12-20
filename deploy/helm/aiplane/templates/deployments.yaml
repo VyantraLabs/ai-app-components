@@ -7,6 +7,11 @@
 {{- $isApi := eq $c.kind "api" }}
 {{- $portName := ternary "http" "health" $isApi }}
 {{- $selector := dict "root" $ "name" $name }}
+{{- /* A parse child can read any file in its pod, a projected identity token included. */}}
+{{- $podLabels := $.Values.podLabels }}
+{{- if eq $name "worker-parse" }}
+{{- $podLabels = omit (deepCopy (default (dict) $podLabels)) "azure.workload.identity/use" }}
+{{- end }}
 {{- include "aiplane.forbidModeOverride" (dict "owner" (printf "components.%s" $name) "secretEnv" $c.secretEnv) }}
 ---
 apiVersion: apps/v1
@@ -25,7 +30,7 @@ spec:
     metadata:
       labels:
         {{- include "aiplane.selector" $selector | nindent 8 }}
-        {{- with $.Values.podLabels }}
+        {{- with $podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
       annotations:
@@ -70,6 +75,10 @@ spec:
               value: production
             - name: {{ ternary "AIPLANE_HTTP_PORT" "AIPLANE_HEALTH_PORT" $isApi }}
               value: {{ $c.port | quote }}
+            {{- if eq $name "worker-parse" }}
+            - name: AIPLANE_SECRET_STORE   # a cloud vault would need the identity this pod does not get
+              value: env
+            {{- end }}
             {{- if has "platformConfig" $c.mounts }}
             - name: AIPLANE_CONFIG_PATH
               value: /etc/aiplane/files/config.yaml
@@ -87,10 +96,13 @@ spec:
               value: /etc/aiplane/connectors
             {{- end }}
             {{- if and $.Values.temporalTlsSecret (has "temporal" $c.egress) }}
-            - name: AIPLANE_TEMPORAL_TLS_CERT_PATH
-              value: /etc/aiplane/temporal-tls/tls.crt
-            - name: AIPLANE_TEMPORAL_TLS_KEY_PATH
-              value: /etc/aiplane/temporal-tls/tls.key
+            {{- /* Not mounted: a parse child could read the file, but not the worker's environment. */}}
+            - name: AIPLANE_TEMPORAL_TLS_CERT
+              valueFrom: {secretKeyRef: {name: {{ $.Values.temporalTlsSecret }}, key: tls.crt}}
+            - name: AIPLANE_TEMPORAL_TLS_KEY
+              valueFrom: {secretKeyRef: {name: {{ $.Values.temporalTlsSecret }}, key: tls.key}}
+            - name: AIPLANE_TEMPORAL_TLS_CA
+              valueFrom: {secretKeyRef: {name: {{ $.Values.temporalTlsSecret }}, key: ca.crt, optional: true}}
             {{- end }}
             {{- range $variable, $ref := $c.secretEnv }}
             - name: {{ $variable }}
@@ -134,9 +146,6 @@ spec:
             {{- if and (has "connectors" $c.mounts) $.Values.files.connectorManifests }}
             - {name: connectors, mountPath: /etc/aiplane/connectors, readOnly: true}
             {{- end }}
-            {{- if and $.Values.temporalTlsSecret (has "temporal" $c.egress) }}
-            - {name: temporal-tls, mountPath: /etc/aiplane/temporal-tls, readOnly: true}
-            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
@@ -159,11 +168,6 @@ spec:
         - name: connectors
           configMap:
             name: {{ $.Release.Name }}-connectors
-        {{- end }}
-        {{- if and $.Values.temporalTlsSecret (has "temporal" $c.egress) }}
-        - name: temporal-tls
-          secret:
-            secretName: {{ $.Values.temporalTlsSecret }}
         {{- end }}
 {{- end }}
 {{- end }}

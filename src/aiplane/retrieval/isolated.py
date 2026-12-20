@@ -9,10 +9,13 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import json
+import logging
 import os
 import pickle
+import shutil
 import signal
 import sys
+import tempfile
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -21,6 +24,8 @@ from dataclasses import dataclass
 from aiplane.core.models import DocumentBlob, DocumentTree
 
 from .parsing import ParseLimitExceeded, Parser
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -51,9 +56,10 @@ _RESERVED_NAMES = frozenset({
     "NonRetryable", "SchemaValidationFailed", "ContextOverflow", "UnknownConfiguration",
     "TenantMismatch", "ParseLimitExceeded",
 })
-# what the child needs to find Python, the locale and cached models; no tokens, URLs or proxies
+# what the child needs to find Python, the locale and cached models; no tokens, URLs or proxies.
+# HOME and TMPDIR are not passed on: each child gets its own.
 _ENV = (
-    "PATH", "HOME", "TMPDIR", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "XDG_CACHE_HOME",
+    "PATH", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "XDG_CACHE_HOME",
     "HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_XET_CACHE", "HF_HUB_OFFLINE",
     "TRANSFORMERS_OFFLINE", "TORCH_HOME", "DOCLING_CACHE_DIR", "DOCLING_ARTIFACTS_PATH",
     "DOCLING_DEVICE", "DOCLING_NUM_THREADS", "OMP_NUM_THREADS",
@@ -77,18 +83,35 @@ async def parse_isolated(
     return tree.model_copy(update={"tenant_id": blob.tenant_id, "doc_id": blob.doc_id})
 
 
-def _hide_from_children() -> None:
-    """The child runs as the same user and could read this process's secrets from /proc: a process
-    that is not dumpable refuses that. Here rather than in each entrypoint, so no caller can forget."""
+def _make_undumpable() -> None:
+    """Processes of the same user can otherwise read this one through /proc: the worker's secrets
+    from a parse child, one tenant's document from another's. Called here rather than in each
+    entrypoint, so no caller can forget."""
     if sys.platform == "linux":
         libc = ctypes.CDLL(None, use_errno=True)
         if libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
-            raise OSError(ctypes.get_errno(), "cannot protect this process from its parse children")
+            raise OSError(ctypes.get_errno(), "cannot protect this process from other processes")
 
 
 async def _run(payload: bytes, limits: ParseLimits) -> tuple[bytearray, int]:
-    _hide_from_children()
+    _make_undumpable()
+    # shortcut: all children are one user, so this keeps leftovers apart but does not stop a
+    # hostile process that survived an earlier parse; that needs a user or container per child.
+    scratch = tempfile.mkdtemp(prefix="parse-")
+    try:
+        return await _run_child(payload, limits, scratch)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+        if os.path.exists(scratch):
+            log.warning("a parse scratch directory could not be removed")
+
+
+async def _run_child(payload: bytes, limits: ParseLimits, scratch: str) -> tuple[bytearray, int]:
     env = {name: os.environ[name] for name in _ENV if name in os.environ}
+    env["HOME"] = env["TMPDIR"] = scratch
+    if "DOCLING_ARTIFACTS_PATH" not in env:  # no baked models: keep finding the downloaded ones
+        cache = env.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+        env.setdefault("HF_HOME", os.path.join(cache, "huggingface"))
     env["PYTHONPATH"] = os.pathsep.join(os.path.abspath(p) for p in sys.path if p)  # "" is the cwd
     env["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
     alarm_s = int(limits.timeout_s) + 5  # ends the child if this process is killed
@@ -123,9 +146,11 @@ async def _run(payload: bytes, limits: ParseLimits) -> tuple[bytearray, int]:
 async def _exchange(process: asyncio.subprocess.Process, payload: bytes) -> bytearray:
     """Send the request and read the reply, never holding more than the cap of it."""
     assert process.stdin is not None and process.stdout is not None
-    with suppress(BrokenPipeError, ConnectionResetError):  # it died early; the reply says so
-        process.stdin.write(payload)
-        await process.stdin.drain()
+    # the document is sent only once the child says nothing else can read its input
+    if await process.stdout.read(1) == b"R":
+        with suppress(BrokenPipeError, ConnectionResetError):  # it died early; the reply says so
+            process.stdin.write(payload)
+            await process.stdin.drain()
     process.stdin.close()
     reply = bytearray()
     while chunk := await process.stdout.read(1 << 20):
@@ -205,10 +230,13 @@ def _error(name: str, *, limit: bool = False, message: str = "") -> bytes:
 
 
 def _child(alarm_s: int) -> None:
+    _make_undumpable()
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.alarm(alarm_s)
     out = os.fdopen(os.dup(1), "wb")
     os.dup2(os.open(os.devnull, os.O_WRONLY), 1)  # library prints must not reach the result
+    out.write(b"R")  # ready for the document
+    out.flush()
     try:
         parser, blob = pickle.load(sys.stdin.buffer)
         reply = b"T" + parser.parse(blob).model_dump_json().encode()

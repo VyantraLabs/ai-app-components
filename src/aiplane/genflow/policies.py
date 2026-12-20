@@ -72,10 +72,10 @@ def io_opts() -> dict[str, Any]:
 
 def parse_opts() -> dict[str, Any]:
     """Parsing runs on its own queue and may wait there, or for a parse slot, behind many documents;
-    heartbeats notice a lost worker sooner than the long timeout would."""
+    heartbeats notice a lost worker sooner than the long timeout would. No schedule timeout: it would
+    fail one tenant's documents for good because of another's backlog."""
     return {
         "task_queue": PARSE_QUEUE,
-        "schedule_to_start_timeout": timedelta(hours=6),  # no parse worker running: fail, do not hang
         "start_to_close_timeout": timedelta(minutes=60),
         "heartbeat_timeout": timedelta(seconds=60),
         "retry_policy": _retry(5),
