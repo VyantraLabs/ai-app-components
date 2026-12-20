@@ -371,7 +371,8 @@ async def test_ensure_schedule_spec():
     assert isinstance(action, ScheduleActionStartWorkflow)
     assert sid == action.id == schedule_id(TENANT, "s1")
     assert action.workflow == "SourceSyncWorkflow" and action.task_queue == INGEST_QUEUE
-    assert action.priority == tenant_priority(TENANT)
+    assert action.priority == tenant_priority(TENANT, INGEST_QUEUE)
+    assert action.priority.priority_key == 3
     assert action.args == [SourceSyncInput(tenant_id=TENANT, source_id="s1")]
     assert [i.every for i in sched.spec.intervals] == [timedelta(seconds=900)]
     assert sched.policy.overlap == ScheduleOverlapPolicy.SKIP

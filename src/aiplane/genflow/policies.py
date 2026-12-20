@@ -38,10 +38,14 @@ def event_job_id(workflow_id: str) -> str:
     return "j" + hashlib.sha256(workflow_id.encode("utf-8")).hexdigest()[:32]
 
 
-def tenant_priority(tenant_id: str) -> Priority:
-    """One fairness key per tenant, so one tenant's backlog cannot starve the others. A server
-    without fairness support ignores it; the id is hashed because keys are stored and at most 64 bytes."""
-    return Priority(fairness_key=hashlib.sha256(tenant_id.encode("utf-8")).hexdigest()[:32])
+def tenant_priority(tenant_id: str, queue: str) -> Priority:
+    """One fairness key per tenant, so one tenant's backlog cannot starve the others (the server must
+    have fairness enabled; the id is hashed because keys are stored and at most 64 bytes). Work of an
+    interactive job goes first (lower number), also on the queues it shares, such as parsing."""
+    return Priority(
+        priority_key=2 if queue == INTERACTIVE_QUEUE else 3,
+        fairness_key=hashlib.sha256(tenant_id.encode("utf-8")).hexdigest()[:32],
+    )
 
 
 def _retry(max_attempts: int, initial_s: float = 2.0, max_interval_s: float = 60.0) -> RetryPolicy:

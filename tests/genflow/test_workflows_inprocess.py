@@ -5,10 +5,12 @@ tests/packs/meetings. Determinism and sandbox rules are only checked against a r
 """
 from __future__ import annotations
 
+import ast
 from types import SimpleNamespace
 
 import httpx
 import pytest
+import yaml
 from conftest import ROOT, SESSION, TENANT
 from fake_temporal import FakeTemporalClient
 from shim import install
@@ -19,7 +21,14 @@ from aiplane.core.models import Identity
 from aiplane.genflow import workflows
 from aiplane.genflow.api import create_app
 from aiplane.genflow.orchestration import StatusTracker
-from aiplane.genflow.policies import parse_opts, tenant_priority
+from aiplane.genflow.policies import (
+    BULK_QUEUE,
+    INGEST_QUEUE,
+    INTERACTIVE_QUEUE,
+    PARSE_QUEUE,
+    parse_opts,
+    tenant_priority,
+)
 from aiplane.genflow.types import PackIngestInput
 from aiplane.genflow.workflows import (
     ExtractOrGenerateWorkflow,
@@ -97,17 +106,45 @@ async def test_a_job_api_caller_cannot_set_the_audience():
     assert temporal.start_calls[0]["arg"].audience is None
 
 
-async def test_jobs_start_with_their_tenants_fairness_key():
+async def test_jobs_start_with_their_tenants_fairness_key_and_queue_priority():
     cfg = load_config(ROOT / "config" / "default.yaml", CONFIG_PATH)
     temporal = FakeTemporalClient()
     users = {t: Identity(tenant_id=t, user_id="u1") for t in ("acme", "globex")}
     app = create_app(temporal, InMemoryTokenVerifier(users), cfg, None)
+    bulk = {"type": "translation", "inputs": {"artifacts": [], "language": "fr"}}
+    interactive = {"type": "agenda", "inputs": {"doc_ids": []}}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as http:
-        for tenant, key in (("acme", "a"), ("acme", "b"), ("globex", "c")):
-            res = await http.post("/v1/jobs", headers={"authorization": f"Bearer {tenant}"}, json={
-                "type": "translation", "idempotency_key": key, "inputs": {"artifacts": [], "language": "fr"}})
+        for tenant, key, job in (("acme", "a", interactive), ("acme", "b", bulk), ("globex", "c", bulk)):
+            res = await http.post("/v1/jobs", headers={"authorization": f"Bearer {tenant}"},
+                                  json={**job, "idempotency_key": key})
             assert res.status_code == 202, res.text
+    assert [c["task_queue"] for c in temporal.start_calls] == [INTERACTIVE_QUEUE, BULK_QUEUE, BULK_QUEUE]
+    assert [c["priority"].priority_key for c in temporal.start_calls] == [2, 3, 3]
     first, second, other = [c["priority"].fairness_key for c in temporal.start_calls]
-    assert first == second == tenant_priority("acme").fairness_key
+    assert first == second == tenant_priority("acme", BULK_QUEUE).fairness_key
     assert other != first
     assert len(first) == 32 and "acme" not in first
+
+
+def test_every_start_in_src_passes_a_priority():
+    """A start without one gets no fairness key, so that tenant's work joins the unkeyed backlog."""
+    found, missing = 0, []
+    for path in (ROOT / "src").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+            if name in ("start_workflow", "execute_workflow", "ScheduleActionStartWorkflow"):
+                if name == "execute_workflow" and ast.unparse(node.func).startswith("super()"):
+                    continue  # an interceptor passing a start through
+                found += 1
+                if "priority" not in {k.arg for k in node.keywords}:
+                    missing.append(f"{path.name}:{node.lineno}")
+    assert found >= 2 and not missing, missing
+
+
+def test_dynamic_config_enables_fairness_on_the_bulk_queues():
+    config = yaml.safe_load((ROOT / "deploy" / "temporal" / "dynamicconfig.yaml").read_text())
+    entries = config["matching.enableFairness"]
+    assert all(e["value"] is True for e in entries)
+    assert [e["constraints"]["taskQueueName"] for e in entries] == [BULK_QUEUE, INGEST_QUEUE, PARSE_QUEUE]

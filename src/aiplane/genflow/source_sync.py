@@ -180,7 +180,7 @@ async def ensure_schedule(client: Client, tenant_id: str, source_id: str, interv
     schedule = Schedule(
         action=ScheduleActionStartWorkflow(
             SourceSyncWorkflow.run, SourceSyncInput(tenant_id=tenant_id, source_id=source_id),
-            id=sid, task_queue=INGEST_QUEUE, priority=tenant_priority(tenant_id),
+            id=sid, task_queue=INGEST_QUEUE, priority=tenant_priority(tenant_id, INGEST_QUEUE),
         ),
         spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=timedelta(seconds=interval_s))]),
         policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP),

@@ -1,0 +1,9 @@
+# Temporal server dynamic config for self-hosted deployments: tenant fairness on the queues that back up
+# (task queue names are in src/aiplane/genflow/policies.py). See deploy/README.md, "Temporal server".
+matching.enableFairness:
+  - value: true
+    constraints: {taskQueueName: aiplane-bulk}
+  - value: true
+    constraints: {taskQueueName: aiplane-ingest}
+  - value: true
+    constraints: {taskQueueName: aiplane-parse}

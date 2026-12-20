@@ -29,6 +29,15 @@ Docling models: an image whose extras include `parsing` downloads the layout, ta
 
 Token encodings: `tiktoken` downloads an encoding on first use with no timeout, so with restricted egress the chat API's start-up and each worker's first activity would stall. For every image whose extras include `ctxbuild`, the build stage fills a cache by calling `tiktoken.get_encoding` for each name in the `ENCODINGS` build argument (default `o200k_base`, the only tokenizer in `config/default.yaml`), the final image copies it to `/opt/tiktoken-cache` and sets `TIKTOKEN_CACHE_DIR` to it. The installed `tiktoken` source stores each file under the sha1 of its download URL, which is why the cache is filled by tiktoken and not by copying files. **A deployment whose platform config names models with other tokenizers must rebuild with `--build-arg ENCODINGS="o200k_base cl100k_base"`** (or whatever it uses); an encoding missing from the cache is still downloaded at first use and, with egress blocked, falls back to the conservative estimate (README item 6) after the wait. The build needs network access to `openaipublic.blob.core.windows.net`.
 
+## Temporal server
+
+A self-hosted Temporal server applies the tenant fairness keys only when its dynamic config enables `matching.enableFairness`. Merge `deploy/temporal/dynamicconfig.yaml` (the bulk, ingest and parse queues) into the server's dynamic config file. If you also constrain by namespace, add `namespace:` to each entry's `constraints`.
+
+- The key exists from server 1.29 (absent in 1.28.4). In 1.29 to 1.32 it implies `matching.useNewMatcher`, so nothing else needs setting; 1.33 has no `useNewMatcher` key because the new matcher is the only one. Behaviour was tested on 1.33.0 only; run a current release.
+- Upgrading from before 1.29 may need server schema upgrades: follow Temporal's upgrade notes (unverified here).
+- Fairness is soft: it interleaves tenants' backlogs and caps no tenant's share of the workers.
+- `tests/genflow/test_fairness_temporal.py` (`AIPLANE_TEST_TEMPORAL_FAIRNESS=1`) shows the effect on a dev server, with one partition per task queue.
+
 ## Chart
 
 ```

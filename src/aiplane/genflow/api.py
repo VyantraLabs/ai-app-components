@@ -154,7 +154,7 @@ def create_app(
                 id=job_id,
                 task_queue=queue,
                 memo={**owner, "start": uuid4().hex},  # tells this run from an earlier one of the id
-                priority=tenant_priority(who.tenant_id),  # activities and child workflows inherit it
+                priority=tenant_priority(who.tenant_id, queue),  # activities and child workflows inherit it
                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
                 id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
             )

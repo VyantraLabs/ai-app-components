@@ -16,6 +16,7 @@ config:
   # Domain packs (module names, comma-separated) whose job types, prompts and personas are added to
   # files.platformConfig. Every service and the migrate job load them; empty leaves only the generic job types.
   packs: aiplane_packs.meetings
+  # A self-hosted server needs deploy/temporal/dynamicconfig.yaml for tenant fairness (deploy/README.md).
   temporalAddress: ""     # host:port of the Temporal frontend
   temporalNamespace: default
   gatewayUrl: ""
