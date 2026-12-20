@@ -1,10 +1,13 @@
 """Job API: only a member of a session may start, read or steer its jobs."""
 from __future__ import annotations
 
+import re
 from contextlib import asynccontextmanager
 
+import fakeredis
 import httpx
 import pytest
+import redis.exceptions
 from conftest import ROOT
 from fake_temporal import FakeTemporalClient
 
@@ -13,6 +16,7 @@ from aiplane.core.adapters.memory import InMemoryTokenVerifier
 from aiplane.core.config import load_config
 from aiplane.core.models import Identity
 from aiplane.genflow.api import create_app
+from aiplane.services import jobwatch
 from aiplane_packs.meetings import CONFIG_PATH
 
 CONFIG = load_config(ROOT / "config" / "default.yaml", CONFIG_PATH)
@@ -21,6 +25,7 @@ USERS = {
     "member": Identity(tenant_id="t1", user_id="u1"),
     "outsider": Identity(tenant_id="t1", user_id="u2"),
     "outsider-in-session": Identity(tenant_id="t1", user_id="u2", session_id=SID),
+    "nameless": Identity(tenant_id="t1", user_id=""),
 }
 JID = "t1:agenda:k"
 
@@ -53,11 +58,11 @@ def created():
 @pytest.fixture
 def api(temporal, created):
     @asynccontextmanager
-    async def make(sessions=StaticSessionContext(None, audience=["u1"])):  # noqa: B008
-        async def hook(identity, job_id):
+    async def make(sessions=StaticSessionContext(None, audience=["u1"]), on_created=None):  # noqa: B008
+        async def hook(identity, job_id, start):
             created.append((identity.user_id, job_id))
 
-        app = create_app(temporal, InMemoryTokenVerifier(USERS), CONFIG, sessions, on_job_created=hook)
+        app = create_app(temporal, InMemoryTokenVerifier(USERS), CONFIG, sessions, on_job_created=on_created or hook)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
             async def call(user, method, path, **kw):
@@ -66,6 +71,12 @@ def api(temporal, created):
             yield call
 
     return make
+
+
+def owner_of(temporal):
+    memo = dict(temporal.start_calls[0]["memo"])
+    assert re.fullmatch("[0-9a-f]{32}", memo.pop("start"))
+    return memo
 
 
 def refused(response, status, detail):
@@ -99,16 +110,52 @@ async def test_a_member_starts_a_job_that_records_its_session(api, temporal, cre
         assert (await call("member", "POST", "/v1/jobs", json=body())).status_code == 202
         assert (await call("member", "GET", f"/v1/jobs/{JID}")).status_code == 200
         assert (await call("member", "POST", f"/v1/jobs/{JID}/cancel")).status_code == 202
-    assert temporal.start_calls[0]["memo"] == {"session_id": SID}
+    assert owner_of(temporal) == {"session_id": SID}
     assert created == [("u1", JID)]
 
 
-async def test_a_job_without_a_session_never_asks_for_an_audience(api, temporal):
+async def test_a_job_without_a_session_never_asks_for_an_audience(api, temporal, created):
     async with api(Untouchable()) as call:
-        assert (await call("member", "POST", "/v1/jobs", json=body(None))).status_code == 202
-        assert (await call("outsider", "GET", f"/v1/jobs/{JID}")).status_code == 200
-        assert (await call("outsider", "POST", f"/v1/jobs/{JID}/cancel")).status_code == 202
-    assert temporal.start_calls[0]["memo"] == {"session_id": ""}
+        for _ in range(2):  # the creator's retry with the same key is the same job
+            assert (await call("member", "POST", "/v1/jobs", json=body(None))).status_code == 202
+        assert (await call("member", "GET", f"/v1/jobs/{JID}")).status_code == 200
+        assert (await call("member", "POST", f"/v1/jobs/{JID}/cancel")).status_code == 202
+    assert owner_of(temporal) == {"session_id": "", "user_id": "u1"}
+    assert created == [("u1", JID), ("u1", JID)]
+
+
+async def test_a_job_without_a_session_is_closed_to_other_users(api, temporal, created):
+    async with api() as call:
+        await call("member", "POST", "/v1/jobs", json=body(None))
+        refused(await call("outsider", "POST", "/v1/jobs", json=body(None)),
+                409, "idempotency_key is in use by another job")
+        temporal.set_failed_item(JID, "x")
+        missing = await call("outsider", "GET", "/v1/jobs/t1:agenda:nope")
+        for method, path, kw in steer(JID):
+            response = await call("outsider", method, path, **kw)
+            refused(response, 404, "job not found")
+            assert response.content == missing.content
+    assert created == [("u1", JID)]
+    assert temporal.workflows[JID]["signals"] == []
+
+
+async def test_a_job_without_a_recorded_owner_is_closed_to_everyone(api, temporal, created):
+    async with api() as call:
+        await call("member", "POST", "/v1/jobs", json=body(None))
+        temporal.workflows[JID]["memo"] = {"session_id": ""}  # started before owners were recorded
+        refused(await call("member", "POST", "/v1/jobs", json=body(None)),
+                409, "idempotency_key is in use by another job")
+        for method, path, kw in steer(JID):
+            refused(await call("member", method, path, **kw), 404, "job not found")
+    assert created == [("u1", JID)]
+    assert temporal.workflows[JID]["signals"] == []
+
+
+async def test_a_session_from_the_token_makes_a_session_job(api, temporal):
+    async with api(StaticSessionContext(None, audience=["u1", "u2"])) as call:
+        assert (await call("outsider-in-session", "POST", "/v1/jobs", json=body(None))).status_code == 202
+        assert (await call("member", "GET", f"/v1/jobs/{JID}")).status_code == 200
+    assert owner_of(temporal) == {"session_id": SID}
 
 
 async def test_translating_session_artifacts_through_the_api_is_refused(api, temporal):
@@ -149,4 +196,71 @@ async def test_a_job_of_a_session_is_not_found_by_others(api, temporal, why):
             response = await call(user, method, path, **kw)
             refused(response, 404, "job not found")
             assert response.content == missing.content
+    assert temporal.workflows[JID]["signals"] == []
+
+
+@pytest.mark.parametrize(("first", "second"), [(None, None), (SID, "other")])
+async def test_a_reused_job_id_does_not_keep_the_old_watchers(api, temporal, first, second):
+    redis = fakeredis.FakeAsyncRedis()
+    watchers = jobwatch.lookup(redis)
+    async with api(StaticSessionContext(None, audience=["u1", "u2"]), jobwatch.remember(redis)) as call:
+        await call("member", "POST", "/v1/jobs", json=body(first))
+        del temporal.workflows[JID]  # past Temporal retention the id is free, the watcher set is not
+        assert (await call("outsider", "POST", "/v1/jobs", json=body(second))).status_code == 202
+    assert await watchers("t1", JID) == ["u2"]
+
+
+async def test_a_retry_after_a_failed_watcher_write_still_drops_the_old_watchers(api, temporal):
+    server = fakeredis.FakeServer()
+    redis_client = fakeredis.FakeAsyncRedis(server=server)
+    async with api(on_created=jobwatch.remember(redis_client)) as call:
+        await call("member", "POST", "/v1/jobs", json=body(None))
+        del temporal.workflows[JID]
+        server.connected = False
+        with pytest.raises(redis.exceptions.ConnectionError):
+            await call("outsider", "POST", "/v1/jobs", json=body(None))
+        server.connected = True
+        assert (await call("outsider", "POST", "/v1/jobs", json=body(None))).status_code == 202
+    assert await jobwatch.lookup(redis_client)("t1", JID) == ["u2"]
+
+
+@pytest.mark.parametrize("order", [("u1", "u2"), ("u2", "u1")])
+async def test_requests_for_one_start_keep_each_others_watchers_in_any_order(order):
+    redis_client = fakeredis.FakeAsyncRedis()
+    for user in order:
+        await jobwatch.remember(redis_client)(Identity(tenant_id="t1", user_id=user), JID, "a" * 32)
+    assert await jobwatch.lookup(redis_client)("t1", JID) == ["u1", "u2"]
+
+
+async def test_a_job_without_a_start_token_drops_no_watchers():
+    redis_client = fakeredis.FakeAsyncRedis()
+    remember = jobwatch.remember(redis_client)
+    for user in ("u1", "u2"):
+        await remember(Identity(tenant_id="t1", user_id=user), JID, None)
+    assert await jobwatch.lookup(redis_client)("t1", JID) == ["u1", "u2"]
+
+
+@pytest.mark.parametrize(("sid", "second", "expected"),
+                         [(None, "member", ["u1"]), (SID, "outsider", ["u1", "u2"])])
+async def test_a_repeat_of_a_live_job_keeps_its_watchers(api, sid, second, expected):
+    redis = fakeredis.FakeAsyncRedis()
+    async with api(StaticSessionContext(None, audience=["u1", "u2"]), jobwatch.remember(redis)) as call:
+        for user in ("member", second):
+            assert (await call(user, "POST", "/v1/jobs", json=body(sid))).status_code == 202
+    assert await jobwatch.lookup(redis)("t1", JID) == expected
+
+
+async def test_a_job_without_a_session_needs_a_user_id(api, temporal, created):
+    async with api() as call:
+        refused(await call("nameless", "POST", "/v1/jobs", json=body(None)), 403, "no_user_identity")
+    assert temporal.start_calls == [] and created == []
+
+
+async def test_an_empty_user_id_owns_no_job_without_a_session(api, temporal):
+    async with api() as call:
+        await call("member", "POST", "/v1/jobs", json=body(None))
+        temporal.workflows[JID]["memo"] = {"session_id": "", "user_id": ""}
+        temporal.set_failed_item(JID, "x")
+        for method, path, kw in steer(JID):
+            refused(await call("nameless", method, path, **kw), 404, "job not found")
     assert temporal.workflows[JID]["signals"] == []

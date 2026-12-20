@@ -98,10 +98,10 @@ async def test_without_redis_in_dev_the_bridge_tells_nobody(dev_settings, captur
 async def test_jobwatch_records_each_requester_once_with_a_week_long_expiry():
     redis_client = fakeredis.FakeAsyncRedis()
     remember, lookup = jobwatch.remember(redis_client), jobwatch.lookup(redis_client)
-    await remember(Identity(tenant_id="t1", user_id="u2"), JOB_ID)
-    await remember(Identity(tenant_id="t1", user_id="u1"), JOB_ID)
-    await remember(Identity(tenant_id="t1", user_id="u1"), JOB_ID)
-    await remember(Identity(tenant_id="t2", user_id="u9"), JOB_ID)
+    await remember(Identity(tenant_id="t1", user_id="u2"), JOB_ID, None)
+    await remember(Identity(tenant_id="t1", user_id="u1"), JOB_ID, None)
+    await remember(Identity(tenant_id="t1", user_id="u1"), JOB_ID, None)
+    await remember(Identity(tenant_id="t2", user_id="u9"), JOB_ID, None)
     assert await lookup("t1", JOB_ID) == ["u1", "u2"]
     assert await lookup("t2", JOB_ID) == ["u9"] and await lookup("t3", JOB_ID) == []
     assert 0 < await redis_client.ttl(f"aiplane:jobwatch:t1:{JOB_ID}") <= jobwatch.TTL_S

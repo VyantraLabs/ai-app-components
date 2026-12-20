@@ -125,8 +125,12 @@ class AgentRuntime:
                 raise MembershipUnavailable("session membership could not be checked") from exc
         persona = self._persona(turn, identity)
         principals = await d.principals.principals(identity.tenant_id, identity.user_id)
-        key = cache_key(identity.tenant_id, turn.persona_id, turn.message, turn.scope, principals)
-        hit = d.cache.get(key)
+        key = cache_key(
+            identity.tenant_id, turn.persona_id, turn.message, turn.scope, principals,
+            user_id=identity.user_id, session_id=turn.session_id, conversation_id=turn.conversation_id,
+        )
+        cacheable = bool(identity.user_id)  # callers without an id cannot be told apart
+        hit = d.cache.get(key) if cacheable else None
         if hit is not None:
             return await self._finish(turn, identity, hit, on_token)
 
@@ -141,7 +145,7 @@ class AgentRuntime:
             answer = await self._external(turn, identity, persona, state)
         else:
             answer = await self._documents(turn, identity, persona, state, principals)
-            if answer.grounded:
+            if answer.grounded and cacheable:
                 d.cache.put(key, answer)
         answer = answer.model_copy(update={"model_calls": answer.model_calls + calls})
         answer = await self._finish(turn, identity, answer, on_token)
@@ -177,7 +181,9 @@ class AgentRuntime:
             correlation_id=correlation.current.get(),
             inputs={"requested_by": identity.user_id, "conversation_id": turn.conversation_id},
             idempotency_key=content_hash(
-                identity.tenant_id, turn.session_id, artifact, turn.conversation_id, len(state.turns)
+                identity.tenant_id, turn.session_id, artifact, turn.conversation_id, len(state.turns),
+                # without a session the job is this user's alone, and so is its key
+                *([] if turn.session_id else [identity.user_id]),
             ),
         )
         return ChatAnswer(

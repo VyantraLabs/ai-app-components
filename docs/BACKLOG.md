@@ -97,6 +97,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T53 Least privilege for worker-parse** (architect first). It uses the worker database role. Give it its own. Files mounted in the pod, such as the Temporal TLS key, stay readable by the parse child. Done: its role can do only what parsing needs, and a decision on the mounted files.
 - [ ] **T54 Parsing pools refuse an image without Docling** (implementer). A `parse` or `ingest` pool on `aiplane-worker` starts and then fails every PDF. Done: it refuses to start.
 - [ ] **T55 Heartbeats during the host fetch** (implementer). `fetch_and_parse` starts heartbeating only after the host fetch, so a fetch over 60 s times out. Done: a failing test first.
+- [ ] **T57 Jobs without a session belong to their creator** (implementer). Job ids are tenant, type and key, so a second user reusing a key is registered as a watcher and gets events, and can read, cancel or retry the job. Done: only the creator can; a cached chat answer never reaches another user or a session channel.
 
 ## Open decisions that need the user
 

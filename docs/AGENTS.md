@@ -34,11 +34,13 @@ Extra: one summary call, only when the unsummarised conversation exceeds `recent
   `tool_errors`; results become evidence with `external_source` set.
 - session_context: `agents.fact_answers` templates over the current facts, zero calls.
 - long_task: `ChatAnswer.job_request` for the host to submit; idempotency key is derived from tenant, session,
-  artifact, conversation and turn count, so a retried turn does not submit twice.
+  artifact, conversation and turn count (and the user, without a session), so a retried turn does not submit twice.
 
 ## Cache
 
-Key = hash(tenant, persona, normalised question, scope, sorted principals). Different access never shares an answer.
+Key = hash(tenant, user, session, conversation, persona, normalised question, scope, sorted principals). An answer is
+only served again to the same user in the same conversation and session: its prompt held that history and those facts,
+and equal principals do not mean equal access (`verify_at_query`).
 TTL default 120s, so answers built on a changing live transcript go stale quickly by design.
 
 ## Budget and live insights

@@ -1,4 +1,8 @@
-"""Answer cache. Principals are part of the key, so users with different access never share an answer."""
+"""Answer cache for one user's repeats within one conversation and session.
+
+Why so narrow: the prompt holds that conversation's history and that session's facts, and two users
+with equal principals can still differ in access (per-user checks at query time).
+"""
 from __future__ import annotations
 
 import re
@@ -19,9 +23,16 @@ def cache_key(
     question: str,
     scope: SearchScope | None,
     principals: set[str],
+    *,
+    user_id: str,
+    session_id: str | None,
+    conversation_id: str,
 ) -> str:
     return content_hash(
         tenant_id,
+        user_id,
+        session_id,
+        conversation_id,
         persona_id,
         normalise_question(question),
         scope.model_dump() if scope else None,

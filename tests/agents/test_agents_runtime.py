@@ -131,7 +131,47 @@ async def test_cache_hit_has_zero_calls_and_is_not_shared_across_principals(cfg)
     other = await rt.handle_turn(t, BOB)  # different principals: must recompute
     assert other.cached is False and len(llm.calls) == 2
     same = await rt.handle_turn(t, Identity(tenant_id="t1", user_id="carol", session_id="s1"))
-    assert same.cached  # same principal set may share
+    assert same.cached is False  # access can differ between users with the same principals
+
+
+class OwnDocuments(FakeRetriever):
+    """Each user finds only their own documents, as with per-user checks at query time."""
+
+    async def search(self, request):
+        self.requests.append(request)
+        return [passage(1, doc=f"{request.user_id}-private")]
+
+
+@pytest.mark.parametrize("sid", ["s1", None])
+@pytest.mark.parametrize("principals", [{}, {("t1", "alice"): {"board"}, ("t1", "bob"): {"staff"}}])
+async def test_a_cached_answer_never_reaches_another_user_or_a_session_channel(cfg, sid, principals):
+    publisher = InMemoryPublisher()
+    rt, llm, _ = make(cfg, retriever=OwnDocuments(), principals=principals, publish=realtime_publish(publisher))
+    t = turn(persona_id="risk").model_copy(update={"session_id": sid})
+    first = await rt.handle_turn(t, ALICE)
+    second = await rt.handle_turn(t, BOB)
+    assert first.citations[0].doc_id == "alice-private"
+    assert second.cached is False and second.citations[0].doc_id == "bob-private" and len(llm.calls) == 2
+    assert all(".user." in m.channel for m in publisher.messages)
+    assert len(publisher.messages) == (2 if sid else 0)
+
+
+@pytest.mark.parametrize("change", [{"session_id": "s2"}, {"session_id": None}, {"conversation_id": "c2"}])
+async def test_a_cached_answer_stays_in_its_session_and_conversation(cfg, change):
+    """The prompt held that session's facts and that conversation's history."""
+    rt, llm, _ = make(cfg, state=sessions(meeting_context(recent_transcript="only for s1")))
+    t = turn(persona_id="risk")
+    await rt.handle_turn(t, ALICE)
+    assert (await rt.handle_turn(t, ALICE)).cached
+    assert (await rt.handle_turn(t.model_copy(update=change), ALICE)).cached is False
+    assert len(llm.calls) == 2
+
+
+async def test_without_a_session_two_users_get_their_own_job_keys(cfg):
+    rt, _, _ = make(cfg)
+    t = turn("regenerate insights please").model_copy(update={"session_id": None})
+    a, b = [(await rt.handle_turn(t, who)).job_request.idempotency_key for who in (ALICE, BOB)]
+    assert a != b
 
 
 async def test_cache_expires(cfg):
@@ -362,3 +402,11 @@ async def test_a_session_turn_without_a_session_context_is_refused_and_others_ar
     assert llm.calls == []
     answer = await rt.handle_turn(ChatTurn(conversation_id="c1", message="capital?", persona_id="risk"), ALICE)
     assert answer.grounded
+
+
+async def test_callers_without_a_user_id_share_no_cached_answer(cfg):
+    rt, llm, _ = make(cfg)
+    nameless = Identity(tenant_id="t1", user_id="")
+    t = turn(persona_id="risk").model_copy(update={"session_id": None})
+    await rt.handle_turn(t, nameless)
+    assert (await rt.handle_turn(t, nameless)).cached is False and len(llm.calls) == 2

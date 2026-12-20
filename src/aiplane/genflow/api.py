@@ -2,13 +2,14 @@
 
 Why: generation never blocks a request. The workflow id is `{tenant}:{type}:{idempotency_key}`,
 so a repeated key returns the same job, and tenant isolation rests on that prefix plus a
-second check against the tenant recorded in the workflow's own status. A job of a session
-records it in the workflow memo, and only members of that session may start, read or steer it.
+second check against the tenant recorded in the workflow's own status. The workflow memo records
+who a job belongs to: its session, whose members may start, read or steer it, or else its creator.
 """
 import logging
 import re
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
+from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, ValidationError
@@ -59,9 +60,11 @@ def create_app(
     token_verifier: TokenVerifier,
     config: PlatformConfig,
     sessions: SessionAudience | None,
-    on_job_created: Callable[[Identity, str], Awaitable[None]] | None = None,
+    on_job_created: Callable[[Identity, str, str | None], Awaitable[None]] | None = None,
 ) -> FastAPI:
-    """`on_job_created(identity, workflow_id)` runs after every accepted start, repeats included.
+    """`on_job_created(identity, workflow_id, start)` runs after every accepted start, repeats
+    included; `start` is the same for every request for one workflow run and new for the next one
+    under a reused id. It is None for a job started before runs recorded it.
 
     Job events carry no user, so this hook is where a host records who asked. A failure in it
     fails the request after the job exists; the client's retry with the same key runs it again.
@@ -109,6 +112,8 @@ def create_app(
             raise HTTPException(404, "job not found")
         if memo["session_id"]:
             await member(who, memo["session_id"], HTTPException(404, "job not found"))
+        elif not who.user_id or memo.get("user_id") != who.user_id:
+            raise HTTPException(404, "job not found")
         return handle, status
 
     @app.post("/v1/jobs", status_code=202)
@@ -136,26 +141,30 @@ def create_app(
         session_id = arg.session_id or ""
         if session_id:
             await member(who, session_id, HTTPException(403, "not_a_session_member"))
+        elif not who.user_id:  # a job without a session belongs to its creator alone
+            raise HTTPException(403, "no_user_identity")
         if isinstance(arg, TranslateInput) and any(a.session_id for a in arg.artifacts):
             raise HTTPException(422, "session artifacts are translated by the job that made them")
         job_id = f"{who.tenant_id}:{body.type}:{body.idempotency_key}"
+        owner = {"session_id": session_id} if session_id else {"session_id": "", "user_id": who.user_id}
         try:
             await client.start_workflow(
                 workflow_name,
                 arg,
                 id=job_id,
                 task_queue=queue,
-                memo={"session_id": session_id},
+                memo={**owner, "start": uuid4().hex},  # tells this run from an earlier one of the id
                 priority=tenant_priority(who.tenant_id),  # activities and child workflows inherit it
                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
                 id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
             )
         except WorkflowAlreadyStartedError:
             pass  # same key again: same job
-        if (await recorded_memo(client.get_workflow_handle(job_id))).get("session_id") != session_id:
+        recorded = await recorded_memo(client.get_workflow_handle(job_id))
+        if any(recorded.get(k) != v for k, v in owner.items()):
             raise HTTPException(409, "idempotency_key is in use by another job")
         if on_job_created is not None:
-            await on_job_created(who, job_id)
+            await on_job_created(who, job_id, recorded.get("start"))
         return {
             "job_id": job_id,
             "type": body.type,
