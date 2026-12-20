@@ -32,6 +32,9 @@ config:
   # Limits for parsing one document, in a child process. parseMemoryMib x parseSlots + 1024 must fit
   # the memory limit of worker-parse and worker-ingest; parseTimeoutS + 20 must stay below
   # components.worker-parse.terminationGracePeriodSeconds.
+  # Each child is sandboxed (seccomp; Landlock too when parseSlots > 1, a token file or /var/run/secrets
+  # is present). The pod must allow the seccomp and landlock syscalls (the runtime default profile does)
+  # and needs libseccomp.so.2; production workers refuse to start if the sandbox cannot be installed.
   parseTimeoutS: 180
   parseMemoryMib: 3072
   parseSlots: 1

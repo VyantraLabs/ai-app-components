@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 from dataclasses import replace
 from datetime import timedelta
 
@@ -31,6 +32,7 @@ from aiplane.genflow.policies import (
 from aiplane.genflow.ports import ActivityCache, Ingestor, TranscriptSource, TreeStore
 from aiplane.genflow.source_sync import SourceSyncWorkflow
 from aiplane.limiter import TokenLimiter
+from aiplane.retrieval import ParseSandboxUnavailable
 from aiplane.retrieval.sources import (
     NamespacedIdentityMap,
     SourceRef,
@@ -38,7 +40,7 @@ from aiplane.retrieval.sources import (
 )
 from aiplane.services import compose, worker
 from aiplane.services.compose import Resources
-from aiplane.services.settings import SettingsError
+from aiplane.services.settings import Settings, SettingsError
 from aiplane.wiring import SegmentTranscripts
 
 SOURCE_SYNC_STEPS = {"plan_sync", "next_sync_items", "stage_sync_item", "commit_sync_item", "finish_sync"}
@@ -135,6 +137,26 @@ def test_each_pool_drains_for_just_under_its_grace_period(dev_settings):
     tuned = dev_settings(worker_graceful_shutdown_interactive_s=700)
     assert worker.graceful_shutdown_timeout(tuned, "interactive").total_seconds() == 700
     assert worker.graceful_shutdown_timeout(tuned, "all").total_seconds() == 700  # the longest of its pools
+
+
+def without_docling(monkeypatch):
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "docling" else real(name, *a))
+
+
+@pytest.mark.parametrize("pool", ["parse", "ingest", "all"])
+async def test_a_pool_that_parses_refuses_an_image_without_docling(dev_settings, monkeypatch, pool):
+    without_docling(monkeypatch)
+    with pytest.raises(SettingsError, match="docling"):
+        await worker.build(dev_settings(), pool, temporal=FakeTemporalClient())
+
+
+@pytest.mark.parametrize("pool", ["interactive", "bulk"])
+async def test_a_pool_that_does_not_parse_starts_without_docling(dev_settings, monkeypatch, pool):
+    without_docling(monkeypatch)
+    monkeypatch.setattr("aiplane.genflow.worker.Worker", lambda *a, **k: None)
+    _, res = await worker.build(dev_settings(), pool, temporal=FakeTemporalClient())
+    await res.aclose()
 
 
 async def test_an_unknown_pool_is_rejected(dev_settings):
@@ -360,3 +382,78 @@ async def test_the_ingest_worker_maps_identities_by_the_naming_convention(
         dev_settings(connector_manifest_dir=m365_manifests), "ingest", temporal=FakeTemporalClient())
     await res.aclose()
     assert [type(m) for m in seen] == [NamespacedIdentityMap] and "identity map" not in caplog.text
+
+
+# ------------------------------------------------------------------ the parse sandbox in production
+
+def probe_says(monkeypatch, **layers):
+    async def check(limits):
+        return {"seccomp": True, "landlock": False, "landlock_required": False, **layers}
+
+    monkeypatch.setattr("aiplane.retrieval.isolated.check_sandbox", check)
+    monkeypatch.setattr(worker.sys, "platform", "linux")
+
+
+async def test_production_refuses_to_parse_where_there_is_no_sandbox(dev_settings, monkeypatch):
+    monkeypatch.setattr(worker.sys, "platform", "darwin")
+    with pytest.raises(SettingsError, match="Linux"):
+        await worker._require_parse_sandbox(dev_settings())
+
+
+async def test_production_refuses_a_missing_seccomp_layer(dev_settings, monkeypatch):
+    probe_says(monkeypatch, seccomp=False)
+    with pytest.raises(SettingsError, match="seccomp off"):
+        await worker._require_parse_sandbox(dev_settings())
+
+
+async def test_production_refuses_a_required_landlock_that_is_not_active(dev_settings, monkeypatch):
+    probe_says(monkeypatch, landlock_required=True)
+    with pytest.raises(SettingsError, match="landlock off"):
+        await worker._require_parse_sandbox(dev_settings())
+
+
+async def test_production_refuses_a_probe_that_could_not_install_the_sandbox(dev_settings, monkeypatch):
+    async def check(limits):
+        raise ParseSandboxUnavailable("libseccomp.so.2 is missing")
+
+    monkeypatch.setattr("aiplane.retrieval.isolated.check_sandbox", check)
+    monkeypatch.setattr(worker.sys, "platform", "linux")
+    with pytest.raises(SettingsError, match="libseccomp"):
+        await worker._require_parse_sandbox(dev_settings())
+
+
+async def test_production_accepts_seccomp_alone_unless_landlock_is_required(dev_settings, monkeypatch):
+    probe_says(monkeypatch)
+    await worker._require_parse_sandbox(dev_settings())
+    probe_says(monkeypatch, landlock=True, landlock_required=True)
+    await worker._require_parse_sandbox(dev_settings())
+
+
+@pytest.mark.parametrize("pool, probed", [("parse", True), ("ingest", True), ("all", True), ("bulk", False)])
+async def test_only_production_pools_that_parse_run_the_probe(dev_settings, monkeypatch, pool, probed):
+    calls = []
+
+    async def refuse(settings):
+        calls.append(pool)
+        raise SettingsError("probe ran")
+
+    monkeypatch.setattr(worker, "_require_parse_sandbox", refuse)
+    monkeypatch.setattr(Settings, "require", lambda self, *names: None)
+    production = dev_settings().model_copy(update={"mode": "production"})
+    if probed:
+        with pytest.raises(SettingsError, match="probe ran"):
+            await worker.build(production, pool, temporal=FakeTemporalClient())
+    else:  # it goes on to build real dependencies, which production refuses as stand-ins
+        with pytest.raises(SettingsError, match="development only"):
+            await worker.build(production, pool, temporal=FakeTemporalClient())
+    assert bool(calls) is probed
+
+
+async def test_dev_mode_does_not_run_the_probe(dev_settings, monkeypatch):
+    async def refuse(settings):
+        raise AssertionError("probed")
+
+    monkeypatch.setattr(worker, "_require_parse_sandbox", refuse)
+    monkeypatch.setattr("aiplane.genflow.worker.Worker", lambda *a, **k: None)
+    _, res = await worker.build(dev_settings(), "parse", temporal=FakeTemporalClient())
+    await res.aclose()

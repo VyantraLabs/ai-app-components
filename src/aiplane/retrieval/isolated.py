@@ -3,6 +3,12 @@
 Why: a crafted file can make any parsing library loop or allocate without bound, and only killing
 a process stops that. The parent sends the pickled parser and blob (trusted direction); the child
 answers with JSON, never pickle, because it has been reading untrusted bytes. POSIX only.
+
+On Linux the child first gives up what a hostile parser would use against the worker or its
+siblings (see `sandbox`): other processes, new processes, sockets, and with Landlock the files
+outside its own scratch directory. If a required layer cannot be installed it says so and the
+parse fails with ParseSandboxUnavailable instead of running unprotected. Elsewhere there is no
+sandbox: one warning is logged, and production workers refuse to start (`services.worker`).
 """
 from __future__ import annotations
 
@@ -23,6 +29,7 @@ from dataclasses import dataclass
 
 from aiplane.core.models import DocumentBlob, DocumentTree
 
+from . import sandbox
 from .parsing import ParseLimitExceeded, Parser
 
 log = logging.getLogger(__name__)
@@ -38,6 +45,11 @@ class ParseLimits:
 DEFAULT_LIMITS = ParseLimits()
 
 
+class ParseSandboxUnavailable(Exception):
+    """The child could not be sandboxed, so the document was not sent to it. Not a verdict on the
+    document: retryable, unlike ParseLimitExceeded."""
+
+
 class ParseFailed(Exception):
     """A parser failed. Raised as a subclass named after the parser's own error class, which is
     all that is passed on: library messages may quote the document."""
@@ -47,6 +59,7 @@ class ParseFailed(Exception):
 _POLL_S = 0.05
 # its own thread: a busy default executor must not delay the limits
 _POLLER = ThreadPoolExecutor(1, thread_name_prefix="parse-memory")
+_warned_unsandboxed = False
 # a 50 MB markdown file serializes to 70 to 130 MB of tree
 _MAX_REPLY_BYTES = 256 * 1024 * 1024
 _MAX_NAME, _MAX_MESSAGE = 64, 200
@@ -54,7 +67,7 @@ _MAX_NAME, _MAX_MESSAGE = 64, 200
 # genflow's list, which this component cannot import; a test keeps them in step)
 _RESERVED_NAMES = frozenset({
     "NonRetryable", "SchemaValidationFailed", "ContextOverflow", "UnknownConfiguration",
-    "TenantMismatch", "ParseLimitExceeded",
+    "TenantMismatch", "ParseLimitExceeded", "ParseSandboxUnavailable",
 })
 # what the child needs to find Python, the locale and cached models; no tokens, URLs or proxies.
 # HOME and TMPDIR are not passed on: each child gets its own.
@@ -93,20 +106,44 @@ def _make_undumpable() -> None:
             raise OSError(ctypes.get_errno(), "cannot protect this process from other processes")
 
 
-async def _run(payload: bytes, limits: ParseLimits) -> tuple[bytearray, int]:
+def _sandbox_mode(limits: ParseLimits) -> str:
+    """"off" (not Linux), "on" (seccomp, Landlock when the kernel has it) or "strict" (Landlock too)."""
+    global _warned_unsandboxed
+    if sys.platform != "linux":
+        if not _warned_unsandboxed:
+            _warned_unsandboxed = True
+            log.warning("parsing runs without a sandbox on %s", sys.platform)
+        return "off"
+    return "strict" if sandbox.landlock_required(limits.slots) else "on"
+
+
+async def check_sandbox(limits: ParseLimits = DEFAULT_LIMITS) -> dict[str, bool]:
+    """Install the sandbox in a probe child that reads no document. Returns which layers were active
+    and whether Landlock is required; raises ParseSandboxUnavailable if a required layer is missing."""
+    reply, _ = await _run(b"", limits, probe=True)
+    try:
+        if reply[:1] == b"P":
+            return {key: bool(value) for key, value in json.loads(reply[1:]).items()}
+    except (ValueError, AttributeError):
+        pass
+    raise ParseSandboxUnavailable("the sandbox probe gave no answer")
+
+
+async def _run(payload: bytes, limits: ParseLimits, probe: bool = False) -> tuple[bytearray, int]:
     _make_undumpable()
-    # shortcut: all children are one user, so this keeps leftovers apart but does not stop a
-    # hostile process that survived an earlier parse; that needs a user or container per child.
+    mode = _sandbox_mode(limits)
     scratch = tempfile.mkdtemp(prefix="parse-")
     try:
-        return await _run_child(payload, limits, scratch)
+        return await _run_child(payload, limits, scratch, mode, probe)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
         if os.path.exists(scratch):
             log.warning("a parse scratch directory could not be removed")
 
 
-async def _run_child(payload: bytes, limits: ParseLimits, scratch: str) -> tuple[bytearray, int]:
+async def _run_child(
+    payload: bytes, limits: ParseLimits, scratch: str, mode: str, probe: bool
+) -> tuple[bytearray, int]:
     env = {name: os.environ[name] for name in _ENV if name in os.environ}
     env["HOME"] = env["TMPDIR"] = scratch
     if "DOCLING_ARTIFACTS_PATH" not in env:  # no baked models: keep finding the downloaded ones
@@ -116,9 +153,9 @@ async def _run_child(payload: bytes, limits: ParseLimits, scratch: str) -> tuple
     env["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
     alarm_s = int(limits.timeout_s) + 5  # ends the child if this process is killed
     process = await asyncio.create_subprocess_exec(
-        sys.executable, "-P", "-m", __name__, str(alarm_s),
+        sys.executable, "-P", "-m", __name__, str(alarm_s), mode, "probe" if probe else "parse",
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL, env=env, start_new_session=True,
+        stderr=asyncio.subprocess.DEVNULL, env=env, start_new_session=True, cwd=scratch,
     )
     loop = asyncio.get_running_loop()
     deadline = loop.time() + limits.timeout_s
@@ -134,12 +171,20 @@ async def _run_child(payload: bytes, limits: ParseLimits, scratch: str) -> tuple
             await asyncio.wait({exchange}, timeout=_POLL_S)
         reply = exchange.result()
     finally:
+        inflight = sys.exc_info()[1]
         _kill_group(process.pid)
         exchange.cancel()
         # not process.wait(): it also waits for the pipe, which a process outside the group can hold
         while process.returncode is None:
             await asyncio.sleep(0.01)
         process._transport.close()  # type: ignore[attr-defined]
+        if mode != "off":
+            try:
+                await asyncio.shield(_clear_group(process.pid, limits.slots))
+            except ParseSandboxUnavailable:
+                if inflight is None:
+                    raise
+                log.error("processes of a parse child could not be stopped")  # not masking the real error
     return reply, process.returncode  # read once reaped
 
 
@@ -147,12 +192,16 @@ async def _exchange(process: asyncio.subprocess.Process, payload: bytes) -> byte
     """Send the request and read the reply, never holding more than the cap of it."""
     assert process.stdin is not None and process.stdout is not None
     # the document is sent only once the child says nothing else can read its input
-    if await process.stdout.read(1) == b"R":
+    ready = await process.stdout.read(1)
+    if ready == b"S":  # only our own fixed text follows, but it is cut short anyway
+        reason = (await process.stdout.read(_MAX_MESSAGE)).decode("ascii", "replace")
+        raise ParseSandboxUnavailable(f"the parse sandbox could not be installed: {reason}")
+    if ready == b"R":
         with suppress(BrokenPipeError, ConnectionResetError):  # it died early; the reply says so
             process.stdin.write(payload)
             await process.stdin.drain()
     process.stdin.close()
-    reply = bytearray()
+    reply = bytearray(b"" if ready == b"R" else ready)  # a probe answers instead of asking
     while chunk := await process.stdout.read(1 << 20):
         reply += chunk
         if len(reply) > _MAX_REPLY_BYTES:
@@ -167,6 +216,36 @@ def _timed_out(limits: ParseLimits) -> ParseLimitExceeded:
 def _kill_group(pgid: int) -> None:
     with suppress(ProcessLookupError, PermissionError):
         os.killpg(pgid, signal.SIGKILL)
+
+
+async def _clear_group(pgid: int, slots: int = 1) -> None:
+    """Kill and rescan until no process of the group is left: a child that was taken over may have
+    started others faster than one kill reaches them."""
+    # with several slots the pid may already belong to a group of a later child, and seccomp stops
+    # a child from growing its group, so the kill in the caller was enough
+    if sys.platform != "linux" or slots > 1:
+        return
+    loop = asyncio.get_running_loop()
+    for _ in range(5):
+        if not await loop.run_in_executor(_POLLER, _group_pids, pgid):
+            return
+        _kill_group(pgid)
+        await asyncio.sleep(0.02)
+    if await loop.run_in_executor(_POLLER, _group_pids, pgid):
+        log.error("processes of a parse child are still alive after being killed")
+        raise ParseSandboxUnavailable("processes of a parse child could not be stopped")
+
+
+def _group_pids(pgid: int) -> list[int]:
+    found = []
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            with suppress(OSError):  # it may have just exited
+                with open(f"/proc/{entry}/stat", "rb") as stat:
+                    state, _, group = stat.read().rpartition(b")")[2].split()[:3]
+                if int(group) == pgid and state != b"Z":  # a zombie is dead, only not yet reaped
+                    found.append(int(entry))
+    return found
 
 
 def _group_memory(pgid: int) -> int:
@@ -229,12 +308,25 @@ def _error(name: str, *, limit: bool = False, message: str = "") -> bytes:
     return b"E" + json.dumps({"name": name, "limit": limit, "message": message}).encode()
 
 
-def _child(alarm_s: int) -> None:
+def _child(alarm_s: int, mode: str, probe: bool) -> None:
     _make_undumpable()
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.alarm(alarm_s)
     out = os.fdopen(os.dup(1), "wb")
     os.dup2(os.open(os.devnull, os.O_WRONLY), 1)  # library prints must not reach the result
+    layers = sandbox.Layers(seccomp=False, landlock=False)
+    if mode != "off":
+        try:  # the scratch directory is the working directory
+            layers = sandbox.install(os.getcwd(), landlock_required=mode == "strict")
+        except sandbox.SandboxUnavailable as exc:
+            out.write(b"S" + str(exc).encode("ascii", "replace")[:_MAX_MESSAGE])
+            out.flush()
+            os._exit(0)
+    if probe:
+        out.write(b"P" + json.dumps({"seccomp": layers.seccomp, "landlock": layers.landlock,
+                                     "landlock_required": mode == "strict"}).encode())
+        out.flush()
+        os._exit(0)
     out.write(b"R")  # ready for the document
     out.flush()
     try:
@@ -252,4 +344,4 @@ def _child(alarm_s: int) -> None:
 
 
 if __name__ == "__main__":
-    _child(int(sys.argv[1]))
+    _child(int(sys.argv[1]), sys.argv[2], sys.argv[3] == "probe")

@@ -5,6 +5,7 @@ Every pool builds the same dependencies; the pool selects which task queues it p
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import logging
 import sys
 from collections.abc import Callable
@@ -100,12 +101,32 @@ async def _check_mcp(connectors: compose.Connectors, settings: Settings) -> None
         await asyncio.sleep(settings.connector_mcp_check_interval_s)
 
 
+async def _require_parse_sandbox(settings: Settings) -> None:
+    """Production parses untrusted documents only inside the sandbox, so a pod that cannot make it stops."""
+    if sys.platform != "linux":
+        raise SettingsError("production workers that parse documents need Linux: the parse sandbox is Linux only")
+    from ..retrieval.isolated import ParseLimits, ParseSandboxUnavailable, check_sandbox
+
+    limits = ParseLimits(settings.parse_timeout_s, settings.parse_memory_mib * 1024**2, settings.parse_slots)
+    try:
+        layers = await check_sandbox(limits)
+    except ParseSandboxUnavailable as exc:
+        raise SettingsError(str(exc)) from None
+    if not layers["seccomp"] or (layers["landlock_required"] and not layers["landlock"]):
+        raise SettingsError("the parse sandbox is not fully active: " + ", ".join(
+            f"{name} {'on' if layers[name] else 'off'}" for name in ("seccomp", "landlock")))
+
+
 async def build(settings: Settings, pool: str, *, temporal: Client | None = None) -> tuple[list[Worker], Resources]:
     """`temporal` is the one test seam: Temporal has no in-memory stand-in."""
     if pool not in POOLS:
         raise SettingsError(f"unknown worker pool {pool!r}; choose one of {', '.join(POOLS)}")
     if settings.mode == "production":
         settings.require(*REQUIRED)
+    if {INGEST_QUEUE, PARSE_QUEUE} & set(POOLS[pool]) and importlib.util.find_spec("docling") is None:
+        raise SettingsError(f"pool {pool!r} parses documents and this image has no docling; use the aiplane-worker-parse image")
+    if {INGEST_QUEUE, PARSE_QUEUE} & set(POOLS[pool]) and settings.mode == "production":
+        await _require_parse_sandbox(settings)
     res = Resources(settings)
     async with compose.closes_on_error(res):
         deps = await compose.build_genflow_deps(res)
