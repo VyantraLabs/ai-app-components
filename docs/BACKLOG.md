@@ -90,6 +90,10 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T46 NATS outage shutdown** (implementer). A worker or bridge that cannot reach NATS takes about two minutes to exit and ignores SIGTERM. Done: exits promptly on SIGTERM.
 - [ ] **T47 Excluded speech that slips through** (architect first). A caption or segment published before its excluded span is opened is not recalled, and an excluded phrase covering half or less of a segment stays in. Done: a decision, and tests for it.
 - [ ] **T48 Reranker failure refuses every answer** (architect first). If a configured reranker fails, every document-based chat answer says the documents do not cover the question. Done: a decision on what the scores mean, and tests.
+- [ ] **T49 Tenant fairness on the production Temporal server** (needs user: server and version). Enable fairness and show two tenants' parse backlogs interleave.
+- [ ] **T50 Per-tenant parse cap** (implementer, only if T49 finds no server support).
+- [ ] **T51 Source sync per item through the parse queue** (architect first). A large library parses one document after another inside a 45-minute activity and times out.
+- [ ] **T52 Model-preloading fork server for parsing** (architect). Only if model loading is over about 40% of parse-pool CPU time.
 
 ## Open decisions that need the user
 
