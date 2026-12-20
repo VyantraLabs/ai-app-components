@@ -630,3 +630,20 @@ Rejected: membership inside BusToRealtimeBridge through the workflow memo; refus
 Consequences: watchers recorded before the upgrade get no more events. One audience call per job event in the bridge. Hosts apply current membership in NotificationSink and when serving stored artifacts. Not closed: session channel subscriptions already open (up to 900 s; T60), other bus subscribers, anything already delivered or sent to a model.
 
 Reverse if: audience calls overload the host port (cache them briefly), or jobs should keep running after their requester is removed.
+
+## 2026-12-21 Excluded speech in history: hold, history clear, transcript read (T58)
+
+Context: the user decision of 2026-12-21. LiveTranscriber published final segments at once; a recall could not remove them from Centrifugo history; clients had no transcript read path; there is no JetStream stream (NatsBus is core NATS).
+
+Decision:
+- Final segments are stored at once and published 2 s later (`hold_s`) by one release task per transcriber, in order. Under the lock it checks the saved spans again; a segment recalled during the hold is never published or put on the bus. `flush()` waits for the hold. A final's offset is acknowledged when released; a failed release is sticky and raised by the next `handle_result` or `flush`, so a restart republishes. Interim captions are not held.
+- `SegmentPublisher.clear_history`; `RealtimePublisher.history_remove` calls `POST /api/history_remove` with the publish retries. A recall that takes segments clears the transcript channel history first, then publishes `caption.retracted` and `segment.retracted`. If the clear fails, the retractions still go out and the call raises, so the host repeats it.
+- `GET /v1/sessions/{session_id}/transcript` on job_api: bearer token, tenant from the token, session membership, role must include the `transcript` channel. Returns live-pass rows that are primary and not covered by a saved span. Mounted only with PostgreSQL. `aiplane_job` gets SELECT on `ai_segments` and `ai_excluded_spans`.
+- The bus keeps transcript text at most 10 minutes. Core NATS keeps none, so aiplane creates no stream; a JetStream stream a deployment adds over the transcript subjects must set `max_age` 600 s or less.
+- No fixed contract changes.
+
+Rejected: holding before storing; one task per segment; hiding held rows from the read path; creating a JetStream stream in `connect_bus`.
+
+Consequences: final captions arrive about 2 s late. Each recall forces recovering clients to refetch. A refetch during a hold can show a segment until its retraction arrives. A failed clear leaves recalled text in history until the host repeats the call. The transcript is not paged.
+
+Reverse if: a consumer needs bus replay (create the stream in `migrate` with max_age 600 s and purge on recall), or refetch load after recalls is too high.
