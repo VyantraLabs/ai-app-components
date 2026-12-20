@@ -510,3 +510,11 @@ Rejected: larger pods for every pool; parsing on the ingest queue; a warm child 
 Consequences: workflow histories change, so the dev Temporal namespace is recreated. PDFs over about 60 text pages (2 CPUs, 2 threads) exceed 180 s and are rejected; at 1 CPU and 4 threads the limit is about 13 pages. Scanned PDFs were not measured. These are review measurements; page content matters a lot (plain synthetic text pages ran several times faster, see `deploy/README.md`).
 
 Reverse if: parse pods are still killed for memory (move to a cgroup per child), or source sync moves all parsing to the parse queue (the ingest pod shrinks).
+
+## 2026-12-20 Temporal fairness and priority in production (user decision, T49)
+
+Context: whether one tenant's bulk work can delay others depends on the production Temporal server.
+
+Decision: production runs self-hosted Temporal on a current release with task queue fairness enabled (dynamic config `matching.enableFairness = true` on the bulk, ingest and parse task queues). Every workflow and activity carries the tenant's fairness key; interactive work also gets a higher priority than bulk. Fairness is soft, so T50 is built as a backstop: a per-tenant cap on concurrently running bulk and parse jobs, with excess jobs queued, not rejected.
+
+Note: the fairness key is the one already decided for T38, a hash of the tenant id (keys are limited to 64 bytes and tenant ids are opaque). It is one key per tenant.
