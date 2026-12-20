@@ -504,7 +504,7 @@ Decision:
 - `fetch_and_parse` runs only on the `aiplane-parse` queue. It is in `ALL_QUEUES` but not in the queues a recipe may choose. Worker pool `parse` polls it with `max_concurrent_activities = parse_slots`; pool `all` includes it. Graceful shutdown is `parse_timeout_s + 20`.
 - `AIPLANE_PARSE_TIMEOUT_S` (180), `AIPLANE_PARSE_MEMORY_MIB` (3072), `AIPLANE_PARSE_SLOTS` (1), in code and Helm `config`. These replace the 60 s / 1 GB defaults. `memory x slots + 1 GiB` must fit the parse and ingest pod limits.
 - Helm `worker-parse`: KEDA on `aiplane-parse` (1 to 20, target 2), egress postgres, redis, temporal, nats and host API only, no gateway key, no connectors.
-- Job and source-sync workflows start with `Priority(fairness_key=sha256(tenant_id)[:32])`. Server support is unverified; a server without it ignores the field.
+- Job and source-sync workflows start with `Priority(fairness_key=sha256(tenant_id)[:32])`. Server support: see the T49 entries below.
 - Source sync still parses in the ingest pool under the same limits.
 - T45: a separate parse worker image with the models baked in; interactive and bulk images drop the parsing extra.
 
@@ -591,3 +591,19 @@ Decision:
 Rejected: the user id in the job id; dropping watchers only on the creating request.
 
 Consequences: jobs without a session started before the upgrade are unreachable; watcher sets under the old key name are not read. Cached answers are not shared between users. Events emitted between workflow start and the hook can still reach an earlier run's watchers.
+
+## 2026-12-20 Fairness keys, priority and per-tenant job cap (T49, T50)
+
+Context: the user decision "Temporal fairness and priority in production". Fairness is soft, so a per-tenant cap is the backstop.
+
+Decision:
+- `policies.tenant_priority(tenant_id, queue)`: hashed fairness key, `priority_key` 2 for the interactive queue, 3 otherwise (lower runs first). Activities and children inherit it. A host starting workflows directly passes the same helper.
+- `matching.enableFairness` on aiplane-bulk, aiplane-ingest and aiplane-parse. Server 1.29 or later; tested on 1.33.0.
+- Top-level workflows on the bulk and ingest queues hold a slot in `ai_job_slots` (tenant_id, workflow_id), with row-level security. Children and interactive jobs never do. Cap `AIPLANE_TENANT_JOB_CAP`, default 4, in arrival order.
+- Acquiring retries every 30 s; waiters not seen for 120 s are dropped; the head waiter removes holders that are neither running nor paused. Release runs on success, failure and cancel. Behind `workflow.patched("t50-job-slot")`.
+
+Rejected: a Redis lease; a semaphore workflow per tenant; gating in the job API; keying by run id.
+
+Consequences: a terminated holder blocks its tenant until the head waiter's next attempt. A job waiting on `wait_s` keeps its slot. Source sync shares the cap with user jobs. A host building `GenflowDeps` must pass `slots`.
+
+Reverse if: jobs wait mainly behind the tenant's own syncs or minutes jobs, waiter polling loads the database, or bulk parsing starves behind interactive work.

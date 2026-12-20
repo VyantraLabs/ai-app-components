@@ -90,8 +90,8 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T46 NATS outage shutdown** (implementer). A worker or bridge that cannot reach NATS takes about two minutes to exit and ignores SIGTERM. Done: exits promptly on SIGTERM.
 - [x] **T47 Excluded speech that slips through** (architect first). A caption or segment published before its excluded span is opened is not recalled, and an excluded phrase covering half or less of a segment stays in. Done: a decision, and tests for it.
 - [ ] **T48 Reranker failure refuses every answer** (architect first). If a configured reranker fails, every document-based chat answer says the documents do not cover the question. Done: a decision on what the scores mean, and tests.
-- [ ] **T49 Tenant fairness on the production Temporal server** (needs user: server and version). Enable fairness and show two tenants' parse backlogs interleave.
-- [ ] **T50 Per-tenant parse cap** (implementer, only if T49 finds no server support).
+- [x] **T49 Tenant fairness on the production Temporal server** (implementer). Self-hosted, fairness enabled on the bulk, ingest and parse queues. Status: interleaving shown on a local Temporal 1.33.0 server; production not touched.
+- [x] **T50 Per-tenant cap on running bulk and parse jobs** (implementer). Backstop to fairness; excess jobs are queued. Status: `AIPLANE_TENANT_JOB_CAP`, default 4.
 - [ ] **T51 Source sync per item through the parse queue** (architect first). A large library parses one document after another inside a 45-minute activity and times out.
 - [ ] **T52 Model-preloading fork server for parsing** (architect). Only if model loading is over about 40% of parse-pool CPU time.
 - [ ] **T53 Least privilege for worker-parse** (architect first). It uses the worker database role. Give it its own. Files in the pod stay readable by the parse child (the Temporal TLS key is now in the environment and `worker-parse` has no cloud identity). Done: its role can do only what parsing needs, and a decision on the mounted files.
