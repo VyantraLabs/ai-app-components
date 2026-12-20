@@ -254,7 +254,7 @@ components:
   worker-ingest:
     enabled: true
     kind: worker
-    image: aiplane-worker
+    image: aiplane-worker-parse
     module: aiplane.services.worker
     args: [ingest]
     port: 8081
@@ -271,7 +271,7 @@ components:
   worker-parse:             # parsing only: no model gateway, no connectors
     enabled: true
     kind: worker
-    image: aiplane-worker
+    image: aiplane-worker-parse
     module: aiplane.services.worker
     args: [parse]
     port: 8081

@@ -63,7 +63,9 @@ def test_image_extras_match_the_decision_table():
         "retrieval-api": by_process["retrieval API"],
         "job-api": by_process["job API"],
         "chat-api": by_process["chat API"],
-        "worker": by_process["interactive worker"],
+        # "Parse worker pool" decision: only the parsing pools' image carries the parsing extra
+        "worker": by_process["interactive worker"] - {"parsing"},
+        "worker-parse": by_process["interactive worker"],  # ingest and parse
         "bridge": by_process["bus-to-realtime bridge"],
         "migrate": by_process["schema migration"],
     }
@@ -75,6 +77,7 @@ IMAGE_MODULES = {
     "job-api": "aiplane.services.job_api",
     "chat-api": "aiplane.services.chat_api",
     "worker": "aiplane.services.worker",
+    "worker-parse": "aiplane.services.worker",
     "bridge": "aiplane.services.bridge",
     "migrate": "aiplane.services.migrate",
 }
@@ -109,14 +112,18 @@ def top_level_names(requirements: list[str]) -> set[str]:
     return names
 
 
-def import_with_only(module: str, extras: set[str]) -> subprocess.CompletedProcess:
+def import_with_only(
+    module: str, extras: set[str], then: str = "", args: list[str] | None = None
+) -> subprocess.CompletedProcess:
     """Imports `module` in a fresh interpreter where packages outside `extras` cannot be imported."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     groups = {k: v for k, v in project["optional-dependencies"].items() if k != "dev"}
     allowed = top_level_names(project["dependencies"] + [r for e in extras for r in groups[e]])
     blocked = top_level_names([r for group in groups.values() for r in group]) - allowed
     return subprocess.run(
-        [sys.executable, "-c", BLOCKER, module, ",".join(sorted(blocked))],
+        # the blocker stays installed while `then` runs, with `args` as its own argv
+        [sys.executable, "-c", BLOCKER + "sys.argv[1:] = sys.argv[3:]\n" + then,
+         module, ",".join(sorted(blocked)), *(args or [])],
         capture_output=True, text=True, check=False,
     )
 
@@ -125,6 +132,53 @@ def import_with_only(module: str, extras: set[str]) -> subprocess.CompletedProce
 def test_entrypoint_imports_with_only_its_image_extras(image):
     result = import_with_only(IMAGE_MODULES[image], build_lines()[image])
     assert result.returncode == 0, result.stderr[-600:]
+
+
+START_POOL = """
+import asyncio, sys
+from aiplane.services import worker
+from aiplane.services.settings import Settings
+
+async def main():
+    # workers are not constructed: that needs a Temporal server; everything they are built from is
+    worker.build_workers = lambda *args: []
+    settings = Settings(mode="dev", config_path=sys.argv[1], host_ports_path=sys.argv[2],
+                        packs="aiplane_packs.meetings", temporal_address="temporal.invalid:7233")
+    _, res = await worker.build(settings, sys.argv[3], temporal=object())
+    await res.aclose()
+
+asyncio.run(main())
+"""
+
+
+@pytest.mark.parametrize("pool", ["interactive", "bulk"])
+def test_pools_that_do_not_parse_start_without_the_parsing_extra(pool, tmp_path):
+    ports = tmp_path / "ports.yaml"
+    ports.write_text("".join(
+        f'{name}: {{adapter: http, base_url: "http://host.invalid/ai"}}\n'
+        for name in ("token_verifier", "principal_resolver", "document_source", "result_sink", "notification_sink")
+    ))
+    result = import_with_only(
+        "aiplane.services.worker", build_lines()["worker"], then=START_POOL,
+        args=[str(ROOT / "config" / "default.yaml"), str(ports), pool],
+    )
+    assert result.returncode == 0, result.stderr[-1200:]
+
+
+def test_the_parsing_image_is_used_by_exactly_the_pools_that_parse():
+    images = {name: c["image"] for name, c in VALUES["components"].items() if c["module"] == "aiplane.services.worker"}
+    assert images == {
+        "worker-interactive": "aiplane-worker", "worker-bulk": "aiplane-worker",
+        "worker-ingest": "aiplane-worker-parse", "worker-parse": "aiplane-worker-parse",
+    }
+    assert "parsing" not in build_lines()["worker"] and "parsing" in build_lines()["worker-parse"]
+
+
+def test_parsing_images_carry_the_docling_models():
+    build, final = (DOCKER / "Dockerfile").read_text().rsplit("\nFROM ", 1)
+    assert re.search(r"\*,parsing,\*\).*?docling-tools models download -o /opt/docling-models", build, re.DOTALL)
+    assert "COPY --from=build /opt/docling-models /opt/docling-models" in final
+    assert "DOCLING_ARTIFACTS_PATH=/opt/docling-models" in final
 
 
 def test_migrate_needs_more_than_retrieval_and_genflow():
