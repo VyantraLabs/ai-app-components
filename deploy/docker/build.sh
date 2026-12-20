@@ -4,7 +4,8 @@
 set -eu
 tag="${1:-dev}"
 build() {
-  docker build -f deploy/docker/Dockerfile --build-arg "EXTRAS=$2" -t "aiplane-$1:$tag" .
+  docker build -f deploy/docker/Dockerfile --build-arg "EXTRAS=$2" \
+    --label com.docker.compose.project=aiplane -t "aiplane-$1:$tag" .
 }
 build retrieval-api retrieval
 build job-api genflow,limiter,connectors

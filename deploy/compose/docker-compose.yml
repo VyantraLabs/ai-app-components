@@ -1,6 +1,9 @@
 # Local development stack for aiplane. NOT production: single nodes, dev secrets.
-# Start with `docker compose up -d --wait`. Ports listen on loopback only (the secrets are public).
+# Start with `docker compose -p aiplane -f deploy/compose/docker-compose.yml up -d --wait`.
+# Ports listen on loopback only (the secrets are public).
 # Override every secret through the environment or a .env file next to this file.
+name: aiplane
+
 services:
   postgres:
     image: pgvector/pgvector:pg16

@@ -1,6 +1,7 @@
 # One image per service, built from this file with a different EXTRAS value
 # (see deploy/docker/build.sh). Build from the repository root:
-#   docker build -f deploy/docker/Dockerfile --build-arg EXTRAS=retrieval -t aiplane-retrieval-api .
+#   docker build -f deploy/docker/Dockerfile --build-arg EXTRAS=retrieval \
+#   --label com.docker.compose.project=aiplane -t aiplane-retrieval-api .
 
 FROM python:3.11-slim-bookworm AS build
 ARG EXTRAS
@@ -52,6 +53,8 @@ RUN /usr/local/bin/python -m pip uninstall -y setuptools wheel pip \
  && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin aiplane
 USER 10001:10001
 WORKDIR /tmp
-# Command: `docker run IMAGE aiplane.services.worker interactive`. No config or secret is baked in;
+# Command: `docker run --name aiplane-worker \
+#   --label com.docker.compose.project=aiplane IMAGE aiplane.services.worker interactive`.
+# No config or secret is baked in;
 # everything arrives through AIPLANE_* environment variables and mounted files.
 ENTRYPOINT ["python", "-m"]

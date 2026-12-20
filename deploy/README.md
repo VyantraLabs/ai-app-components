@@ -10,7 +10,7 @@ One `Dockerfile` and a build argument, not one Dockerfile per service. The seven
 
 ```
 deploy/docker/build.sh 0.1.0      # builds aiplane-<name>:0.1.0 for every image, from the repository root
-docker run --rm aiplane-worker:0.1.0 aiplane.services.worker interactive   # aiplane-worker-parse for ingest and parse
+docker run --rm --name aiplane-worker --label com.docker.compose.project=aiplane aiplane-worker:0.1.0 aiplane.services.worker interactive   # aiplane-worker-parse for ingest and parse
 ```
 
 | Image | Extras | Used by |

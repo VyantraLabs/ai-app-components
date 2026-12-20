@@ -10,7 +10,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
   Status: tests/genflow/test_workflows_temporal.py passes on the Temporal time-skipping test server (2 passed, 0 skipped), 2026-12-19; no fixes needed.
 - [x] **T3 PostgreSQL integration** (verifier, then implementer for fixes). Run the retrieval store and activity-cache integration tests against PostgreSQL 16 with pgvector via `AIPLANE_TEST_PG_URL`. Done: both pass against a non-superuser role.
   Status: PostgreSQL integration tests for all stores pass against PostgreSQL 16 with pgvector as a non-superuser role in the build workspace.
-- [x] **T4 Centrifugo config and compose stack** (implementer). Start `deploy/compose`, run `centrifugo checkconfig`, pin the Temporal and MinIO image tags, add a smoke test proving a subscribe without a token is refused and a durable channel recovers after reconnect. Done: `docker compose up` healthy; smoke test passes; README items 2 and 3 updated.
+- [x] **T4 Centrifugo config and compose stack** (implementer). Start `deploy/compose`, run `centrifugo checkconfig`, pin the Temporal and MinIO image tags, add a smoke test proving a subscribe without a token is refused and a durable channel recovers after reconnect. Done: `docker compose -p aiplane up` healthy; smoke test passes; README items 2 and 3 updated.
   Status: compose stack healthy with pinned images; checkconfig and Centrifugo smoke test pass.
 - [x] **T5 Stale docs** (chore). `docs/FOUNDATION-API.md` still says modules are "being written concurrently". Rewrite it as a plain API reference checked against the source.
 
