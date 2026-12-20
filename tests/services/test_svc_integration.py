@@ -152,8 +152,17 @@ async def test_redis_is_checked_for_readiness_and_backs_the_limiter_and_job_watc
     assert (await readiness(res))[1]["checks"] == {"redis": "ok"} and res.in_memory == []
     limiter = compose.build_limiter(res, client)
     assert isinstance(limiter, RedisTokenLimiter) and await limiter.reserve("t1", "m", 10) == 0
-    await jobwatch.remember(client)(Identity(tenant_id="t1", user_id="u1"), "t1:agenda:k1", "start-1")
-    assert await jobwatch.lookup(client)("t1", "t1:agenda:k1") == ["u1"]
+    class Members:
+        async def audience(self, tenant_id, session_id):
+            return ["u1"]  # u2 left the session
+
+    remember = jobwatch.remember(client)
+    await remember(Identity(tenant_id="t1", user_id="u1"), "t1:agenda:k1", "start-1")
+    assert await jobwatch.lookup(client, Members())("t1", "t1:agenda:k1") == ["u1"]  # a personal job: all watchers
+    await remember(Identity(tenant_id="t1", user_id="u1", session_id="s1"), "t1:agenda:k2", "start-2")
+    await remember(Identity(tenant_id="t1", user_id="u2", session_id="s1"), "t1:agenda:k2", "start-2")
+    assert await jobwatch.lookup(client, Members())("t1", "t1:agenda:k2") == ["u1"]  # u2 filtered out
+    assert await jobwatch.lookup(client, None)("t1", "t1:agenda:k2") == []
     await res.aclose()
 
 

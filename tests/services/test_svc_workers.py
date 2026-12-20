@@ -400,6 +400,28 @@ async def test_production_refuses_to_parse_where_there_is_no_sandbox(dev_setting
         await worker._require_parse_sandbox(dev_settings())
 
 
+async def test_the_non_linux_opt_out_is_honoured_off_linux_with_a_warning(dev_settings, monkeypatch, caplog):
+    monkeypatch.setattr(worker.sys, "platform", "darwin")
+    monkeypatch.setenv(worker.UNSAFE_NON_LINUX_ENV, "1")
+    with caplog.at_level("WARNING", logger="aiplane.services.worker"):
+        await worker._require_parse_sandbox(dev_settings())
+    assert "WITHOUT the parse sandbox" in caplog.text
+
+
+async def test_the_non_linux_opt_out_is_ignored_on_linux(dev_settings, monkeypatch):
+    probe_says(monkeypatch, seccomp=False)
+    monkeypatch.setenv(worker.UNSAFE_NON_LINUX_ENV, "1")
+    with pytest.raises(SettingsError, match="seccomp off"):
+        await worker._require_parse_sandbox(dev_settings())
+
+
+async def test_the_opt_out_must_be_exactly_1(dev_settings, monkeypatch):
+    monkeypatch.setattr(worker.sys, "platform", "darwin")
+    monkeypatch.setenv(worker.UNSAFE_NON_LINUX_ENV, "true")
+    with pytest.raises(SettingsError, match="Linux"):
+        await worker._require_parse_sandbox(dev_settings())
+
+
 async def test_production_refuses_a_missing_seccomp_layer(dev_settings, monkeypatch):
     probe_says(monkeypatch, seccomp=False)
     with pytest.raises(SettingsError, match="seccomp off"):

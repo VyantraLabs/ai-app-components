@@ -296,8 +296,10 @@ def stack(database, tmp_path_factory):
         s.start("retrieval-api", "retrieval_api", role="retrieval")
         s.start("job-api", "job_api", role="job")
         s.start("chat-api", "chat_api", role="chat")
+        # The parse sandbox is Linux only; development on another OS must opt out explicitly.
+        unsafe = {} if sys.platform == "linux" else {"AIPLANE_PARSE_SANDBOX_UNSAFE_NON_LINUX": "1"}
         for pool in ("interactive", "bulk", "ingest", "parse"):
-            s.start(f"worker-{pool}", "worker", pool, role="worker")
+            s.start(f"worker-{pool}", "worker", pool, role="worker", **unsafe)
         s.start("bridge", "bridge")
         yield s
     finally:

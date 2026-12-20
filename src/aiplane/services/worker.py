@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import logging
+import os
 import sys
 from collections.abc import Callable
 from datetime import timedelta
@@ -39,6 +40,8 @@ if TYPE_CHECKING:
     from ..retrieval.sources.staging import SyncStagingStore
 
 log = logging.getLogger("aiplane.services.worker")
+
+UNSAFE_NON_LINUX_ENV = "AIPLANE_PARSE_SANDBOX_UNSAFE_NON_LINUX"
 
 POOLS = {
     "interactive": (INTERACTIVE_QUEUE,),
@@ -104,6 +107,11 @@ async def _check_mcp(connectors: compose.Connectors, settings: Settings) -> None
 async def _require_parse_sandbox(settings: Settings) -> None:
     """Production parses untrusted documents only inside the sandbox, so a pod that cannot make it stops."""
     if sys.platform != "linux":
+        # Development only: honoured off Linux, ignored on Linux where the sandbox stays mandatory.
+        if os.environ.get(UNSAFE_NON_LINUX_ENV) == "1":
+            log.warning("%s is set: parse workers run WITHOUT the parse sandbox on %s. Development only; never use with real documents",
+                        UNSAFE_NON_LINUX_ENV, sys.platform)
+            return
         raise SettingsError("production workers that parse documents need Linux: the parse sandbox is Linux only")
     from ..retrieval.isolated import ParseLimits, ParseSandboxUnavailable, check_sandbox
 
