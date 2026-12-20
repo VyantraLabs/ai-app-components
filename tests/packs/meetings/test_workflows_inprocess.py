@@ -419,6 +419,51 @@ async def test_an_audience_that_grows_while_the_job_runs_gets_nothing_stored(mon
     assert "audience_changed" in next(i.error for i in wf.status().items if i.item_id == item)
 
 
+@pytest.mark.parametrize(("workflow", "job", "item"), [
+    (ExtractOrGenerateWorkflow, agenda_job, "agenda"),
+    (PerItemWorkflow, minutes_job, "assemble"),
+    (MapReduceWorkflow, lambda: insights_input(persona_ids=["risk"]), "merge:risk"),
+])
+@pytest.mark.parametrize(("leaves", "stored"), [("u1", False), ("u2", True)])
+async def test_a_member_removed_while_the_job_runs_gets_it_only_if_not_the_requester(
+    monkeypatch, acts, stack, workflow, job, item, leaves, stored
+):
+    shim = install(monkeypatch, acts, "t1:job:k")
+    give_audience(stack, ["u1", "u2"])
+    stack.transcripts.segments = [segment("s1", "Approve budget", start=0, end=3000),
+                                  segment("s2", "Cyber risk", start=4500, end=8000)]
+
+    def on_attempt(name, attempt):
+        if name == "store_artifact":
+            give_audience(stack, [m for m in ("u1", "u2") if m != leaves])
+
+    shim.on_attempt = on_attempt
+    wf = workflow()
+    res = await wf.run(job())
+    assert (res.state != "failed") is stored and bool(stack.results.artifacts) is stored
+    if not stored:
+        assert "requester_not_in_audience" in next(i.error for i in wf.status().items if i.item_id == item)
+        assert subjects(stack, "failed") and not subjects(stack, "completed")
+
+
+async def test_a_translation_is_not_stored_for_a_requester_who_left(monkeypatch, acts, stack):
+    shim = install(monkeypatch, acts, "t1:insights:k")
+
+    def on_attempt(name, attempt):
+        if name == "translate_artifact":
+            give_audience(stack, ["someone-else"])
+
+    shim.on_attempt = on_attempt
+    art = Artifact(artifact_id="art_a", tenant_id=TENANT, session_id=SESSION, type="insights",
+                   content={"insights": [{"title": "t", "body": "b"}]})
+    wf = TranslateWorkflow()
+    res = await wf.run(TranslateInput(
+        tenant_id=TENANT, artifacts=[art], language="fr", audience=["u1", "someone-else"], user_id="u1",
+        session_id=SESSION))
+    assert res.state == "failed" and stack.results.artifacts == []
+    assert "requester_not_in_audience" in wf.status().items[0].error
+
+
 async def test_a_translated_artifact_is_not_stored_after_the_audience_grew(monkeypatch, acts, stack):
     shim = install(monkeypatch, acts, "t1:insights:k")
 
@@ -444,3 +489,21 @@ async def test_a_translation_job_cannot_write_a_caller_supplied_session_artifact
                    content={"insights": [{"title": "mine", "body": "b"}]})
     res = await TranslateWorkflow().run(TranslateInput(tenant_id=TENANT, artifacts=[art], language=language))
     assert res.state == state and stack.results.artifacts == []
+
+
+async def test_a_requester_who_left_stops_the_remaining_merges(monkeypatch, acts, stack):
+    shim = install(monkeypatch, acts, "t1:job:k")
+    give_audience(stack, ["u1", "u2"])
+    stack.transcripts.segments = [segment("s1", "Approve budget", start=0, end=3000),
+                                  segment("s2", "Cyber risk", start=4500, end=8000)]
+    seen = []
+
+    def on_attempt(name, attempt):
+        if name == "store_artifact":
+            seen.append(len(stack.llm.calls))
+            give_audience(stack, ["u2"])
+
+    shim.on_attempt = on_attempt
+    res = await MapReduceWorkflow().run(insights_input(persona_ids=["risk", "strategy"]))
+    assert res.state == "failed" and stack.results.artifacts == []
+    assert len(seen) == 1 and len(stack.llm.calls) == seen[0]  # no model call after the refusal

@@ -12,6 +12,7 @@ from aiplane.agents import (
     realtime_publish,
 )
 from aiplane.agents.ports import ConversationTurn
+from aiplane.agents.runtime import MembershipUnavailable
 from aiplane.core import correlation
 from aiplane.core.access import NotSessionMember
 from aiplane.core.adapters.memory import InMemoryPrincipalResolver, InMemoryToolProvider
@@ -393,6 +394,48 @@ async def test_a_non_member_is_refused_before_anything_happens(cfg):
             await rt.handle_turn(t, BOB)  # same principals as alice, so the cache would hit
     assert (len(llm.calls), budget.used("t1", "s1"), state.reads, len(published), len(deps.retriever.requests)) == before
     assert (await deps.conversations.load("t1", "bob", "c1")).turns == []
+
+
+class Roster:
+    """An audience port whose answer the test changes while a model call is running."""
+
+    def __init__(self, members):
+        self.members, self.broken = list(members), False
+
+    async def current(self, tenant_id, session_id):
+        return None
+
+    async def audience(self, tenant_id, session_id):
+        if self.broken:
+            raise ConnectionError("postgres://user:password@host is down")
+        return list(self.members)
+
+
+@pytest.mark.parametrize("change", ["removed", "unreadable"])
+async def test_a_member_removed_while_the_answer_is_built_gets_nothing(cfg, change):
+    roster = Roster(["alice", "bob"])
+
+    def leave(messages, model, schema):
+        if change == "removed":
+            roster.members.remove("alice")
+        else:
+            roster.broken = True
+        return "Capital is adequate [E1]."
+
+    published, streamed = [], []
+
+    async def publish(suffix, type, payload):
+        published.append(type)
+
+    async def on_token(text):
+        streamed.append(text)
+
+    rt, _, deps = make(cfg, llm=FakeLLM(leave), state=roster, publish=publish)
+    with pytest.raises(NotSessionMember if change == "removed" else MembershipUnavailable) as err:
+        await rt.handle_turn(turn(persona_id="risk"), ALICE, on_token)
+    assert "password" not in str(err.value)
+    assert published == [] and streamed == []
+    assert (await deps.conversations.load("t1", "alice", "c1")).turns == []
 
 
 async def test_a_session_turn_without_a_session_context_is_refused_and_others_are_unchanged(cfg):

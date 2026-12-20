@@ -308,10 +308,11 @@ components:
     resources:
       requests: {cpu: 100m, memory: 128Mi}
       limits: {memory: 256Mi}
-    mounts: []
-    egress: [nats, redis, centrifugo]
+    mounts: [platformConfig, hostPorts]
+    egress: [nats, redis, centrifugo, hostApi]
     secretEnv:
       AIPLANE_REDIS_URL: {name: aiplane-redis, key: url}
       AIPLANE_NATS_URL: {name: aiplane-nats, key: url}
       AIPLANE_CENTRIFUGO_API_KEY: {name: aiplane-centrifugo, key: api-key}
+      AIPLANE_SECRET_HOST_API_TOKEN: {name: aiplane-host-api, key: token}
     serviceAccountAnnotations: {}

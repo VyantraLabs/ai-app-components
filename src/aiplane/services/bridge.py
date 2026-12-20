@@ -30,6 +30,7 @@ async def build(settings: Settings) -> tuple[BusToRealtimeBridge, Resources]:
     res = Resources(settings)
     compose.load_packs(settings)
     async with compose.closes_on_error(res):
+        ports = await compose.build_host_ports(res, compose.build_secret_store(res))
         redis = compose.open_redis(res)
         bus = await compose.connect_bus(res)
         publisher = compose.build_publisher(res)
@@ -37,7 +38,7 @@ async def build(settings: Settings) -> tuple[BusToRealtimeBridge, Resources]:
         if isinstance(bus, NatsBus):
             subscribe = partial(bus.subscribe, queue=QUEUE_GROUP)
             res.alive.append(lambda: not bus.closed)
-        bridge = BusToRealtimeBridge(subscribe, publisher, jobwatch.lookup(redis) if redis is not None else _nobody)
+        bridge = BusToRealtimeBridge(subscribe, publisher, jobwatch.lookup(redis, ports.session_context) if redis is not None else _nobody)
         await bridge.start()
     return bridge, res
 

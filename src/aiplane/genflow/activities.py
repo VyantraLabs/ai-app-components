@@ -847,16 +847,22 @@ class GenflowActivities:
     # ------------------------------------------------------------ outputs
 
     @activity.defn
-    async def store_artifact(self, artifact: Artifact, audience: list[str] | None = None) -> str:
+    async def store_artifact(
+        self, artifact: Artifact, audience: list[str] | None = None, requester: str = ""
+    ) -> str:
         """At-least-once: the ResultSink must upsert by artifact_id. `audience` is who the content
         was built for; a session artifact is not stored without it, nor once someone outside it
-        can see the session."""
+        can see the session, nor after `requester` (when given) has left it."""
+        if isinstance(artifact, dict):  # an in-flight task from before the signature changed
+            artifact = Artifact.model_validate(artifact)
         if artifact.session_id:
             if audience is None:  # content a caller supplied, for example to a translation job
                 raise _non_retryable("no_audience", "NoAudience")
             current = await self.resolve_audience(artifact.tenant_id, artifact.session_id)
             if not current or set(current) - set(audience):
                 raise _non_retryable("audience_changed", "AudienceChanged")
+            if requester and requester not in current:
+                raise _non_retryable("requester_not_in_audience", "RequesterNotInAudience")
         await self.deps.results.store(artifact)
         return artifact.artifact_id
 

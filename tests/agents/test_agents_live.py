@@ -350,3 +350,40 @@ def test_live_insights_take_no_tools_and_offer_no_web_search(cfg):
         LiveInsightGenerator(caller, FakeRetriever([]), t, tools=None)
     with pytest.raises(TypeError):
         LiveContext(web_search=True)
+
+
+@pytest.mark.parametrize(("leaves", "delivered"), [("u1", False), ("u2", True)])
+async def test_an_insight_is_not_delivered_once_the_identity_that_triggered_it_left(cfg, leaves, delivered):
+    sessions = room("u1", "u2")
+
+    def reply(messages, model, schema):
+        sessions.members = [m for m in ("u1", "u2") if m != leaves]
+        return {"insights": []}
+
+    sent = []
+    t, _ = trig(cfg, min_interval_s=0)
+
+    async def publish(suffix, type, payload):
+        sent.append((type, payload.get("reason")))
+
+    gen = LiveInsightGenerator(
+        ModelCaller(FakeLLM(reply), InMemoryTokenLimiter(), cfg), FakeRetriever([passage(1)]), t, publish,
+        sessions=sessions)
+    ev = await t.on_context_change("t1", "s1", {"agenda_item_id": "a1"})
+    await gen.run(ev, ID, LiveContext("x"))
+    assert sent == ([("insight.live", "context_change")] if delivered else [("insight.skipped", "audience_changed")])
+
+
+async def test_an_insight_for_an_identity_already_outside_the_session_is_skipped_before_any_work(cfg):
+    sessions = room("u2")  # ID is u1
+    llm, retriever = FakeLLM(), FakeRetriever([passage(1)])
+    t, _ = trig(cfg, min_interval_s=0)
+    sent = []
+
+    async def publish(suffix, type, payload):
+        sent.append((type, payload.get("reason")))
+
+    gen = LiveInsightGenerator(ModelCaller(llm, InMemoryTokenLimiter(), cfg), retriever, t, publish, sessions=sessions)
+    ev = await t.on_context_change("t1", "s1", {"agenda_item_id": "a1"})
+    assert await gen.run(ev, ID, LiveContext("x")) is None
+    assert sent == [("insight.skipped", "audience_changed")] and retriever.requests == [] and llm.calls == []

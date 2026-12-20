@@ -116,13 +116,7 @@ class AgentRuntime:
         self, turn: ChatTurn, identity: Identity, on_token: OnToken | None = None
     ) -> ChatAnswer:
         d = self.deps
-        if turn.session_id:  # before anything, the answer cache included
-            try:
-                await require_member(d.session_context, identity.tenant_id, turn.session_id, identity.user_id)
-            except NotSessionMember:
-                raise
-            except Exception as exc:
-                raise MembershipUnavailable("session membership could not be checked") from exc
+        await self._admit(turn, identity)  # before anything, the answer cache included
         persona = self._persona(turn, identity)
         principals = await d.principals.principals(identity.tenant_id, identity.user_id)
         key = cache_key(
@@ -141,6 +135,7 @@ class AgentRuntime:
             if identity.user_id else ConversationState()
         )
         calls = decision.model_calls
+        route_documents = False
         if decision.route == "session_context":
             answer = await self._session_context(turn, identity)
         elif decision.route == "long_task":
@@ -148,13 +143,25 @@ class AgentRuntime:
         elif decision.route == "external":
             answer = await self._external(turn, identity, persona, state)
         else:
+            route_documents = True
             answer = await self._documents(turn, identity, persona, state, principals)
-            if answer.grounded and cacheable:
-                d.cache.put(key, answer)
         answer = answer.model_copy(update={"model_calls": answer.model_calls + calls})
+        await self._admit(turn, identity)  # removed during the model call: nothing goes out
+        if route_documents and answer.grounded and cacheable:
+            d.cache.put(key, answer)
         answer = await self._finish(turn, identity, answer, on_token)
         extra = await self._maybe_summarise(turn, identity)
         return answer.model_copy(update={"model_calls": answer.model_calls + extra})
+
+    async def _admit(self, turn: ChatTurn, identity: Identity) -> None:
+        if not turn.session_id:
+            return
+        try:
+            await require_member(self.deps.session_context, identity.tenant_id, turn.session_id, identity.user_id)
+        except NotSessionMember:
+            raise
+        except Exception as exc:
+            raise MembershipUnavailable("session membership could not be checked") from exc
 
     # ------------------------------------------------------------------ routes
 
