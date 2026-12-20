@@ -97,6 +97,24 @@ class TranscriptSource(Protocol):
     async def corrected_segments(self, tenant_id: str, session_id: str) -> list[Segment]: ...
 
 
+WAITER_TTL_S = 120  # a queued job not seen for this long loses its place
+
+
+@runtime_checkable
+class JobSlotStore(Protocol):
+    """Which of a tenant's jobs hold one of its `cap` slots, and which wait for one."""
+
+    async def acquire(self, tenant_id: str, workflow_id: str, cap: int) -> bool:
+        """Join the queue (or stay in it) and take a slot if it is this job's turn. Repeatable."""
+        ...
+
+    async def running(self, tenant_id: str, head: str | None = None) -> list[str]:
+        """The holders. With `head`, none unless that job is the tenant's oldest waiter."""
+        ...
+
+    async def release(self, tenant_id: str, workflow_id: str) -> None: ...
+
+
 @runtime_checkable
 class TreeStore(Protocol):
     """Parsed document trees live here, not in Temporal payloads."""

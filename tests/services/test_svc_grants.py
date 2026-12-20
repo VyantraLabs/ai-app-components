@@ -121,6 +121,7 @@ def test_chat_role_reads_chunks_and_writes_conversations_and_connections(databas
         conn.execute("DELETE FROM ai_connections")
         assert denied(conn, "SELECT * FROM ai_activity_cache")
         assert denied(conn, "SELECT * FROM ai_document_trees")
+        assert denied(conn, "SELECT * FROM ai_job_slots")
 
 
 def test_worker_role_writes_chunks_cache_trees_and_sources_and_reads_segments(database):
@@ -132,6 +133,12 @@ def test_worker_role_writes_chunks_cache_trees_and_sources_and_reads_segments(da
         conn.execute("INSERT INTO ai_document_trees (tenant_id, doc_id, tree) VALUES ('t1', 'd1', '{}')")
         conn.execute("INSERT INTO ai_sources (tenant_id, source_id, ref, registered_by) VALUES ('t1', 's', '{}', 'u')")
         conn.execute("DELETE FROM ai_sources")
+        conn.execute(
+            "INSERT INTO ai_job_slots (tenant_id, workflow_id, state, queued_at, seen_at)"
+            " VALUES ('t1', 'w', 'waiting', now(), now())"
+        )
+        conn.execute("UPDATE ai_job_slots SET state = 'running'")
+        conn.execute("DELETE FROM ai_job_slots")
         assert conn.execute("SELECT count(*) FROM ai_segments").fetchone()[0] == 0
         assert denied(conn, "DELETE FROM ai_segments")
         assert denied(conn, "SELECT * FROM ai_conversations")

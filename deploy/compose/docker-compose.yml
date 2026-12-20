@@ -28,7 +28,9 @@ services:
   temporal:
     # Dev server with in-memory state.
     image: temporalio/temporal:1.11.0
-    command: ["server", "start-dev", "--ip", "0.0.0.0"]
+    # Tenant fairness is on for every queue here: the start-dev flag cannot limit it to some queues, as
+    # deploy/temporal/dynamicconfig.yaml does for a real server.
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--dynamic-config-value", "matching.enableFairness=true"]
     ports:
       - "127.0.0.1:7233:7233"   # gRPC frontend
       - "127.0.0.1:8233:8233"   # web UI (see Temporal docs)

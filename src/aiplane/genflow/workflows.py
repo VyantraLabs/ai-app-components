@@ -6,8 +6,11 @@ failing the job. Each workflow exposes a `status` query and a cooperative `cance
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from typing import Any
+from typing import Any, TypeVar
 
 from temporalio import workflow
 from temporalio.exceptions import ActivityError, ChildWorkflowError
@@ -18,11 +21,14 @@ with workflow.unsafe.imports_passed_through():
     from .orchestration import Outcome, StatusTracker, describe_error, run_bounded
     from .policies import (
         BULK_QUEUE,
+        INGEST_QUEUE,
         index_opts,
         io_opts,
         model_opts,
         notify_opts,
         parse_opts,
+        slot_release_opts,
+        slot_wait_opts,
         waiting_opts,
     )
     from .ports import StructureItem, WorkItem
@@ -166,6 +172,83 @@ async def _summarise(
     return [summaries[x] for x in targets if x in summaries]
 
 
+# ====================================================================== tenant job cap
+
+R = TypeVar("R")
+
+
+class _JobSlot:
+    """This job's share of its tenant's cap. Only top-level bulk and ingest jobs take one: a child
+    waiting behind its own parent would never start."""
+
+    def __init__(self, t: StatusTracker) -> None:
+        info = workflow.info()
+        self._t = t
+        # patched: a history recorded before the cap must replay without its activities
+        self._wanted = (
+            info.parent is None and info.task_queue in (BULK_QUEUE, INGEST_QUEUE)
+            and workflow.patched("t50-job-slot")
+        )
+        self._held = False  # true from the first request: a queued job has a row to remove too
+
+    async def take(self) -> bool:
+        """Wait, shown as queued, until a slot is this job's. False if cancelled meanwhile."""
+        t = self._t
+        if not self._wanted or self._held:
+            return True
+        if t.cancelled:
+            return False
+        before, t.state = t.state, "queued"
+        self._held = True
+        waiting = asyncio.create_task(_act(A.acquire_job_slot, [t.tenant_id], slot_wait_opts()))
+        try:
+            await workflow.wait_condition(lambda: waiting.done() or t.cancelled)
+        except asyncio.CancelledError:
+            waiting.cancel()
+            with contextlib.suppress(ActivityError, asyncio.CancelledError):
+                await waiting  # the caller releases next, which must not overtake an attempt in flight
+            raise
+        if not waiting.done():
+            waiting.cancel()
+        try:
+            await waiting
+        except (ActivityError, asyncio.CancelledError):
+            if not t.cancelled:
+                raise
+        t.state = before
+        return not t.cancelled
+
+    async def release(self) -> None:
+        if not self._held:
+            return
+        self._held = False
+        try:
+            await _act(A.release_job_slot, [self._t.tenant_id], slot_release_opts())
+        except ActivityError as exc:
+            workflow.logger.warning("job slot not released: %s", describe_error(exc))
+
+
+async def _with_slot(
+    t: StatusTracker, job: Callable[[_JobSlot], Awaitable[R]], cancelled: Callable[..., R]
+) -> R:
+    """Run `job` holding a slot; `cancelled(state=...)` is the result of one cancelled while queued.
+
+    No `finally`: eviction from the workflow cache must schedule nothing."""
+    slot = _JobSlot(t)
+    try:
+        if await slot.take():
+            result = await job(slot)
+        else:
+            state = t.finish(produced_any=False)
+            await _emit(t, "completed", state=state)
+            result = cancelled(state=state)
+    except (Exception, asyncio.CancelledError):
+        await slot.release()
+        raise
+    await slot.release()
+    return result
+
+
 # ====================================================================== pack ingest
 
 @workflow.defn
@@ -183,8 +266,11 @@ class PackIngestWorkflow:
 
     @workflow.run
     async def run(self, inp: PackIngestInput) -> PackIngestResult:
+        self._t.start("pack_ingest", inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
+        return await _with_slot(self._t, lambda _: self._run(inp), PackIngestResult)
+
+    async def _run(self, inp: PackIngestInput) -> PackIngestResult:
         t = self._t
-        t.start("pack_ingest", inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
         await _emit(t, "progress", stage="started")
         refs: dict[str, ParsedRef] = {}
         finished = 0
@@ -231,9 +317,12 @@ class ExtractOrGenerateWorkflow:
 
     @workflow.run
     async def run(self, inp: ExtractOrGenerateInput) -> ExtractOrGenerateResult:
+        self._t.start(inp.artifact_type, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
+        return await _with_slot(self._t, lambda _: self._run(inp), ExtractOrGenerateResult)
+
+    async def _run(self, inp: ExtractOrGenerateInput) -> ExtractOrGenerateResult:
         t = self._t
         spec, kind = inp.spec, inp.artifact_type
-        t.start(kind, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
         await _emit(t, "progress", stage="started")
         artifact_id: str | None = None
         source = None
@@ -297,8 +386,11 @@ class TranslateWorkflow:
 
     @workflow.run
     async def run(self, inp: TranslateInput) -> TranslateResult:
+        self._t.start(inp.artifact_type, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
+        return await _with_slot(self._t, lambda _: self._run(inp), TranslateResult)
+
+    async def _run(self, inp: TranslateInput) -> TranslateResult:
         t = self._t
-        t.start(inp.artifact_type, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
         await _emit(t, "progress", stage="started", language=inp.language)
         ids: dict[str, str] = {}
 
@@ -363,8 +455,11 @@ class MapReduceWorkflow:
 
     @workflow.run
     async def run(self, inp: MapReduceInput) -> MapReduceResult:
+        self._t.start(inp.artifact_type, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
+        return await _with_slot(self._t, lambda slot: self._run(inp, slot), MapReduceResult)
+
+    async def _run(self, inp: MapReduceInput, slot: _JobSlot) -> MapReduceResult:
         t = self._t
-        t.start(inp.artifact_type, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
         await _emit(t, "progress", stage="started")
         self._audience, refusal = await _audience(t, inp)
         if refusal:
@@ -398,9 +493,14 @@ class MapReduceWorkflow:
         while inp.retry_window_s > 0 and not t.cancelled and self._retryable():
             pending = self._take_retries()
             if pending:
+                if not await slot.take():
+                    state = t.finish(produced_any=bool(self._merged))
+                    await _emit(t, "completed", state=state)
+                    break
                 await self._run_items(inp, doc_ids, pending, t.percent, t.percent)
                 state = await self._finalize(inp)
                 continue
+            await slot.release()  # an idle job must not keep its tenant's other jobs queued
             remaining = deadline - workflow.now()
             if remaining <= timedelta(0):
                 break
@@ -551,9 +651,12 @@ class PerItemWorkflow:
 
     @workflow.run
     async def run(self, inp: PerItemInput) -> PerItemResult:
+        self._t.start(inp.artifact_type, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
+        return await _with_slot(self._t, lambda _: self._run(inp), PerItemResult)
+
+    async def _run(self, inp: PerItemInput) -> PerItemResult:
         t = self._t
         spec, kind, session_id = inp.spec, inp.artifact_type, inp.session_id
-        t.start(kind, inp.tenant_id, workflow.info().workflow_id, inp.correlation_id)
         waiting = spec.evidence == "transcript"
         await _emit(t, "progress", stage="waiting_for_corrected_transcript" if waiting else "started")
         audience, refusal = await _audience(t, inp)

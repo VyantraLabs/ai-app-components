@@ -39,6 +39,7 @@ ROLE_GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         **{t: _WRITE for t in _CHUNKS},
         "ai_activity_cache": _UPSERT,
         "ai_document_trees": _UPSERT,
+        "ai_job_slots": _WRITE,
         "ai_sources": _WRITE,
         "ai_source_items": _WRITE,
         "ai_segments": _READ,

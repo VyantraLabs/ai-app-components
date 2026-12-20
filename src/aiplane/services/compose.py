@@ -112,7 +112,7 @@ def yaml_input(field: str) -> Iterator[None]:
 async def open_pg_pool(res: Resources) -> AsyncConnectionPool | None:
     url = res.settings.pg_url
     if url is None:
-        res.stand_in("postgres (chunk, conversation, tree, activity, connector and transcript stores)")
+        res.stand_in("postgres (chunk, conversation, tree, activity, job slot, connector and transcript stores)")
         return None
     from psycopg_pool import AsyncConnectionPool
 
@@ -581,11 +581,12 @@ async def build_genflow_deps(res: Resources) -> GenflowDeps:
     """Everything a worker process needs, opened and assembled from its settings."""
     from ..genflow.cache import (
         InMemoryActivityCache,
+        InMemoryJobSlotStore,
         InMemoryTreeStore,
         PostgresActivityCache,
     )
     from ..genflow.deps import GenflowDeps
-    from ..genflow.pgstore import PostgresTreeStore
+    from ..genflow.pgstore import PostgresJobSlotStore, PostgresTreeStore
     from ..speech.pgstore import PostgresSegmentStore
     from ..speech.store import InMemorySegmentStore
     from ..wiring import RetrievalIngestor, SegmentTranscripts
@@ -603,9 +604,11 @@ async def build_genflow_deps(res: Resources) -> GenflowDeps:
     res.connectors = await build_connectors(res, secrets, pool)
     if pool is None:
         cache, trees, segments = InMemoryActivityCache(), InMemoryTreeStore(), InMemorySegmentStore()
+        slots = InMemoryJobSlotStore()
     else:
         cache = PostgresActivityCache(pool)
         trees = PostgresTreeStore(connection_factory=pool.connection)
+        slots = PostgresJobSlotStore(connection_factory=pool.connection)
         segments = PostgresSegmentStore(connection_factory=pool.connection)
     _tool_provider(ports, res.connectors)  # only for its "both configured" refusal; host tools are chat only
     tools = None
@@ -619,6 +622,7 @@ async def build_genflow_deps(res: Resources) -> GenflowDeps:
         documents=ports.document_source, results=ports.result_sink, notifications=ports.notification_sink,
         ingestor=RetrievalIngestor(retrieval), retriever=retrieval, cache=cache,
         transcripts=SegmentTranscripts(segments), trees=trees, tools=tools,
+        slots=slots, tenant_job_cap=res.settings.tenant_job_cap,
         extractors=packs.extractors, item_sources=packs.item_sources,
         session_context=ports.session_context, principals=ports.principal_resolver,
     )

@@ -184,3 +184,14 @@ def test_tls_is_given_as_paths_or_as_values_not_both():
     with pytest.raises(SettingsError) as raised:
         load_settings(env)
     assert "AIPLANE_TEMPORAL_TLS_CERT_PATH" in str(raised.value) and "pw-" not in str(raised.value)
+
+
+def test_the_tenant_job_cap_defaults_to_four_and_reads_the_environment():
+    assert Settings().tenant_job_cap == 4
+    assert load_settings({"AIPLANE_TENANT_JOB_CAP": "1"}).tenant_job_cap == 1
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "many"])
+def test_the_tenant_job_cap_is_at_least_one(value):
+    with pytest.raises(SettingsError, match="AIPLANE_TENANT_JOB_CAP must be an integer above 0"):
+        load_settings({"AIPLANE_TENANT_JOB_CAP": value})
