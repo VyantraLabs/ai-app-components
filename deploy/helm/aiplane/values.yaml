@@ -271,7 +271,9 @@ components:
     secretEnv: *workerSecrets
     serviceAccountAnnotations: {}
     keda: {minReplicaCount: 1, maxReplicaCount: 8, taskQueue: aiplane-ingest, targetQueueSize: 5, activationTargetQueueSize: 0}
-  worker-parse:             # parsing only: no model gateway, no connectors
+  # parsing only: no model gateway, no connectors and no cloud identity. The chart drops the shared
+  # ServiceAccount annotations and the Azure identity label for it and pins its secret store to env.
+  worker-parse:
     enabled: true
     kind: worker
     image: aiplane-worker-parse

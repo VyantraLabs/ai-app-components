@@ -529,6 +529,7 @@ Context: a parse child was dumpable, shared `/tmp` and `HOME` with other parses,
 Decision:
 - The child makes itself undumpable before it asks for the document, and gets its own `TMPDIR` and `HOME`, deleted after the parse.
 - The chart passes the Temporal TLS certificate, key and optional CA as environment variables from `temporalTlsSecret`; no pod mounts it. The path variables remain for hosts that do not use the chart.
+- `worker-parse` has its own ServiceAccount with no annotations, no Azure identity label and `AIPLANE_SECRET_STORE=env`: it needs no cloud identity, and a parse child could read the token. `worker-ingest` still has one (T56).
 - `fetch_and_parse` has no schedule-to-start timeout (replaces the 6 hours added with T38). The chart refuses workers without `worker-parse`; operators alert on `aiplane-parse` having no pollers or a growing backlog.
 
 Limit: all parse children run as one user, so a hostile process that outlives its parse can still reach files of later ones. A user or container per child would close that.

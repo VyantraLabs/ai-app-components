@@ -7,6 +7,11 @@
 {{- $isApi := eq $c.kind "api" }}
 {{- $portName := ternary "http" "health" $isApi }}
 {{- $selector := dict "root" $ "name" $name }}
+{{- /* A parse child can read any file in its pod, a projected identity token included. */}}
+{{- $podLabels := $.Values.podLabels }}
+{{- if eq $name "worker-parse" }}
+{{- $podLabels = omit (deepCopy (default (dict) $podLabels)) "azure.workload.identity/use" }}
+{{- end }}
 {{- include "aiplane.forbidModeOverride" (dict "owner" (printf "components.%s" $name) "secretEnv" $c.secretEnv) }}
 ---
 apiVersion: apps/v1
@@ -25,7 +30,7 @@ spec:
     metadata:
       labels:
         {{- include "aiplane.selector" $selector | nindent 8 }}
-        {{- with $.Values.podLabels }}
+        {{- with $podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
       annotations:
@@ -70,6 +75,10 @@ spec:
               value: production
             - name: {{ ternary "AIPLANE_HTTP_PORT" "AIPLANE_HEALTH_PORT" $isApi }}
               value: {{ $c.port | quote }}
+            {{- if eq $name "worker-parse" }}
+            - name: AIPLANE_SECRET_STORE   # a cloud vault would need the identity this pod does not get
+              value: env
+            {{- end }}
             {{- if has "platformConfig" $c.mounts }}
             - name: AIPLANE_CONFIG_PATH
               value: /etc/aiplane/files/config.yaml
