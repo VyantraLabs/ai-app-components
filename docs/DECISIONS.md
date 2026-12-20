@@ -647,3 +647,20 @@ Rejected: holding before storing; one task per segment; hiding held rows from th
 Consequences: final captions arrive about 2 s late. Each recall forces recovering clients to refetch. A refetch during a hold can show a segment until its retraction arrives. A failed clear leaves recalled text in history until the host repeats the call. The transcript is not paged.
 
 Reverse if: a consumer needs bus replay (create the stream in `migrate` with max_age 600 s and purge on recall), or refetch load after recalls is too high.
+
+## 2026-12-21 Source sync per item through the parse queue (T51)
+
+Context: a large library synced one document after another inside one 45-minute `sync_source` activity and timed out, and parsed in the ingest pool.
+
+Decision:
+- `SourceSyncWorkflow` plans, then per item stages, parses and commits, then finishes. The plan and staged bytes live in one tenant-scoped PostgreSQL table, `ai_source_staging` (row-level security; bytes, ACL, tree and status per item). The workflow and its activities carry only tenant id, source id and item keys. The app-only identity is unchanged.
+- Activities: `plan_sync`, `next_sync_items`, `stage_sync_item`, `commit_sync_item`, `finish_sync` on the ingest queue; `parse_sync_item` on `aiplane-parse`. Up to `AIPLANE_SOURCE_SYNC_CONCURRENCY` (default 4) items at a time, continuing as new every 200 items and keeping its job slot. Behind `workflow.patched("t51-source-sync-items")`; `sync_source` stays registered for runs in flight.
+- The cursor advances in `finish` only if no item failed and the run did not stop; rejected items (intake, parse limit) do not block it.
+- Writes after planning are gated on `ai_sources.sync_owner` (the running workflow id) and on the source not being removed, so a newer run takes over and an older run's later writes do nothing. `ai_sources` also gained `sync_done`. A repeated `finish` for the same owner returns done.
+- A commit for a removed source deletes its document; a superseded commit deletes nothing. The staging sweep removes the rows of whole runs after 7 days.
+
+Rejected: object storage (not configured anywhere); a `DocumentSource` wrapper for source ids; storing trees in `ai_document_trees`.
+
+Consequences: after old runs drain, ingest pods parse nothing for source sync (sizing and image: T56). Raw document bytes (up to 50 MB each) sit in PostgreSQL, its WAL and backups until an item commits. Deploy the parse pool before the ingest pool.
+
+Reverse if: raw bytes must not reach database backups (move staging to object storage behind the same port), or parse backlog makes source freshness unacceptable.

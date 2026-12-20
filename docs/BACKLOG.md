@@ -92,7 +92,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T48 Reranker failure refuses every answer** (architect first). If a configured reranker fails, every document-based chat answer says the documents do not cover the question. Done: a decision on what the scores mean, and tests.
 - [x] **T49 Tenant fairness on the production Temporal server** (implementer). Self-hosted, fairness enabled on the bulk, ingest and parse queues. Status: interleaving shown on a local Temporal 1.33.0 server; production not touched.
 - [x] **T50 Per-tenant cap on running bulk and parse jobs** (implementer). Backstop to fairness; excess jobs are queued. Status: `AIPLANE_TENANT_JOB_CAP`, default 4.
-- [ ] **T51 Source sync per item through the parse queue** (architect first). A large library parses one document after another inside a 45-minute activity and times out.
+- [x] **T51 Source sync per item through the parse queue** (architect first). A large library parses one document after another inside a 45-minute activity and times out.
 - [ ] **T52 Model-preloading fork server for parsing** (architect). Only if model loading is over about 40% of parse-pool CPU time.
 - [ ] **T53 Least privilege for worker-parse** (architect first). It uses the worker database role. Give it its own. Files in the pod stay readable by the parse child (the Temporal TLS key is now in the environment and `worker-parse` has no cloud identity). Done: its role can do only what parsing needs, and a decision on the mounted files.
 - [ ] **T54 Parsing pools refuse an image without Docling** (implementer). A `parse` or `ingest` pool on `aiplane-worker` starts and then fails every PDF. Done: it refuses to start.
@@ -103,6 +103,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [x] **T59 Member removed while a job runs** (implementer). The result is not stored for, or delivered to, a removed member. Done: failing tests first.
 - [ ] **T60 Revoke open channel subscriptions of a removed member** (architect first). A removed member keeps a session channel subscription they already hold (live insights, transcript) until the token expires (900 s). Done: a revoke through Centrifugo's unsubscribe or disconnect API that the host can call, tested against the real server.
 - [ ] **T61 Transcript endpoint paging and OpenAPI** (implementer). The transcript endpoint returns the whole live transcript with no paging, and `app.openapi()` fails on the job_api app with an unresolved `JSONResponse` reference.
+- [ ] **T62 Document bytes staged in PostgreSQL** (needs user). Source sync stages raw bytes (up to 50 MB each) in `ai_source_staging` until commit, so they reach WAL and backups. Options: accept, or object storage behind the same port.
 
 ## Open decisions that need the user
 
