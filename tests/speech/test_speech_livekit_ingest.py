@@ -127,7 +127,7 @@ class Rig:
         self.now = 1000.0
         self.publisher = InMemoryPublisher()
         lt = LiveTranscriber(
-            self.engine, ExcludedSpans(), VoiceRegistry(), self.store, self.publisher, InMemoryBus()
+            self.engine, ExcludedSpans(), VoiceRegistry(), self.store, self.publisher, InMemoryBus(), hold_s=0
         )
         self.ingest = LiveKitIngest(
             lt, tenant_id="t1", session_id="s1", session_start=990.0, speaker_for=speaker_for,

@@ -105,7 +105,7 @@ async def test_enrol_requires_consent_and_forget_deletes():
 def make_live(script, spans=None, voices=None):
     pub, store, bus = InMemoryPublisher(), InMemorySegmentStore(), InMemoryBus()
     lt = LiveTranscriber(
-        FakeSpeechEngine(script), spans or ExcludedSpans(), voices or VoiceRegistry(), store, pub, bus
+        FakeSpeechEngine(script), spans or ExcludedSpans(), voices or VoiceRegistry(), store, pub, bus, hold_s=0
     )
     return lt, pub, store, bus
 

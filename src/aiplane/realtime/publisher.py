@@ -54,6 +54,12 @@ class _Helpers:
     ) -> None:
         await self.publish(channel(EPHEMERAL_NS, tenant_id, session_id, suffix), type, payload)
 
+    async def history_remove(self, channel: str) -> None:
+        raise NotImplementedError
+
+    async def clear_history(self, tenant_id: str, session_id: str, suffix: str) -> None:
+        await self.history_remove(channel(DURABLE_NS, tenant_id, session_id, suffix))
+
     async def notify_user(
         self, tenant_id: str, user_id: str, type: str, payload: dict[str, Any]
     ) -> None:
@@ -73,7 +79,7 @@ class RealtimePublisher(_Helpers):
         clock: Callable[[], float] = time.time,
         timeout_s: float = 5.0,
     ):
-        self._url = api_url.rstrip("/") + "/api/publish"
+        self._base = api_url.rstrip("/")
         self._attempts = attempts
         self._backoff_s = backoff_s
         self._sleep = sleep
@@ -100,12 +106,19 @@ class RealtimePublisher(_Helpers):
             "data": envelope.model_dump(mode="json"),
             "idempotency_key": idempotency_key or uuid.uuid4().hex,
         }
+        await self._post("publish", body)
+
+    async def history_remove(self, channel: str) -> None:
+        """Drop the channel's stored history so late joiners no longer get it."""
+        await self._post("history_remove", {"channel": channel})
+
+    async def _post(self, name: str, body: dict[str, Any]) -> None:
         last = "no attempt made"
         for attempt in range(self._attempts):
             if attempt:
                 await self._sleep(self._backoff_s * 2 ** (attempt - 1))
             try:
-                resp = await self._http.post(self._url, json=body)
+                resp = await self._http.post(f"{self._base}/api/{name}", json=body)
             except httpx.TransportError as exc:
                 last = f"transport error: {exc}"
                 continue
@@ -113,7 +126,7 @@ class RealtimePublisher(_Helpers):
                 last = f"HTTP {resp.status_code}"
                 continue
             if resp.status_code != 200:
-                raise PublishError(f"centrifugo rejected publish: HTTP {resp.status_code}")
+                raise PublishError(f"centrifugo rejected {name}: HTTP {resp.status_code}")
             error = resp.json().get("error")
             if not error:
                 return
@@ -122,7 +135,7 @@ class RealtimePublisher(_Helpers):
                 last = f"temporary error {error.get('code')}: {error.get('message')}"
                 continue
             raise PublishError(f"centrifugo error {error.get('code')}: {error.get('message')}")
-        raise PublishError(f"publish to {channel} failed after {self._attempts} attempts: {last}")
+        raise PublishError(f"{name} to {body['channel']} failed after {self._attempts} attempts: {last}")
 
 
 class InMemoryPublisher(_Helpers):
@@ -131,9 +144,13 @@ class InMemoryPublisher(_Helpers):
     def __init__(self, clock: Callable[[], float] = time.time):
         self._clock = clock
         self.messages: list[Envelope] = []
+        self.history_removed: list[str] = []
 
     async def publish(self, channel: str, type: str, payload: dict[str, Any]) -> None:
         self.messages.append(Envelope(channel=channel, type=type, payload=payload, ts=self._clock()))
+
+    async def history_remove(self, channel: str) -> None:
+        self.history_removed.append(channel)
 
     def on_channel(self, channel_name: str) -> list[Envelope]:
         return [m for m in self.messages if m.channel == channel_name]

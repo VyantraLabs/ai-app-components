@@ -122,3 +122,38 @@ async def test_bridge_maps_job_events_to_user_notifications():
     first = pub.messages[0]
     assert first.type == "job.progress"
     assert first.payload == {"job_id": "j1", "kind": "progress", "percent": 40, "detail": {"x": 1}}
+
+
+async def test_history_remove_body_header_and_fake():
+    seen = []
+
+    def handler(req):
+        seen.append(req)
+        return httpx.Response(200, json={})
+
+    pub, _ = make(handler)
+    await pub.clear_history("t1", "s1", "transcript")
+    assert seen[0].url.path == "/api/history_remove" and seen[0].headers["X-API-Key"] == "key"
+    assert json.loads(seen[0].content) == {"channel": "durable:t1.s1.transcript"}
+    fake = InMemoryPublisher()
+    await fake.clear_history("t1", "s1", "transcript")
+    assert fake.history_removed == ["durable:t1.s1.transcript"] and fake.messages == []
+
+
+async def test_history_remove_retries_then_fails_and_reports_error_objects():
+    calls = []
+
+    def flaky(req):
+        calls.append(1)
+        return httpx.Response(503 if len(calls) < 3 else 200, json={})
+
+    pub, sleeps = make(flaky)
+    await pub.history_remove("c")
+    assert len(calls) == 3 and sleeps == [0.2, 0.4]
+
+    pub, _ = make(lambda r: httpx.Response(200, json={"error": {"code": 102, "message": "no"}}))
+    with pytest.raises(PublishError):
+        await pub.history_remove("c")
+    pub, _ = make(lambda r: httpx.Response(500))
+    with pytest.raises(PublishError):
+        await pub.history_remove("c")

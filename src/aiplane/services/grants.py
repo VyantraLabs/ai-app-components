@@ -34,6 +34,8 @@ ROLE_GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "ai_connections": _READ,
         "ai_connector_audit": _CONNECTOR_TABLES["ai_connector_audit"],
         "ai_manifest_approvals": _READ,
+        "ai_segments": _READ,  # the transcript route
+        "ai_excluded_spans": _READ,
     },
     "aiplane_worker": {
         **{t: _WRITE for t in _CHUNKS},

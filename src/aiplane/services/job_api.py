@@ -22,8 +22,9 @@ from ..connectors.contracts import (
     ConnectorHarness,
 )
 from ..connectors.errors import InvalidArguments, RateLimitExceeded, UpstreamError
+from ..core.access import NotSessionMember, require_member
 from ..core.models import Identity
-from ..core.ports import TokenVerifier
+from ..core.ports import SessionAudience, TokenVerifier
 from ..genflow.api import create_app
 from ..genflow.source_sync import ensure_schedule, remove_schedule, schedule_id
 from . import compose, jobwatch
@@ -36,7 +37,9 @@ from .settings import Settings
 if TYPE_CHECKING:
     from ..connectors.harness import DefaultConnectorHarness
     from ..core.adapters.registry import HostPorts
+    from ..realtime import ChannelPolicy
     from ..retrieval.sources import RegisteredSource, SourceRef, SourceService
+    from ..speech.store import SegmentStore
 
     OpenCheck = Callable[[SourceRef, Identity, str], Awaitable[None]]
 
@@ -131,6 +134,37 @@ def authorization_router(harness: DefaultConnectorHarness, token_verifier: Token
             raise (refused if exc.status == 400 else unanswered) from None
         except ConnectorError:
             raise unanswered from None
+
+    return router
+
+
+def transcript_router(
+    segments: SegmentStore, token_verifier: TokenVerifier, sessions: SessionAudience | None, policy: ChannelPolicy
+) -> APIRouter:
+    """The live transcript a client fetches after subscribing to the transcript channel."""
+    router = APIRouter(prefix="/v1/sessions")
+    signed_in = Depends(bearer_caller(token_verifier))
+
+    @router.get("/{session_id}/transcript")
+    async def transcript(session_id: str, auth: tuple[Identity, str] = signed_in) -> dict[str, Any]:
+        from ..speech.store import visible_segments
+
+        who = auth[0]
+        try:
+            await require_member(sessions, who.tenant_id, session_id, who.user_id)
+        except NotSessionMember:
+            raise HTTPException(403, "not_a_session_member") from None
+        except Exception as exc:  # noqa: BLE001 - the host's port; its message may hold anything
+            log.warning("session membership not checked tenant=%s error=%s", who.tenant_id, type(exc).__name__)
+            raise HTTPException(503, "session membership could not be checked") from None
+        if "transcript" not in policy.suffixes_for(who.roles):
+            raise HTTPException(403, "no_transcript_channel")
+        try:
+            rows = await visible_segments(segments, who.tenant_id, session_id)
+        except Exception as exc:  # noqa: BLE001 - the store's message may hold row data
+            log.warning("transcript not read tenant=%s error=%s", who.tenant_id, type(exc).__name__)
+            raise HTTPException(500, "transcript could not be read") from None
+        return {"segments": [s.model_dump(by_alias=True) for s in rows]}
 
     return router
 
@@ -319,6 +353,17 @@ async def build_app(
             app.include_router(source_router(*sources, client, ports.token_verifier, admin_roles))
         if authorizer is not None:
             app.include_router(authorization_router(authorizer, ports.token_verifier))
+        if settings.pg_url is not None:
+            from ..realtime import ChannelPolicy
+            from ..speech.pgstore import PostgresSegmentStore
+
+            pool = res.pg_pool or await compose.open_pg_pool(res)
+            assert pool is not None  # pg_url is set
+            policy = ChannelPolicy(role_suffixes=config.realtime.role_suffixes)
+            app.include_router(transcript_router(
+                PostgresSegmentStore(connection_factory=pool.connection), ports.token_verifier,
+                ports.session_context, policy,
+            ))
         add_health_routes(app, res)
         add_correlation(app)
     return app, res

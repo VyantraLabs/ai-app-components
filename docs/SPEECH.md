@@ -35,6 +35,28 @@ Engines are adopted, not built. This package holds the logic that must not chang
   a new one, then run the corrected pass again. Live segments already excluded stay excluded. `close_exclusion` with `end_ms` at or before the start raises
   `ValueError` and the span stays open. `open_exclusion` closes an earlier open span at its own start; one that
   starts at or after it stays open. `caption.retracted` for an opening has `end_ms: null`.
+- Hold: a final is stored and its offset acknowledged when it is released, and published (durable `segment` and bus) only
+  after `LiveTranscriber(..., hold_s=2.0)` seconds, in order. Before publishing, the saved spans are read again: a
+  segment recalled meanwhile is stored as excluded and never published. Interim captions are not held.
+  `flush()` waits until every held segment is out (it does not shorten the hold); `run()` calls it when the
+  results end, also on cancellation (shielded). What holds on shutdown: a final is always stored, but its offset
+  is acknowledged only when it is released, so if the process dies in the hold the row stays unpublished and a
+  replay of the same offset after a restart (`resume_offset_ms`) holds and publishes it again; clients
+  deduplicate by `segment_id`. Call `flush()` before dropping a transcriber. If the task running the release
+  is cancelled, held segments stay stored and are not published.
+- A publish failure in the release is kept and raised by every later `handle_result` (before it does anything)
+  and by `flush`. The held queue is dropped: those rows stay stored, unpublished and unacknowledged, and no later
+  final or excluded result moves the acknowledged offset past them, so a restart (new transcriber, same store) that
+  replays from `resume_offset_ms` publishes them. An excluded result that arrives while finals are held is
+  acknowledged when the queue empties.
+- History clear: the durable channel keeps history for late joiners. A recall that takes at least one segment calls
+  `publisher.clear_history(tenant, session, "transcript")` (Centrifugo `history_remove`) before the retractions;
+  none when it takes nothing. The recheck after a publish clears too; if that clear fails the exception type is logged, the retraction still
+  goes out and the release does not fail. Nobody repeats the recall: the retracted text stays in Centrifugo
+  history until it expires, and `segment.retracted` follows it, which clients drop. If the clear fails, the retractions are still
+  published and the call then raises, so the host repeats it, which clears again. The host's `SegmentPublisher`
+  must implement `clear_history`. `store.visible_segments(store, tenant, session)` gives the live rows a client
+  may be shown now, for refetches.
 - Never call the transcriber from inside a publish or bus callback, nor from a task such a callback spawns and
   awaits. A direct call raises `RuntimeError`; through an awaited task it deadlocks. Hand the work to a task that is
   not awaited, or to a queue.
@@ -114,6 +136,14 @@ who spoke into it.
   back. The publishing transcriber checks again afterwards and retracts after its own publish, so expect duplicates.
   It cannot do so if it dies or loses the store in between.
 
+- With several tracks on one transcriber, finals are released in arrival order while one session offset is kept,
+  so a restart after a failure can lose a slower track's held final (the same kind of gap as the per-track
+  `resume_offset_ms` limit above). A second cancel of `run()` does not wait for the release.
+- Remaining exposure: a refetch within the hold shows the text until its retraction arrives. The clear and the
+  retractions are best effort. Another process's segment can land after a clear; the recheck clears again, unless
+  that process dies first. History is cleared for the whole transcript channel, so a client that already has
+  later segments must refetch them (`visible_segments`).
+
 ## Unverified
 
 Read from source, not run against services: `livekit` 1.2.1, `livekit-agents` 1.9.6, `livekit-api` 2.0.1,
@@ -129,3 +159,4 @@ Read from source, not run against services: `livekit` 1.2.1, `livekit-agents` 1.
 - No WhisperX run: model loading, accuracy, memory use, and embedding compatibility. Enrolled voice prints
   must come from the same embedding model as the diarizer, or matching is meaningless.
 - Exclusion is by time. An engine that timestamps words outside the span lets them through.
+- `history_remove` against a real Centrifugo (history enabled on the durable namespace) was not run; the request is from its docs and tested with a mock transport.

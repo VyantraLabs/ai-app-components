@@ -188,3 +188,12 @@ def test_job_role_registers_sources_and_appends_audit_and_nothing_else(database)
         assert denied(conn, "UPDATE ai_connector_audit SET outcome = 'x'")
         assert denied(conn, "SELECT * FROM ai_chunks")
         assert denied(conn, "SELECT * FROM ai_source_items")
+
+
+def test_job_role_reads_the_transcript_tables_and_cannot_change_them(database):
+    assert grants.ROLE_GRANTS["aiplane_job"]["ai_segments"] == grants.ROLE_GRANTS["aiplane_job"]["ai_excluded_spans"] == ("SELECT",)
+    with connect_as(database, "aiplane_job") as conn:
+        for table in ("ai_segments", "ai_excluded_spans"):
+            assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+            assert denied(conn, f"DELETE FROM {table}")
+            assert denied(conn, f"UPDATE {table} SET tenant_id = 't1'")
