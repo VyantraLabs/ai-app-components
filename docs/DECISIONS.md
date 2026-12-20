@@ -607,3 +607,9 @@ Rejected: a Redis lease; a semaphore workflow per tenant; gating in the job API;
 Consequences: a terminated holder blocks its tenant until the head waiter's next attempt. A job waiting on `wait_s` keeps its slot. Source sync shares the cap with user jobs. A host building `GenflowDeps` must pass `slots`.
 
 Reverse if: jobs wait mainly behind the tenant's own syncs or minutes jobs, waiter polling loads the database, or bulk parsing starves behind interactive work.
+
+## 2026-12-21 Excluded speech in history, and members removed mid-job (user decision, T58, T59)
+
+Decision:
+- Final transcript segments are held 2 s before publishing. On a recall the channel history is cleared; clients refetch the transcript from the segment store. The transcript bus stream keeps 10 minutes. The client behaviour is documented in docs/REALTIME.md.
+- A member removed from a session while a job is running must not have the result stored or delivered to them.

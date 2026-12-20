@@ -99,6 +99,8 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T55 Heartbeats during the host fetch** (implementer). `fetch_and_parse` starts heartbeating only after the host fetch, so a fetch over 60 s times out. Done: a failing test first.
 - [ ] **T56 Parse isolation per child: separate user or container per parse, and no cloud identity token readable in worker-ingest (architect).**
 - [x] **T57 Jobs without a session belong to their creator** (implementer). Job ids are tenant, type and key, so a second user reusing a key is registered as a watcher and gets events, and can read, cancel or retry the job. Done: only the creator can; a cached chat answer never reaches another user or a session channel.
+- [ ] **T58 Excluded speech in history** (implementer). Hold final segments 2 s before publishing; on a recall clear the channel history; clients refetch from the segment store; transcript bus stream retention 10 minutes. Done: tests; client behaviour in docs/REALTIME.md.
+- [ ] **T59 Member removed while a job runs** (implementer). The result is not stored for, or delivered to, a removed member. Done: failing tests first.
 
 ## Open decisions that need the user
 
