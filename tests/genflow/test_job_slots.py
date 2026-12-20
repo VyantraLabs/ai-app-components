@@ -426,6 +426,7 @@ async def test_source_sync_takes_a_slot(monkeypatch, stack):
     both = GenflowActivities(stack.deps)
     both.sync_source = ss.SourceSyncActivities(SimpleNamespace(sync=sync)).sync_source
     shim = bulk(monkeypatch, both, INGEST_QUEUE, "source-sync:x")
+    shim.unpatched.add("t51-source-sync-items")  # the single-activity path of runs started earlier
     monkeypatch.setattr(ss, "workflow", shim)
     names = recording(shim)
     res = await ss.SourceSyncWorkflow().run(ss.SourceSyncInput(tenant_id=TENANT, source_id="s1"))

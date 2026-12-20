@@ -96,6 +96,7 @@ class Settings(BaseModel):
     parse_timeout_s: float = 180
     parse_memory_mib: int = 3072
     parse_slots: int = 1
+    source_sync_concurrency: int = 4  # items of one source sync staged, parsed and committed at once
     # Just under the chart's termination grace periods (120 s interactive, 600 s bulk and ingest).
     worker_graceful_shutdown_interactive_s: int = 100
     worker_graceful_shutdown_bulk_s: int = 570
@@ -162,6 +163,7 @@ _TABLE: tuple[tuple[str, str, Callable[[str], Any], str], ...] = (
     ("parse_timeout_s", "AIPLANE_PARSE_TIMEOUT_S", _interval, "a number above 0"),
     ("parse_memory_mib", "AIPLANE_PARSE_MEMORY_MIB", _count, "an integer above 0"),
     ("parse_slots", "AIPLANE_PARSE_SLOTS", _count, "an integer above 0"),
+    ("source_sync_concurrency", "AIPLANE_SOURCE_SYNC_CONCURRENCY", _count, "an integer above 0"),
     (
         "worker_max_concurrent_activities", "AIPLANE_WORKER_MAX_CONCURRENT_ACTIVITIES", int, "an integer",
     ),

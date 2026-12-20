@@ -23,6 +23,7 @@ from .ports import (
     JobSlotStore,
     RequestItems,
     StructureExtractor,
+    SyncStaging,
     TranscriptSource,
     TreeStore,
 )
@@ -45,6 +46,7 @@ class GenflowDeps:
     slots: JobSlotStore
     tenant_job_cap: int = 4  # bulk and ingest jobs one tenant may run at once
     tools: ToolProvider | None = None
+    staging: SyncStaging | None = None  # source sync only: parse_sync_item fails without it
     # both default to "nobody": session jobs fail and only tenant-wide documents are read
     session_context: SessionAudience | None = None
     principals: PrincipalResolver | None = None

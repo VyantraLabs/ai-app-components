@@ -122,3 +122,18 @@ class TreeStore(Protocol):
     async def put(self, tenant_id: str, doc_id: str, tree: DocumentTree) -> None: ...
 
     async def get(self, tenant_id: str, doc_id: str) -> DocumentTree | None: ...
+
+
+@runtime_checkable
+class SyncStaging(Protocol):
+    """Bytes and parsed trees of one source-sync run, kept in rows between its steps. `owner` is the
+    run's workflow id; a run that was taken over reads and writes nothing."""
+
+    async def blob(self, tenant_id: str, source_id: str, item_key: str, owner: str) -> DocumentBlob | None:
+        """The staged bytes, or None when the item has no bytes waiting for a parse (done already, or superseded)."""
+        ...
+
+    async def put_tree(
+        self, tenant_id: str, source_id: str, item_key: str, owner: str, tree: DocumentTree | None,
+        reject_reason: str,
+    ) -> bool: ...

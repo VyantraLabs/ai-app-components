@@ -37,6 +37,7 @@ from aiplane.genflow.source_sync import (
     SourceSyncInput,
     SourceSyncWorkflow,
     SyncOutcome,
+    SyncPlanned,
     SyncRefused,
     ensure_schedule,
     remove_schedule,
@@ -69,6 +70,15 @@ class ScriptedSyncer:
         self.script = list(script)
         self.calls = 0
 
+    async def plan(self, tenant_id, source_id, owner):  # the per-item path, for a run that has nothing to do
+        return SyncPlanned(status="planned")
+
+    async def next_items(self, tenant_id, source_id, owner, after, limit):
+        return []
+
+    async def finish(self, tenant_id, source_id, owner):
+        return await self.sync(tenant_id, source_id)
+
     async def sync(self, tenant_id, source_id):
         self.calls += 1
         step = self.script.pop(0) if len(self.script) > 1 else self.script[0]
@@ -84,6 +94,7 @@ def run_workflow(monkeypatch, stack, syncer, source_id="s1", tenant_id=TENANT):
         publish_progress=GenflowActivities(stack.deps).publish_progress,
     )
     shim = WorkflowShim(acts, schedule_id(tenant_id, source_id))
+    shim.unpatched.add("t51-source-sync-items")  # these tests cover the single-activity path of runs started earlier
     monkeypatch.setattr(ss, "workflow", shim)
     monkeypatch.setattr(workflows, "workflow", shim)  # the job slot lives there
     wf = SourceSyncWorkflow()
@@ -136,8 +147,8 @@ async def test_activity_heartbeats_while_the_sync_runs(monkeypatch):
 def test_worker_gets_the_bound_activity():
     from temporalio import activity
 
-    (fn,) = source_sync_activities(ScriptedSyncer(SyncOutcome()))
-    assert activity._Definition.must_from_callable(fn).name == "sync_source"
+    names = [activity._Definition.must_from_callable(fn).name for fn in source_sync_activities(ScriptedSyncer(SyncOutcome()))]
+    assert names == ["sync_source", "plan_sync", "next_sync_items", "stage_sync_item", "commit_sync_item", "finish_sync"]
 
 
 # ------------------------------------------------------------------ workflow

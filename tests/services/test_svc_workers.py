@@ -41,6 +41,8 @@ from aiplane.services.compose import Resources
 from aiplane.services.settings import SettingsError
 from aiplane.wiring import SegmentTranscripts
 
+SOURCE_SYNC_STEPS = {"plan_sync", "next_sync_items", "stage_sync_item", "commit_sync_item", "finish_sync"}
+
 
 def test_each_pool_polls_its_own_queues():
     assert worker.POOLS == {
@@ -168,8 +170,7 @@ def sync_activity(world: World):
         StaticIdentityMap(groups={"grp-board": "g:board"}),
     )
     assert workflows == [SourceSyncWorkflow]
-    [activity] = activities
-    return activity
+    return next(a for a in activities if a.__name__ == "sync_source")
 
 
 async def test_the_sync_activity_syncs_a_registered_source_with_the_app_token():
@@ -213,13 +214,42 @@ async def test_build_registers_source_sync_on_the_ingest_queue_only(dev_settings
     registered = {}
 
     def record(client, *, task_queue, workflows, activities, **_):
-        registered[task_queue] = (SourceSyncWorkflow in workflows, "sync_source" in [a.__name__ for a in activities])
+        names = {a.__name__ for a in activities}
+        registered[task_queue] = (
+            SourceSyncWorkflow in workflows, SOURCE_SYNC_STEPS <= names, "parse_sync_item" in names,
+        )
 
     monkeypatch.setattr("aiplane.genflow.worker.Worker", record)
     settings = dev_settings(connector_manifest_dir=m365_manifests)
     _, res = await worker.build(settings, "all", temporal=FakeTemporalClient())
     await res.aclose()
-    assert registered == {q: (q == INGEST_QUEUE, q == INGEST_QUEUE) for q in ALL_QUEUES}
+    # the parse step is registered with every genflow activity, so the parse queue has it without connectors
+    assert registered == {q: (q == INGEST_QUEUE, q == INGEST_QUEUE, True) for q in ALL_QUEUES}
+
+
+@pytest.mark.parametrize("pool", ["parse", "all"])
+async def test_the_parse_queue_registers_the_sync_parse_step_and_needs_no_connectors(dev_settings, monkeypatch, pool):
+    registered = {}
+
+    def record(client, *, task_queue, workflows, activities, **_):
+        registered[task_queue] = {a.__name__ for a in activities}
+
+    monkeypatch.setattr("aiplane.genflow.worker.Worker", record)
+    _, res = await worker.build(dev_settings(), pool, temporal=FakeTemporalClient())  # no connector manifests
+    await res.aclose()
+    assert res.connectors is None and "parse_sync_item" in registered[PARSE_QUEUE]
+    assert not SOURCE_SYNC_STEPS & registered[PARSE_QUEUE]
+
+
+async def test_one_staging_store_serves_the_parse_step_and_the_sync_service(dev_settings, m365_manifests, monkeypatch):
+    seen = []
+    monkeypatch.setattr(worker, "source_sync", lambda *args: seen.append(args[5]) or ([], []))
+    monkeypatch.setattr(worker, "build_workers", lambda client, deps, *_: [deps])
+    [deps, _], res = await worker.build(
+        dev_settings(connector_manifest_dir=m365_manifests, source_sync_concurrency=7), "all",
+        temporal=FakeTemporalClient())
+    assert seen == [res.staging] and deps.staging._store is res.staging
+    await res.aclose()
 
 
 async def test_insights_and_source_sync_share_one_connectors_instance(dev_settings, m365_manifests, monkeypatch):
@@ -324,7 +354,7 @@ async def test_the_ingest_worker_maps_identities_by_the_naming_convention(
     dev_settings, m365_manifests, monkeypatch, caplog,
 ):
     seen = []
-    monkeypatch.setattr(worker, "source_sync", lambda *args: seen.append(args[-1]) or ([], []))
+    monkeypatch.setattr(worker, "source_sync", lambda *args: seen.append(args[4]) or ([], []))
     monkeypatch.setattr(worker, "build_workers", lambda *args: [])
     _, res = await worker.build(
         dev_settings(connector_manifest_dir=m365_manifests), "ingest", temporal=FakeTemporalClient())

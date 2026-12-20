@@ -23,6 +23,11 @@ from aiplane.genflow.activities import GenflowActivities
 from aiplane.genflow.policies import INTERACTIVE_QUEUE
 
 _NO = object()
+
+
+class ContinuedAsNew(BaseException):  # like temporalio's ContinueAsNewError, it is not an Exception
+    def __init__(self, arg):
+        self.arg = arg
 _parent: contextvars.ContextVar[object] = contextvars.ContextVar("parent", default=None)
 
 
@@ -36,12 +41,22 @@ class WorkflowShim:
         self.on_attempt = None  # callable(method_name, attempt) for tests
         self.task_queue = INTERACTIVE_QUEUE
         self.client = None  # what activity.client() returns
+        self.unpatched: set[str] = set()  # patch ids a history recorded before the patch replays without
+        self.suggest_continue_as_new = False
+        self.calls: list[tuple[str, list, str]] = []  # (activity name, arguments, task queue)
+        self.results: list[tuple[str, object]] = []
 
     def info(self):
-        return SimpleNamespace(workflow_id=self.workflow_id, task_queue=self.task_queue, parent=_parent.get())
+        return SimpleNamespace(
+            workflow_id=self.workflow_id, task_queue=self.task_queue, parent=_parent.get(),
+            is_continue_as_new_suggested=lambda: self.suggest_continue_as_new,
+        )
 
     def patched(self, patch_id):
-        return True  # as a new execution
+        return patch_id not in self.unpatched  # new executions have every patch
+
+    def continue_as_new(self, arg=_NO, **_):
+        raise ContinuedAsNew(arg)
 
     def now(self):
         return datetime.now(UTC)
@@ -53,7 +68,7 @@ class WorkflowShim:
                 raise TimeoutError
             await asyncio.sleep(0.005)
 
-    async def execute_activity_method(self, method, arg=_NO, *, args=(), retry_policy=None, **_):
+    async def execute_activity_method(self, method, arg=_NO, *, args=(), retry_policy=None, task_queue=None, **_):
         name = method.__name__
         call_args = [arg] if arg is not _NO else list(args)
         limit = (retry_policy.maximum_attempts if retry_policy else 1) or self.unlimited_cap
@@ -62,12 +77,15 @@ class WorkflowShim:
         while True:
             attempt += 1
             self.attempts[name] = self.attempts.get(name, 0) + 1
+            self.calls.append((name, call_args, task_queue or self.task_queue))
             if self.on_attempt:
                 self.on_attempt(name, attempt)
             env = ActivityEnvironment(client=self.client)
             env.info = dataclasses.replace(env.info, workflow_id=self.workflow_id)
             try:
-                return await env.run(getattr(self.acts, name), *call_args)
+                result = await env.run(getattr(self.acts, name), *call_args)
+                self.results.append((name, result))
+                return result
             except Exception as exc:
                 if isinstance(exc, ApplicationError) and exc.next_retry_delay is not None:
                     await asyncio.sleep(0.005)  # the server would wait; such retries are unlimited
@@ -91,6 +109,18 @@ class WorkflowShim:
             return await cls().run(arg)  # shares this shim, so info() reports the parent id
         finally:
             _parent.reset(token)
+
+
+async def run_continuing(shim: WorkflowShim, make, inp):
+    """Run a workflow to its end, starting a new run (new instance, same shim) at each continue-as-new.
+    Returns (result, number of runs)."""
+    runs = 0
+    while True:
+        runs += 1
+        try:
+            return await make().run(inp), runs
+        except ContinuedAsNew as nxt:
+            inp = nxt.arg
 
 
 def install(monkeypatch, acts: GenflowActivities, workflow_id: str = "t1:test:key") -> WorkflowShim:

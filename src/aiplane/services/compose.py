@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from ..limiter import TokenLimiter
     from ..realtime import Publisher
     from ..retrieval.service import RetrievalService
+    from ..retrieval.sources.staging import SyncStagingStore
 
 log = logging.getLogger("aiplane.services")
 
@@ -64,6 +65,8 @@ class Resources:
     # The process's one pool and one set of connectors, for builders that run after the genflow deps.
     pg_pool: AsyncConnectionPool | None = None
     connectors: Connectors | None = None
+    # The one staging store of source sync: the parse activity and the sync service must share it.
+    staging: SyncStagingStore | None = None
     _closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list, init=False, repr=False)
 
     def on_close(self, fn: Callable[[], Awaitable[None]]) -> None:
@@ -587,9 +590,11 @@ async def build_genflow_deps(res: Resources) -> GenflowDeps:
     )
     from ..genflow.deps import GenflowDeps
     from ..genflow.pgstore import PostgresJobSlotStore, PostgresTreeStore
+    from ..retrieval.sources.pgstore import PostgresStagingStore
+    from ..retrieval.sources.staging import InMemoryStagingStore
     from ..speech.pgstore import PostgresSegmentStore
     from ..speech.store import InMemorySegmentStore
-    from ..wiring import RetrievalIngestor, SegmentTranscripts
+    from ..wiring import RetrievalIngestor, SegmentTranscripts, SyncStagingAdapter
 
     secrets = build_secret_store(res)
     config = load_platform_config(res)
@@ -610,6 +615,7 @@ async def build_genflow_deps(res: Resources) -> GenflowDeps:
         trees = PostgresTreeStore(connection_factory=pool.connection)
         slots = PostgresJobSlotStore(connection_factory=pool.connection)
         segments = PostgresSegmentStore(connection_factory=pool.connection)
+    res.staging = PostgresStagingStore(connection_factory=pool.connection) if pool else InMemoryStagingStore()
     _tool_provider(ports, res.connectors)  # only for its "both configured" refusal; host tools are chat only
     tools = None
     if res.connectors is not None:  # artifacts are shared: never the interactive harness here
@@ -622,7 +628,7 @@ async def build_genflow_deps(res: Resources) -> GenflowDeps:
         documents=ports.document_source, results=ports.result_sink, notifications=ports.notification_sink,
         ingestor=RetrievalIngestor(retrieval), retriever=retrieval, cache=cache,
         transcripts=SegmentTranscripts(segments), trees=trees, tools=tools,
-        slots=slots, tenant_job_cap=res.settings.tenant_job_cap,
+        slots=slots, tenant_job_cap=res.settings.tenant_job_cap, staging=SyncStagingAdapter(res.staging),
         extractors=packs.extractors, item_sources=packs.item_sources,
         session_context=ports.session_context, principals=ports.principal_resolver,
     )

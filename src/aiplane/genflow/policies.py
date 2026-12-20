@@ -96,19 +96,41 @@ def index_opts() -> dict[str, Any]:
     }
 
 
+def _sync_retry(max_attempts: int) -> RetryPolicy:
+    """A refused sync (no user token, access denied) is not retried: asking again cannot change the
+    answer and must never fall back to another identity."""
+    return RetryPolicy(
+        initial_interval=timedelta(seconds=10),
+        backoff_coefficient=BACKOFF,
+        maximum_interval=timedelta(minutes=5),
+        maximum_attempts=max_attempts,
+        non_retryable_error_types=[*NON_RETRYABLE_ERROR_TYPES, "SyncRefused"],
+    )
+
+
 def source_sync_opts() -> dict[str, Any]:
-    """A sync is long and heartbeats. A refused sync (no user token, access denied) is not retried:
-    asking again cannot change the answer and must never fall back to another identity."""
+    """The whole sync in one activity (runs started before the per-item workflow). Long, heartbeating."""
     return {
         "start_to_close_timeout": timedelta(minutes=45),
         "heartbeat_timeout": timedelta(seconds=60),
-        "retry_policy": RetryPolicy(
-            initial_interval=timedelta(seconds=10),
-            backoff_coefficient=BACKOFF,
-            maximum_interval=timedelta(minutes=5),
-            maximum_attempts=3,
-            non_retryable_error_types=[*NON_RETRYABLE_ERROR_TYPES, "SyncRefused"],
-        ),
+        "retry_policy": _sync_retry(3),
+    }
+
+
+def plan_sync_opts() -> dict[str, Any]:
+    return {
+        "start_to_close_timeout": timedelta(minutes=15),
+        "heartbeat_timeout": timedelta(seconds=60),
+        "retry_policy": _sync_retry(3),
+    }
+
+
+def stage_sync_opts() -> dict[str, Any]:
+    """Fetching one item and reading its access list."""
+    return {
+        "start_to_close_timeout": timedelta(minutes=10),
+        "heartbeat_timeout": timedelta(seconds=60),
+        "retry_policy": _sync_retry(5),
     }
 
 
