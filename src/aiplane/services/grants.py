@@ -44,6 +44,7 @@ ROLE_GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "ai_job_slots": _WRITE,
         "ai_sources": _WRITE,
         "ai_source_items": _WRITE,
+        "ai_source_staging": _WRITE,
         "ai_segments": _READ,
         **_CONNECTOR_TABLES,
         # the scheduled MCP drift check blocks an approval; it cannot create or re-pin one

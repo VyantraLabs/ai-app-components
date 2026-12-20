@@ -103,7 +103,7 @@ async def test_remove_during_indexing_leaves_nothing_searchable(world, monkeypat
     src = await (indexed(world) if already_indexed else register(world))
     if already_indexed:
         change(world)
-    once(monkeypatch, world.retrieval, "ingest", remover(world, src), before=True)
+    once(monkeypatch, world.retrieval, "index_tree", remover(world, src), before=True)
     report = await run(world, src, how)
     assert report.count("ingested") == 0
     assert "removed" in [i.detail for i in report.items]
@@ -112,14 +112,14 @@ async def test_remove_during_indexing_leaves_nothing_searchable(world, monkeypat
 
 async def test_indexing_that_fails_after_a_remove_is_cleaned_up(world, monkeypatch):
     src = await register(world)
-    real = world.retrieval.ingest
+    real = world.retrieval.index_tree
 
-    async def ingest_then_fail(blob):
+    async def ingest_then_fail(*args, **kw):
         await world.service.remove(src.source_id, ALICE)
-        await real(blob)
+        await real(*args, **kw)
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(world.retrieval, "ingest", ingest_then_fail)
+    monkeypatch.setattr(world.retrieval, "index_tree", ingest_then_fail)
     await world.service.ingest(src.source_id, ALICE)
     await assert_gone(world, src)
 
@@ -127,17 +127,23 @@ async def test_indexing_that_fails_after_a_remove_is_cleaned_up(world, monkeypat
 @pytest.mark.parametrize("cancelled_in", ["ingest", "delete_document"])
 async def test_a_cancelled_run_still_takes_the_document_out(world, monkeypatch, cancelled_in):
     src = await register(world)
-    once(monkeypatch, world.retrieval, "ingest", remover(world, src), before=True)
     if cancelled_in == "ingest":
+        once(monkeypatch, world.retrieval, "index_tree", remover(world, src), before=True)
+
         async def cancel():
             raise asyncio.CancelledError
-        once(monkeypatch, world.retrieval, "ingest", cancel)  # after the remove and the real ingest
-    else:  # cancelled as the refused write is being cleaned up; `remove` itself has nothing to delete
+        once(monkeypatch, world.retrieval, "index_tree", cancel)  # after the remove and the real index_tree
+    else:  # cancelled as the refused write is being cleaned up, after `remove` finished
+        real = world.retrieval.delete_document
+
         async def cancelled(*args):
             monkeypatch.setattr(world.retrieval, "delete_document", real)
             raise asyncio.CancelledError
-        real = world.retrieval.delete_document
-        monkeypatch.setattr(world.retrieval, "delete_document", cancelled)
+
+        async def remove_then_arm():
+            await world.service.remove(src.source_id, ALICE)
+            monkeypatch.setattr(world.retrieval, "delete_document", cancelled)
+        once(monkeypatch, world.retrieval, "index_tree", remove_then_arm, before=True)
     with pytest.raises(asyncio.CancelledError):
         await world.service.ingest(src.source_id, ALICE)
     await assert_gone(world, src)

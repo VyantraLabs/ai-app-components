@@ -192,11 +192,11 @@ async def test_a_failed_sync_leaves_the_stored_cursor_unchanged(monkeypatch):
     await world.store.put_source(source.model_copy(update={"cursor": old}))
     world.cloud.body, world.cloud.version, world.cloud.changed = b"# Paper\n\nRebuilt.\n", 2, True
 
-    async def index_down(blob):
+    async def index_down(*args, **kwargs):
         raise ConnectionError("index down")
 
     with monkeypatch.context() as broken:
-        broken.setattr(world.retrieval, "ingest", index_down)
+        broken.setattr(world.retrieval, "index_tree", index_down)
         outcome = await ActivityEnvironment().run(activity, "t1", source_id)
     assert outcome.counts == {"failed": 1} and not outcome.cursor_stored
     assert (await world.store.get_source("t1", source_id)).cursor == old
