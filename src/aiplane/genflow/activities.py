@@ -526,8 +526,10 @@ class GenflowActivities:
         if not passages:
             return None
         tool_errors: list[str] = []
+        # Tools are chosen by the requester's roles; other readers of a session artifact may lack them.
         if (
-            profile.get("connector_tools")
+            audience is None
+            and profile.get("connector_tools")
             and self.deps.tools is not None
             and roles
             and user_id

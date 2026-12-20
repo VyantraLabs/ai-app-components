@@ -65,11 +65,13 @@ def connect(stack, *, manifest=None, connections=None):
     return graph, audit, broker
 
 
-async def generate(acts, stack, *, user="u1", roles=("member",), summaries=None, persona="tooled"):
+async def generate(acts, stack, *, user="u1", roles=("member",), summaries=None, persona="tooled",
+                   session=None):
+    """A personal job unless `session` is given; only personal jobs run tools."""
     await ActivityEnvironment().run(acts.fetch_and_parse, TENANT, "docA")
     return await ActivityEnvironment().run(
-        acts.map_item, TENANT, SESSION, "insights", INSIGHTS, persona, ITEM, ["docA"], summaries, user,
-        None if roles is None else list(roles), AUDIENCE,
+        acts.map_item, TENANT, session, "insights", INSIGHTS, persona, ITEM, ["docA"], summaries, user,
+        None if roles is None else list(roles), None if session is None else AUDIENCE,
     )
 
 
@@ -130,6 +132,39 @@ async def test_generation_never_searches_an_unshared_connection(acts, stack, del
     art = await generate(acts, stack)
     assert graph.requests == [] and broker.calls == [] and audit.records == []
     assert external(art) == [] and art.content["tool_errors"] == []
+
+
+async def test_a_session_artifact_runs_no_connector_search(acts, stack):
+    add_persona(stack)
+    cite_everything(stack)
+    graph, audit, broker = connect(stack)
+    art = await generate(acts, stack, session=SESSION)
+    assert graph.requests == [] and broker.calls == [] and audit.records == []
+    assert external(art) == [] and art.content["tool_errors"] == []
+
+
+async def test_a_session_artifact_does_not_depend_on_the_requesters_roles(acts, stack):
+    add_persona(stack)
+    cite_everything(stack)
+    graph, audit, _ = connect(stack, connections=[shared(org_manifest(), roles=("admin",))])
+    admin = await generate(acts, stack, user="u1", roles=("admin",), session=SESSION)
+    member = await generate(acts, stack, user="u2", roles=("member",), session=SESSION)
+    assert (admin.content, admin.citations) == (member.content, member.citations)
+    assert graph.requests == [] and audit.records == []
+
+
+async def test_a_session_artifact_never_lists_host_tools(acts, stack):
+    listed = []
+
+    class Recording:
+        async def tools(self, identity):
+            listed.append(identity)
+            return []
+
+    add_persona(stack)
+    stack.deps.tools = Recording()
+    await generate(acts, stack, session=SESSION)
+    assert listed == []
 
 
 async def test_the_pack_example_persona_searches_the_shared_knowledge_base(acts, stack):
@@ -230,7 +265,7 @@ async def test_merge_keeps_tool_errors_and_translation_leaves_them_alone(acts, s
     stack.deps.tools = BrokenProvider()
     art = await generate(acts, stack)
     merged = await ActivityEnvironment().run(
-        acts.merge_items, TENANT, SESSION, "insights", INSIGHTS, [art.model_dump(mode="json")], 0, "", AUDIENCE,
+        acts.merge_items, TENANT, None, "insights", INSIGHTS, [art.model_dump(mode="json")], 0, "u1", None,
     )
     assert merged.content["tool_errors"] == ["tools: ConnectionError"]
     french = await ActivityEnvironment().run(acts.translate_artifact, TENANT, merged, "fr")

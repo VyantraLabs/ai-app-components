@@ -9,8 +9,8 @@ App-only manifests (their own credential, not a user's) are never usable through
 Only `scheduled_view()`, for unattended source sync, reaches them, and only by following the
 admin-set `settings["sync_connection_id"]` of a delegated connection.
 
-Artifacts are shared by everyone who reads a session, so generation goes through
-`generation_view()`: organisation-identity connections an admin marked
+Generation of personal jobs goes through `generation_view()` (session artifacts run no
+connector tools): organisation-identity connections an admin marked
 `settings["shared_in_artifacts"]`, search operations only, never a user token.
 
 Audit write failures are logged and swallowed so a broken sink cannot take connectors
@@ -181,7 +181,7 @@ class DefaultConnectorHarness:
         return ScheduledHarness(self)
 
     def generation_view(self) -> GenerationHarness:
-        """For artifact generation: only what every reader of the artifact may see."""
+        """For personal generation jobs; session artifacts run no connector tools."""
         return GenerationHarness(self)
 
     async def invoke(
@@ -494,7 +494,8 @@ class ScheduledHarness:
 
 
 class GenerationHarness:
-    """`ConnectorHarness` for artifact generation: the requester's roles, the organisation's credentials."""
+    """`ConnectorHarness` for personal generation jobs: the requester's roles, the organisation's
+    credentials. Session artifacts run no connector tools."""
 
     def __init__(self, harness: DefaultConnectorHarness):
         self._harness = harness

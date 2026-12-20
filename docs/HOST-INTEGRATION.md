@@ -111,7 +111,9 @@ A job without a `session_id` is personal and reads what the requester may read.
 
 A pack's `ItemSource` must return only data of the session it is asked for (items the whole audience may see). Its items go into prompts and artifacts without a further access check. The same holds for `current()`'s facts and recent text.
 
-Connector search in artifacts is not audience-filtered: it uses only connections an administrator marked `shared_in_artifacts` (`docs/CONNECTORS.md`).
+Session artifacts run no connector search. It runs in personal jobs only, on connections an administrator marked `shared_in_artifacts` (`docs/CONNECTORS.md`).
+
+Live insights never call tools.
 
 ## Chat answers
 

@@ -155,7 +155,7 @@ personas:
       You are a compliance advisor to a board. Point out regulatory and policy
       obligations and gaps. Use only the provided evidence and cite it as [E1], [E2].
       If the evidence does not answer the question, say so plainly.
-  # Example of connector search in insight generation. No shipped manifest offers an organisation-identity
+  # Example of connector search in insight generation (personal jobs only). No shipped manifest offers an organisation-identity
   # search, so the deployment must add one named `knowledge_base` (auth_mode api_key or service_account,
   # with a `search` operation), approve it, and add a connection with settings.shared_in_artifacts: true.
   - persona_id: research
