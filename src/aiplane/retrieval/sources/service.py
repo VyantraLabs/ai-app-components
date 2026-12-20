@@ -218,10 +218,24 @@ class SourceService:
             source, owner, row, status="rejected", result="rejected", data=None, tree=None, reject_reason=reason
         ):
             return self._held(item.item_key, "superseded", item.name)
-        if prior is not None:  # do not keep serving content that no longer passes
+        if prior is not None and await self._staging.owns(source.tenant_id, source.source_id, owner):
+            # shortcut: a takeover between this check and the delete still deletes; PostgreSQL has no
+            # transaction spanning the index and the store. Close it with a "rejecting" row state.
+            # do not keep serving content that no longer passes
             await self._retrieval.delete_document(source.tenant_id, row.doc_id)
             await self._store.delete_item(source.tenant_id, source.source_id, item.item_key)
         return ItemResult(item_key=item.item_key, name=item.name, status="rejected", detail=reason)
+
+    async def _discard(self, source: RegisteredSource, row: StagingRow, why: str) -> None:
+        """Take out a document this run indexed but did not record."""
+        if why == "removed":  # remove() keeps the item rows until its last step, so they prove nothing
+            await self._retrieval.delete_document(source.tenant_id, row.doc_id)
+        elif why == "frozen":
+            await self._drop_orphans(source.tenant_id, [StagedDoc(source_id=source.source_id, item_key=row.item_key, doc_id=row.doc_id)])
+        # "superseded": the new owner's plan stages this item again and overwrites the same doc_id; a delete
+        # here would also take chunks the new owner indexed and has not recorded yet (its put_item would
+        # then succeed with no document). shortcut: the only cost is an orphan if the new run is frozen
+        # before it records the item; closing it needs a sweep of documents without an item row.
 
     async def _drop_orphans(self, tenant_id: str, docs: list[StagedDoc]) -> None:
         """Delete documents that were indexed but never recorded: nothing else refers to them."""
@@ -436,13 +450,13 @@ class SourceService:
         if row.reject_reason:  # the parse step refused it (parse limits)
             prior = await self._store.get_item(source.tenant_id, source_id, item_key)
             return await self._reject(source, owner, row, prior, row.reject_reason)
+        if why := await self._stopped(source):
+            if row.status == "indexing":  # a retry after a crash between index_tree and put_item
+                await self._discard(source, row, why)
+            return await self._settle(source, owner, row, self._held(item_key, why, item.name))
         if row.acl is None:  # fail closed: a missing list must never become tenant-wide
             raise ValueError("commit needs the access list")
         acl = row.acl
-        if why := await self._stopped(source):
-            if row.status == "indexing":  # a retry after a crash between index_tree and put_item
-                await self._drop_orphans(source.tenant_id, [StagedDoc(source_id=source_id, item_key=item_key, doc_id=row.doc_id)])
-            return await self._settle(source, owner, row, self._held(item_key, why, item.name))
         if not await self._write(source, owner, row, status="indexing"):
             return self._held(item_key, "superseded", item.name)
         try:
@@ -455,9 +469,7 @@ class SourceService:
             )
             if not written:  # removed, or taken over, while indexing: take the document out again
                 why = await self._stopped(source) or "superseded"
-                # shortcut: if the new owner indexed this same document meanwhile and has not recorded it
-                # yet, this delete takes its chunks too (its commit then fails the write and retries).
-                await self._drop_orphans(source.tenant_id, [StagedDoc(source_id=source_id, item_key=item_key, doc_id=row.doc_id)])
+                await self._discard(source, row, why)
                 return await self._settle(source, owner, row, self._held(item_key, why, item.name))
         except BaseException:  # cancellation too: the document may be (partly) indexed
             if await self._stopped(source) == "removed":
@@ -565,9 +577,9 @@ class SourceService:
             assert row is not None
             try:
                 tree, _ = await self._retrieval.parse_and_outline(row_blob(tenant, row))
-                await self._staging.set_tree(tenant, source_id, owner, key, tree.model_dump(mode="json"), "")
+                await self._staging.set_tree(tenant, source_id, owner, key, tree.model_dump(mode="json"), "", now=self._clock())
             except ParseLimitExceeded as e:
-                await self._staging.set_tree(tenant, source_id, owner, key, None, e.reason)
+                await self._staging.set_tree(tenant, source_id, owner, key, None, e.reason, now=self._clock())
             return await self.commit(source_id, identity, owner, key)
         except Exception as e:  # noqa: BLE001 - per-item isolation, reported not raised
             log.warning("source %s item %s failed: %s", source_id, key, type(e).__name__)

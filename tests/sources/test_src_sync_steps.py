@@ -471,3 +471,76 @@ async def test_a_frozen_run_reports_unstarted_rows_as_unchanged_not_failed(world
     await world.service.freeze(src.source_id, ALICE)
     done = await world.service.finish(src.source_id, ALICE, "run")
     assert done.frozen and done.counts == {"unchanged": 3}
+
+
+# ------------------------------------------------------------ second review: who may delete what
+
+async def _prepared(world, owner="old", *, recorded):
+    """One item staged and parsed by `owner`; with `recorded`, an older version is already in the index."""
+    library(world, 1)
+    src = await register(world)
+    if recorded:
+        await drive(world, src, "run-1")
+        world.harness.update("f000", b"# New\n\nTopic changed.\n", "e-new")
+    await world.service.plan(src.source_id, ALICE, owner, full=True)
+    (planned,) = await world.service.next_items(src.source_id, ALICE, owner)
+    return src, planned
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+async def test_a_commit_finishing_in_the_gap_of_a_remove_leaves_no_document(world, monkeypatch, recorded):
+    src, planned = await _prepared(world, recorded=recorded)
+    real = world.retrieval.index_tree
+
+    async def remove_stopped_after_its_deletes(*args, **kwargs):
+        await world.store.mark_removing("t1", src.source_id)  # remove() has deleted the doc, delete_source is next
+        for state in await world.store.list_items("t1", src.source_id):
+            await world.retrieval.delete_document("t1", state.doc_id)
+        await real(*args, **kwargs)  # this commit's index_tree completes in the gap
+
+    monkeypatch.setattr(world.retrieval, "index_tree", remove_stopped_after_its_deletes)
+    result = await run_item(world, src, "old", planned)
+    assert result.detail == "removed"
+    assert not world.chunks._doc_acl
+
+
+async def test_a_superseded_commit_leaves_the_new_owners_document_and_record(world, monkeypatch):
+    src, planned = await _prepared(world, recorded=False)
+    real = world.retrieval.index_tree
+
+    async def new_owner_records_the_same_document(*args, **kwargs):
+        await real(*args, **kwargs)
+        monkeypatch.setattr(world.retrieval, "index_tree", real)
+        await world.service.plan(src.source_id, ALICE, "new", full=True)
+        (again,) = await world.service.next_items(src.source_id, ALICE, "new")
+        assert (await run_item(world, src, "new", again)).status == "ingested"
+
+    monkeypatch.setattr(world.retrieval, "index_tree", new_owner_records_the_same_document)
+    assert (await run_item(world, src, "old", planned)).detail == "superseded"
+    assert world.chunks._doc_acl and len(await world.store.list_items("t1", src.source_id)) == 1
+
+
+async def test_a_reject_that_lost_ownership_after_settling_deletes_nothing(world, monkeypatch):
+    src, planned = await _prepared(world, recorded=True)
+    world.harness.update("f000", LOCKED_PDF, "e-locked")
+    real = world.service._write
+
+    async def takeover_after_the_write(*args, **kwargs):
+        ok = await real(*args, **kwargs)
+        await world.service.plan(src.source_id, ALICE, "new", full=True)
+        return ok
+
+    monkeypatch.setattr(world.service, "_write", takeover_after_the_write)
+    await world.service.stage(src.source_id, ALICE, "old", planned.item_key)
+    assert len(await world.store.list_items("t1", src.source_id)) == 1
+    assert world.chunks._doc_acl
+
+
+async def test_a_frozen_source_marks_a_row_without_an_access_list_held(world):
+    src, planned = await _prepared(world, recorded=False)
+    await world.service.stage(src.source_id, ALICE, "old", planned.item_key)
+    await parse(world, src, "old", planned.item_key)
+    row = await world.staging.get("t1", src.source_id, "old", planned.item_key)
+    await world.staging.put("t1", src.source_id, "old", row.model_copy(update={"acl": None}))
+    await world.service.freeze(src.source_id, ALICE)
+    assert (await world.service.commit(src.source_id, ALICE, "old", planned.item_key)).detail == "frozen"
