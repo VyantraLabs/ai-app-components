@@ -100,7 +100,8 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T56 Parse isolation per child: separate user or container per parse, and no cloud identity token readable in worker-ingest (architect).**
 - [x] **T57 Jobs without a session belong to their creator** (implementer). Job ids are tenant, type and key, so a second user reusing a key is registered as a watcher and gets events, and can read, cancel or retry the job. Done: only the creator can; a cached chat answer never reaches another user or a session channel.
 - [ ] **T58 Excluded speech in history** (implementer). Hold final segments 2 s before publishing; on a recall clear the channel history; clients refetch from the segment store; transcript bus stream retention 10 minutes. Done: tests; client behaviour in docs/REALTIME.md.
-- [ ] **T59 Member removed while a job runs** (implementer). The result is not stored for, or delivered to, a removed member. Done: failing tests first.
+- [x] **T59 Member removed while a job runs** (implementer). The result is not stored for, or delivered to, a removed member. Done: failing tests first.
+- [ ] **T60 Revoke open channel subscriptions of a removed member** (architect first). A removed member keeps a session channel subscription they already hold (live insights, transcript) until the token expires (900 s). Done: a revoke through Centrifugo's unsubscribe or disconnect API that the host can call, tested against the real server.
 
 ## Open decisions that need the user
 

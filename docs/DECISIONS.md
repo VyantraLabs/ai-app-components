@@ -218,7 +218,7 @@ What each service composes:
 | job API | `genflow.api.create_app(temporal, ports.token_verifier, on_job_created=jobwatch.remember(redis))` + health routes |
 | chat API | `agents.api.create_app(build_agent_runtime(...), ports.token_verifier)` + health routes. Retriever = the in-process `RetrievalService`. Tools = `connectors.tools` when connectors are on, else `ports.tool_provider`; both configured is a startup error. `publish = realtime_publish(publisher)` only when Centrifugo is configured. Conversations: PostgreSQL store from T9 (production raises `NotImplementedError` naming T9 until then; dev in-memory). |
 | workers | `GenflowDeps(llm, limiter, config, bus, ports.document_source, ports.result_sink, ports.notification_sink, ingestor=RetrievalIngestor(retrieval), retriever=retrieval, cache=PostgresActivityCache(pool), transcripts=..., trees=...)`. Trees: PostgreSQL store from T9 (same rule as conversations). Transcripts: until the segment store (T9) and speech bindings (T20) exist, production uses a source that raises `NonRetryable("no transcript store configured")` so minutes jobs fail fast and other jobs run; dev uses `FakeTranscriptSource`. Same deps for every pool; the pool only selects queues. |
-| bridge | `BusToRealtimeBridge(bus.subscribe, publisher, jobwatch.lookup(redis))`, NATS queue group `aiplane-bridge` so replicas share the stream instead of duplicating messages |
+| bridge | `BusToRealtimeBridge(bus.subscribe, publisher, jobwatch.lookup(redis, ports.session_context))`, NATS queue group `aiplane-bridge` so replicas share the stream instead of duplicating messages |
 
 Cross-component wiring stays in `aiplane.wiring` (adapters such as `RetrievalIngestor`) and `aiplane.services.jobwatch`; components keep their current imports.
 
@@ -613,3 +613,20 @@ Reverse if: jobs wait mainly behind the tenant's own syncs or minutes jobs, wait
 Decision:
 - Final transcript segments are held 2 s before publishing. On a recall the channel history is cleared; clients refetch the transcript from the segment store. The transcript bus stream keeps 10 minutes. The client behaviour is documented in docs/REALTIME.md.
 - A member removed from a session while a job is running must not have the result stored or delivered to them.
+
+## 2026-12-21 Members removed while a job runs (T59)
+
+Context: the user decision "a member removed from a session while a job is running must not have the result stored or delivered to them". store_artifact refused only a grown audience; the bridge sent every job event to everyone who had watched the job; chat delivered after the model call without checking again.
+
+Decision:
+- Requester removed: `store_artifact(artifact, audience, requester)` refuses with `requester_not_in_audience` (non-retryable); the job fails and stores nothing more. Workflows pass the requester behind `workflow.patched("t59-requester-at-store")`. `store_artifact` accepts a dict artifact so in-flight two-argument tasks survive the deploy.
+- Another member removed: the artifact is still stored (built from what the larger audience could all read); the removed member gets no further events.
+- Job-watch records the job's session; `jobwatch.lookup(redis, sessions)` returns only watchers still in the current audience. A missing record, no port or a port error returns nobody. The bridge needs the host ports (chart: hostPorts mount, hostApi egress, host API token).
+- Chat checks membership again after the model call; a removed member gets no token callback, publish, saved conversation, cache write or answer. Live insights skip with `audience_changed` when the triggering user has left.
+- No fixed contract changes.
+
+Rejected: membership inside BusToRealtimeBridge through the workflow memo; refusing to store on any removal.
+
+Consequences: watchers recorded before the upgrade get no more events. One audience call per job event in the bridge. Hosts apply current membership in NotificationSink and when serving stored artifacts. Not closed: session channel subscriptions already open (up to 900 s; T60), other bus subscribers, anything already delivered or sent to a model.
+
+Reverse if: audience calls overload the host port (cache them briefly), or jobs should keep running after their requester is removed.
