@@ -5,7 +5,8 @@ import httpx
 import pytest
 from genflow.fake_temporal import FakeTemporalClient
 
-from aiplane.services import chat_api, job_api, retrieval_api
+from aiplane.core.models import DocumentBlob
+from aiplane.services import chat_api, compose, job_api, retrieval_api
 
 BEARER = {"Authorization": "Bearer dev-token"}
 
@@ -63,4 +64,23 @@ async def test_chat_api_in_dev_mode(dev_settings):
         assert (await client.post("/v1/chat/turns", json=turn)).status_code == 401
         answered = await client.post("/v1/chat/turns", json=turn, headers=BEARER)
         assert answered.status_code == 200, answered.text
+    await res.aclose()
+
+
+async def test_chat_answers_from_a_document_without_a_reranker(dev_settings, monkeypatch):
+    """Fused search scores are about 0.03, so the runtime's 0.2 evidence threshold must not apply to them."""
+    built, make = [], compose.build_agent_runtime
+    monkeypatch.setattr(compose, "build_agent_runtime", lambda *a: built.append(make(*a)) or built[0])
+    app, res = await chat_api.build_app(dev_settings())
+    runtime = built[0]
+    runtime.deps.llm.responder = lambda messages, model, schema: "It is 40 thousand [E1]."
+    await runtime.deps.retriever.ingest(DocumentBlob(
+        tenant_id="t1", doc_id="d1", filename="d.md", media_type="text/markdown",
+        data=b"# Budget\n\nThe marketing budget is 40 thousand.\n",
+    ))
+    turn = {"conversation_id": "c1", "message": "marketing budget", "scope": {"doc_ids": ["d1"]}}
+    async with client_for(app) as client:
+        answered = await client.post("/v1/chat/turns", json=turn, headers=BEARER)
+    assert answered.json()["grounded"], answered.json()
+    assert answered.json()["citations"][0]["doc_id"] == "d1"
     await res.aclose()

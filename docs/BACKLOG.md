@@ -10,23 +10,23 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
   Status: tests/genflow/test_workflows_temporal.py passes on the Temporal time-skipping test server (2 passed, 0 skipped), 2026-12-19; no fixes needed.
 - [x] **T3 PostgreSQL integration** (verifier, then implementer for fixes). Run the retrieval store and activity-cache integration tests against PostgreSQL 16 with pgvector via `AIPLANE_TEST_PG_URL`. Done: both pass against a non-superuser role.
   Status: PostgreSQL integration tests for all stores pass against PostgreSQL 16 with pgvector as a non-superuser role in the build workspace.
-- [ ] **T4 Centrifugo config and compose stack** (implementer). Start `deploy/compose`, run `centrifugo checkconfig`, pin the Temporal and MinIO image tags, add a smoke test proving a subscribe without a token is refused and a durable channel recovers after reconnect. Done: `docker compose up` healthy; smoke test passes; README items 2 and 3 updated.
-  Status: blocked in the build workspace (no Temporal test-server download, no Docker). Run with Claude Code on the developer machine.
+- [x] **T4 Centrifugo config and compose stack** (implementer). Start `deploy/compose`, run `centrifugo checkconfig`, pin the Temporal and MinIO image tags, add a smoke test proving a subscribe without a token is refused and a durable channel recovers after reconnect. Done: `docker compose up` healthy; smoke test passes; README items 2 and 3 updated.
+  Status: compose stack healthy with pinned images; checkconfig and Centrifugo smoke test pass.
 - [x] **T5 Stale docs** (chore). `docs/FOUNDATION-API.md` still says modules are "being written concurrently". Rewrite it as a plain API reference checked against the source.
 
 ## Phase 2: make it deployable
 
 - [x] **T6 Decision: service composition and configuration** (architect). One settings model (env plus YAML), how each service builds its host ports and infrastructure clients, and health and readiness semantics. Done: entry in `docs/DECISIONS.md`.
-- [ ] **T7 Service entrypoints** (implementer, one per service in parallel). `aiplane.<component>.main` for retrieval API, job API, chat API, the three worker pools, and the bus-to-realtime bridge. Real adapters from configuration; in-memory adapters only behind an explicit dev flag. Done: each starts against the compose stack; `/healthz` and `/readyz` tested.
-  Status: entrypoints, settings, health, migrate with grants, approve command built and reviewed; not yet started against the compose stack (needs Docker).
+- [x] **T7 Service entrypoints** (implementer, one per service in parallel). `aiplane.<component>.main` for retrieval API, job API, chat API, the three worker pools, and the bus-to-realtime bridge. Real adapters from configuration; in-memory adapters only behind an explicit dev flag. Done: each starts against the compose stack; `/healthz` and `/readyz` tested.
+  Status: every service starts against the compose stack in production mode with a local fake gateway and host ports; real gateway and host not tried.
 - [x] **T8 HTTP retriever client** (implementer). A `Retriever` implementation that calls the retrieval API over HTTP with the caller's identity, so workers and chat pods need no database access. Done: contract test against the real API app in-process.
   Note: Opus review findings fixed with tests; the fixes themselves were not re-reviewed.
 - [x] **T9 Persistent stores** (implementer). PostgreSQL implementations of the connection store, manifest approvals, source registry and item state, conversation store, segment store, and tree store. Done: integration tests; row-level security on `tenant_id` for each table.
   Note: Opus review findings fixed with tests; the fixes themselves were not re-reviewed.
-- [ ] **T10 Dockerfiles** (implementer). One slim image per component using its optional-dependency group; non-root user; no build tools in the final layer. Done: images build; each entrypoint runs in its image.
-  Status: written, never built/rendered
-- [ ] **T11 Helm charts** (implementer). One deployment per row of the scaling table in the design doc; KEDA scalers on Temporal queue backlog for workers; HPA for APIs; values files for Azure, AWS and on-premises. Done: `helm lint` and `helm template` clean for all three values files.
-  Status: written, never built/rendered
+- [x] **T10 Dockerfiles** (implementer). One slim image per component using its optional-dependency group; non-root user; no build tools in the final layer. Done: images build; each entrypoint runs in its image.
+  Status: six images build and entrypoints run (arm64, local Docker); PDF models not in the worker image; amd64 not built.
+- [x] **T11 Helm charts** (implementer). One deployment per row of the scaling table in the design doc; KEDA scalers on Temporal queue backlog for workers; HPA for APIs; values files for Azure, AWS and on-premises. Done: `helm lint` and `helm template` clean for all three values files.
+  Status: helm lint and template clean for all three values files, KEDA on and off; never installed on a cluster.
 - [x] **T12 Source sync scheduling** (implementer). A Temporal schedule and workflow that runs `SourceService.sync` per source with the stored cursor. Done: workflow test; a failed sync leaves the cursor unchanged.
   Status: library and tests done; not wired into the worker, blocked on unattended user-token design (architect)
 
@@ -42,7 +42,8 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [x] **T18 MCP client binding** (architect first, then implementer). Against the current stable MCP revision, with pinned tool lists. Done: conformance kit passes against a local test server.
   Status: done via T26
 - [x] **T19 A2A client binding** (architect first, then implementer).
-- [ ] **T20 LiveKit ingest and speech engine bindings** (implementer). Per the 2026-12-20 decision: each published audio track is one stream; a participant's own track gives the speaker identity; a single room track falls back to diarization and voice matching. LiveKit ingest adapter and engine bindings behind the existing interfaces. Done: tests against fakes; real engines behind the integration marker.
+- [x] **T20 LiveKit ingest and speech engine bindings** (implementer). Per the 2026-12-20 decision: each published audio track is one stream; a participant's own track gives the speaker identity; a single room track falls back to diarization and voice matching. LiveKit ingest adapter and engine bindings behind the existing interfaces. Done: tests against fakes; real engines behind the integration marker.
+  Status: fakes only; real LiveKit, STT and WhisperX unverified
 - [x] **T21 Unattended delegated access for scheduled sync** (architect, needs user). Decide how a scheduled sync obtains a token for the registering user: stored refresh tokens in a writable vault, an app-only service principal with site-scoped permissions, or no unattended sync for delegated connectors.
 
 ## Phase 4: scheduled sync and source registration (decided 2026-12-18, see DECISIONS)
@@ -72,17 +73,27 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [x] **T29 Sync correctness bugs** (implementer). A sync already running must not undo a freeze on its source; the PostgreSQL source store must keep a source's status. Done: a failing test first for each.
 - [x] **T30 Google authorisation completion** (implementer). An endpoint that receives the authorisation callback and calls the broker's completion step, with state verification. Done: API test of the full flow against the fake provider; a tampered or replayed state is refused.
 - [x] **T31 Memory limits for PowerPoint and Word files** (implementer). The same XML element and expansion caps the spreadsheet parser has. Done: crafted-file tests; a note in `docs/SOURCES.md` on the limits and that a heavily formatted real file can hit them.
-- [ ] **T32 Housekeeping** (chore). Remove merged squad worktrees under `.claude/worktrees/` with `git worktree remove`; add to `deploy/README.md`: roll out workers before the job API.
+- [x] **T32 Housekeeping** (chore). Remove merged squad worktrees under `.claude/worktrees/` with `git worktree remove`; add to `deploy/README.md`: roll out workers before the job API.
 - [ ] **T38 Parse every document under process limits** (implementer). Child process with a wall-clock limit (default 60 s), memory limit (default 1 GB) and the existing element caps; on breach kill the child and reject with `parse_limit_exceeded`. One mechanism for all formats; remove per-format special cases it makes redundant. Done: crafted-file tests (including `w:gridSpan` and a very large table grid) for every parser.
-- [ ] **T39 Removing a source during a running sync** (implementer). `remove()` during a running sync can write the deleted source back and index its documents. Done: a failing test first.
+  Status: built and reviewed on branch squad/t38 (404a336), not merged: at the 1 GB default every PDF is rejected (model loading alone is about 1.07 GiB on Linux). Waiting for the user's choice of limits.
+- [x] **T39 Removing a source during a running sync** (implementer). `remove()` during a running sync can write the deleted source back and index its documents. Done: a failing test first.
 
 
 ## Phase 7: audience access for shared artifacts (decided 2026-12-20, see DECISIONS). T40 runs first and alone.
 
 - [x] **T40 Shared artifacts use audience access** (architect for the port change, then implementer, then Opus reviewer). Live insights and batch artifacts retrieve with the session's audience principals from the session context port, never a user's. No audience principals: nothing is generated and the reason is reported. Chat answers keep the user's access. Check batch generation (`generate_insight` retrieves with the job requester's user id today). Done: failing tests first for the live and batch leaks.
 - [ ] **T41 Job session membership** (architect first). The job API and chat do not check that the requester belongs to the `session_id` they name, so a non-member can overwrite that session's shared artifacts with their own items and documents and spend its budget. Done: a non-member is refused.
-- [ ] **T42 Channel names for email-style user ids** (architect first). A user id containing `.`, `:`, `*`, `>`, `#` or a space has no user channel, so chat answers and job notifications are not delivered to them. Done: such a user receives both.
+- [ ] **T42 Channel names for email-style user ids** (architect first). A user id containing `.`, `:`, `*`, `>`, `#` or a space has no user channel, so chat answers and job notifications are not delivered to them. One unnameable user id makes the bridge skip the remaining users' notifications. Done: such a user receives both. Also seen against a real Centrifugo (proof lane): non-ASCII ids and channel names over 255 characters publish but cannot be subscribed to.
 - [ ] **T43 Audience and connector search in artifacts** (architect). Connector search during generation is chosen by the requester's roles, so role-limited organisation content can reach a shared artifact. Done: a decision, and tests for it.
+- [ ] **T44 Orphaned documents after a crash or failed clean-up** (implementer). If the process dies between indexing and recording an item, or a clean-up delete fails, the document stays searchable and `remove` cannot find it. Done: a pending item row or a sweep, with a failing test first.
+- [ ] **T45 PDF models in the worker image** (needs user). Docling downloads its models on first use, so PDF parsing fails when egress is blocked. Default proposed: bake them into the image. Done: a PDF parses in the worker image with no network.
+- [ ] **T46 NATS outage shutdown** (implementer). A worker or bridge that cannot reach NATS takes about two minutes to exit and ignores SIGTERM. Done: exits promptly on SIGTERM.
+- [ ] **T47 Excluded speech that slips through** (architect first). A caption or segment published before its excluded span is opened is not recalled, and an excluded phrase covering half or less of a segment stays in. Done: a decision, and tests for it.
+- [ ] **T48 Reranker failure refuses every answer** (architect first). If a configured reranker fails, every document-based chat answer says the documents do not cover the question. Done: a decision on what the scores mean, and tests.
+- [ ] **T49 Tenant fairness on the production Temporal server** (needs user: server and version). Enable fairness and show two tenants' parse backlogs interleave.
+- [ ] **T50 Per-tenant parse cap** (implementer, only if T49 finds no server support).
+- [ ] **T51 Source sync per item through the parse queue** (architect first). A large library parses one document after another inside a 45-minute activity and times out.
+- [ ] **T52 Model-preloading fork server for parsing** (architect). Only if model loading is over about 40% of parse-pool CPU time.
 
 ## Open decisions that need the user
 

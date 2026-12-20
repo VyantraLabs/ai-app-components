@@ -23,12 +23,19 @@ class ItemState(BaseModel):
 class SourceStore(Protocol):
     async def put_source(self, source: RegisteredSource) -> None:
         """Insert or update. Freezing is permanent: a frozen source stays frozen and keeps its
-        `frozen_at`, `cursor` and `last_sync_at`, whatever the given object says."""
+        `frozen_at`, `cursor` and `last_sync_at`, whatever the given object says. "removing" is
+        permanent too and wins over "frozen"."""
         ...
+    async def update_source(self, source: RegisteredSource) -> bool:
+        """Like `put_source`, but never inserts. False when the source does not exist."""
+        ...
+    async def mark_removing(self, tenant_id: str, source_id: str) -> None: ...
     async def get_source(self, tenant_id: str, source_id: str) -> RegisteredSource | None: ...
     async def list_sources(self, tenant_id: str) -> list[RegisteredSource]: ...
     async def delete_source(self, tenant_id: str, source_id: str) -> None: ...
-    async def put_item(self, tenant_id: str, source_id: str, state: ItemState) -> None: ...
+    async def put_item(self, tenant_id: str, source_id: str, state: ItemState) -> bool:
+        """Write only if the source exists and is not being removed; returns whether written."""
+        ...
     async def get_item(self, tenant_id: str, source_id: str, item_key: str) -> ItemState | None: ...
     async def list_items(self, tenant_id: str, source_id: str) -> list[ItemState]: ...
     async def delete_item(self, tenant_id: str, source_id: str, item_key: str) -> None: ...
@@ -50,7 +57,20 @@ class InMemorySourceStore:
             new.frozen_at, new.cursor, new.last_sync_at = old.frozen_at, old.cursor, old.last_sync_at
         if new.frozen_at is not None:
             new.status = "frozen"
+        if old is not None and old.status == "removing":
+            new.status = "removing"
         self._sources[key] = new
+
+    async def update_source(self, source: RegisteredSource) -> bool:
+        if (source.tenant_id, source.source_id) not in self._sources:
+            return False
+        await self.put_source(source)
+        return True
+
+    async def mark_removing(self, tenant_id: str, source_id: str) -> None:
+        source = self._sources.get((tenant_id, source_id))
+        if source is not None:
+            source.status = "removing"
 
     async def get_source(self, tenant_id: str, source_id: str) -> RegisteredSource | None:
         s = self._sources.get((tenant_id, source_id))
@@ -63,8 +83,12 @@ class InMemorySourceStore:
         self._sources.pop((tenant_id, source_id), None)
         self._items.pop((tenant_id, source_id), None)
 
-    async def put_item(self, tenant_id: str, source_id: str, state: ItemState) -> None:
+    async def put_item(self, tenant_id: str, source_id: str, state: ItemState) -> bool:
+        source = self._sources.get((tenant_id, source_id))
+        if source is None or source.status == "removing":
+            return False
         self._items.setdefault((tenant_id, source_id), {})[state.item_key] = state.model_copy(deep=True)
+        return True
 
     async def get_item(self, tenant_id: str, source_id: str, item_key: str) -> ItemState | None:
         s = self._items.get((tenant_id, source_id), {}).get(item_key)

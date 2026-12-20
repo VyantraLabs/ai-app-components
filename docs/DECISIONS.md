@@ -481,3 +481,31 @@ Rejected: a flat host principal list matched with OR; one ACL condition per memb
 Consequences: hosts implement `audience`, or sessions get no shared artifacts. Workflow histories and artifact ids change; dev result stores and the dev Temporal namespace are recreated. Jobs without a session stay personal. Hiding or regenerating artifacts for people added after delivery is the host's job.
 
 Reverse if: missing content becomes a complaint, or very large audiences make per-member resolution too slow.
+
+## 2026-12-20 Source removal status (T39)
+
+Source status `removing` is permanent and is set before documents are deleted. `SourceStore.put_item` writes only for an existing source that is not being removed. Upgrade all workers and the job API before relying on this: old workers can still write a removed source back.
+
+## 2026-12-20 Compose MinIO image (T4)
+
+Context: `minio/minio` could no longer be pulled (the registry denies `minio/minio:latest`).
+Decision: `deploy/compose` uses Chainguard's MinIO build, pinned by digest in `docker-compose.yml`.
+Consequences: a new MinIO release needs a new digest, chosen by hand.
+
+## 2026-12-20 Parse worker pool, parse limits from settings, tenant fairness (T38)
+
+Context: at the 1 GB default every PDF is rejected (model loading alone takes 1069 MiB; a 20-page scan peaks at 2358 MiB in 66 s, Linux arm64, CPU), and any worker pool could parse two children at a time in 2Gi pods. The user delegated the choice: most scalable for a multi-tenant SaaS.
+
+Decision:
+- `fetch_and_parse` runs only on the `aiplane-parse` queue. It is in `ALL_QUEUES` but not in the queues a recipe may choose. Worker pool `parse` polls it with `max_concurrent_activities = parse_slots`; pool `all` includes it. Graceful shutdown is `parse_timeout_s + 20`.
+- `AIPLANE_PARSE_TIMEOUT_S` (180), `AIPLANE_PARSE_MEMORY_MIB` (3072), `AIPLANE_PARSE_SLOTS` (1), in code and Helm `config`. These replace the 60 s / 1 GB defaults. `memory x slots + 1 GiB` must fit the parse and ingest pod limits.
+- Helm `worker-parse`: KEDA on `aiplane-parse` (1 to 20, target 2), egress postgres, redis, temporal, nats and host API only, no gateway key, no connectors.
+- Job and source-sync workflows start with `Priority(fairness_key=sha256(tenant_id)[:32])`. Server support is unverified; a server without it ignores the field.
+- Source sync still parses in the ingest pool under the same limits.
+- T45: a separate parse worker image with the models baked in; interactive and bulk images drop the parsing extra.
+
+Rejected: larger pods for every pool; parsing on the ingest queue; a warm child reused across documents (breaks isolation between tenants).
+
+Consequences: workflow histories change, so the dev Temporal namespace is recreated. Scanned PDFs over about 50 pages exceed 180 s and are rejected.
+
+Reverse if: parse pods are still killed for memory (move to a cgroup per child), or source sync moves all parsing to the parse queue (the ingest pod shrinks).

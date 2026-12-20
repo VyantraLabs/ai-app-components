@@ -78,10 +78,13 @@ outage you want recovery to cover.
 
 ## Unverified
 
-- Nothing was run: no Centrifugo, Docker or Redis here. The config keys come from the pages above but the file was
-  never loaded by a real Centrifugo (`centrifugo checkconfig -c config.json` should be run first).
-- The token-only namespace behaviour is inferred from the permissions page, not stated there as a mode; test that an
-  untokened subscribe is refused.
+- Centrifugo's `checkconfig` passes, and `tests/deploy/test_compose_stack.py` runs against the compose stack's
+  Centrifugo (v6.10.6). The file skips when nothing answers on `localhost:8000`, so a run without it proves nothing.
+- Observed, not inferred: a subscribe without a token is refused (code 103), and so is a connect without a connection
+  token. A subscribe with a token for another channel closes the connection (code 3500), not just the subscribe.
+  A durable channel recovers what was published while a client was disconnected.
+- Only the Centrifugo server was exercised. Browser and other client SDKs were not run.
 - `force_positioning` is set with history on; confirm it suits your clients.
-- Compose: syntax-checked as YAML only. Temporal and MinIO tags are not pinned (tag lists were unreachable); NATS
-  `-js`/`-m` flags and the `nats:2-alpine` tag come from general knowledge, not a doc page read here.
+- Compose: Redis, Temporal, Centrifugo and NATS are pinned by tag, MinIO by Chainguard digest, PostgreSQL stays on
+  `pgvector/pgvector:pg16`. The NATS `-js`/`-m` flags come from general knowledge, not a doc page read here; the
+  stack run exercises them.

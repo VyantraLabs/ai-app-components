@@ -1,6 +1,6 @@
 """Segment storage port and in-memory implementation.
 
-Segment ids are derived from tenant, session, pass and start offset, so reprocessing the
+Segment ids are derived from tenant, session, pass, start offset and audio track, so reprocessing the
 same audio offsets after a worker restart overwrites instead of duplicating. The store also
 keeps the resume offset and the names the secretary gave to voice groups.
 """
@@ -11,8 +11,11 @@ from typing import Protocol
 from ..core.models import Segment, content_hash
 
 
-def segment_id(tenant_id: str, session_id: str, pass_: str, start_ms: int) -> str:
-    return "seg_" + content_hash(tenant_id, session_id, pass_, start_ms)[:24]
+def segment_id(
+    tenant_id: str, session_id: str, pass_: str, start_ms: int, track: str | None = None
+) -> str:
+    key = () if track is None else (track,)
+    return "seg_" + content_hash(tenant_id, session_id, pass_, start_ms, *key)[:24]
 
 
 class SegmentStore(Protocol):

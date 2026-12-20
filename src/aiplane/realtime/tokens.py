@@ -68,8 +68,13 @@ class RealtimeTokenIssuer:
             channel(self.policy.namespace_for(s), identity.tenant_id, session_id, s)
             for s in self.policy.suffixes_for(identity.roles)
         ]
-        out.append(user_channel(identity.tenant_id, identity.user_id))
-        return out
+        return out + self._own_channels(identity)
+
+    def _own_channels(self, identity: Identity) -> list[str]:
+        try:
+            return [user_channel(identity.tenant_id, identity.user_id)]
+        except ValueError:  # an id that cannot name a channel must not cost the session channels
+            return []
 
     def subscription_token(
         self, identity: Identity, channel_name: str, session_id: str | None = None
@@ -80,9 +85,7 @@ class RealtimeTokenIssuer:
         the role policy are never in the allowed set, so they are refused.
         """
         sid = session_id or identity.session_id
-        allowed = set(self.allowed_channels(identity, sid)) if sid else {
-            user_channel(identity.tenant_id, identity.user_id)
-        }
+        allowed = set(self.allowed_channels(identity, sid) if sid else self._own_channels(identity))
         if channel_name not in allowed:
             raise PermissionError(f"identity may not subscribe to {channel_name!r}")
         return self._encode({"sub": identity.user_id, "channel": channel_name})

@@ -22,6 +22,10 @@ class EngineResult(BaseModel):
     confidence: float = 0.0
 
 
+class SpeechEngineError(Exception):
+    """An engine failed. The message never carries the provider's own text."""
+
+
 @dataclass
 class StreamHandle:
     stream_id: str
@@ -38,7 +42,11 @@ class SpeechEngine(Protocol):
 
 
 class BatchSpeechEngine(Protocol):
-    async def transcribe(self, audio_uri: str, language_hint: str | None) -> list[EngineResult]: ...
+    async def transcribe(
+        self, audio_uri: str, language_hint: str | None, *, diarize: bool = True
+    ) -> list[EngineResult]:
+        """`diarize=False`: compute no speaker labels or voice embeddings."""
+        ...
 
 
 class FakeSpeechEngine:
@@ -69,6 +77,8 @@ class FakeBatchEngine:
         self.script = list(script)
         self.calls: list[tuple[str, str | None]] = []
 
-    async def transcribe(self, audio_uri: str, language_hint: str | None) -> list[EngineResult]:
+    async def transcribe(
+        self, audio_uri: str, language_hint: str | None, *, diarize: bool = True
+    ) -> list[EngineResult]:
         self.calls.append((audio_uri, language_hint))
         return list(self.script)
