@@ -475,6 +475,9 @@ def test_the_parse_worker_holds_only_what_parsing_needs():
     assert parse["args"] == ["parse"]
     assert parse["egress"] == ["postgres", "redis", "temporal", "nats", "hostApi"]
     assert parse["mounts"] == ["platformConfig", "hostPorts", "rateLimits"]
+    bridge = VALUES["components"]["bridge"]
+    assert "hostPorts" in bridge["mounts"] and "hostApi" in bridge["egress"]
+    assert bridge["secretEnv"]["AIPLANE_SECRET_HOST_API_TOKEN"] == {"name": "aiplane-host-api", "key": "token"}
     assert set(parse["secretEnv"]) == {
         "AIPLANE_PG_URL", "AIPLANE_REDIS_URL", "AIPLANE_NATS_URL", "AIPLANE_SECRET_HOST_API_TOKEN",
     }

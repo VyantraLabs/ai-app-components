@@ -5,10 +5,14 @@ one place that knows who asked, so it records the requester in Redis and the bri
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from ..core.models import Identity, content_hash
+from ..core.ports import SessionAudience
+
+log = logging.getLogger(__name__)
 
 TTL_S = 7 * 24 * 3600
 
@@ -20,8 +24,10 @@ if ARGV[2] ~= '' and redis.call('GET', KEYS[2]) ~= ARGV[2] then
     redis.call('SET', KEYS[2], ARGV[2])
 end
 redis.call('SADD', KEYS[1], ARGV[1])
+redis.call('SET', KEYS[3], ARGV[4])
 redis.call('EXPIRE', KEYS[1], ARGV[3])
 redis.call('EXPIRE', KEYS[2], ARGV[3])
+redis.call('EXPIRE', KEYS[3], ARGV[3])
 """
 
 
@@ -34,14 +40,36 @@ def _key(tenant_id: str, job_id: str) -> str:
 def remember(redis: Any) -> Callable[[Identity, str, str | None], Awaitable[None]]:
     async def record(identity: Identity, job_id: str, start: str | None) -> None:
         key = _key(identity.tenant_id, job_id)
-        await redis.eval(_RECORD, 2, key, f"{key}:start", identity.user_id, start or "", TTL_S)
+        # the identity's session is the job's session; "" marks a personal job
+        await redis.eval(
+            _RECORD, 3, key, f"{key}:start", f"{key}:session",
+            identity.user_id, start or "", TTL_S, identity.session_id or "",
+        )
 
     return record
 
 
-def lookup(redis: Any) -> Callable[[str, str], Awaitable[list[str]]]:
+def lookup(redis: Any, sessions: SessionAudience | None) -> Callable[[str, str], Awaitable[list[str]]]:
+    """Watchers of a job. A session job's watchers are cut to the session's audience now, so a
+    member removed since the job began is told nothing; if that cannot be read, nobody is."""
+
     async def users(tenant_id: str, job_id: str) -> list[str]:
-        members = await redis.smembers(_key(tenant_id, job_id))
-        return sorted(m.decode() if isinstance(m, bytes) else m for m in members)
+        key = _key(tenant_id, job_id)
+        members = await redis.smembers(key)
+        watchers = sorted(m.decode() if isinstance(m, bytes) else m for m in members)
+        session = await redis.get(f"{key}:session")
+        if session is None:  # a job recorded before sessions were: its audience is unknown
+            return []
+        session = session.decode() if isinstance(session, bytes) else session
+        if not session:
+            return watchers
+        if sessions is None:
+            return []
+        try:
+            current = set(await sessions.audience(tenant_id, session))
+        except Exception as exc:  # noqa: BLE001 - the host's port; its message may hold anything
+            log.warning("job watchers not read tenant=%s error=%s", tenant_id, type(exc).__name__)
+            return []
+        return [u for u in watchers if u in current]
 
     return users

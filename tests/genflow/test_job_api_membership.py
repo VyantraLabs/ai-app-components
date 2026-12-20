@@ -74,6 +74,18 @@ def api(temporal, created):
     return make
 
 
+async def test_the_hook_gets_an_identity_naming_the_jobs_session_or_none(api):
+    seen = []
+
+    async def hook(identity, job_id, start):
+        seen.append(identity.session_id)
+
+    async with api(on_created=hook) as call:
+        await call("member", "POST", "/v1/jobs", json=body(SID))
+        await call("member", "POST", "/v1/jobs", json=body(None) | {"idempotency_key": "p"})
+    assert seen == [SID, None]
+
+
 def owner_of(temporal):
     memo = dict(temporal.start_calls[0]["memo"])
     assert re.fullmatch("[0-9a-f]{32}", memo.pop("start"))
@@ -203,7 +215,7 @@ async def test_a_job_of_a_session_is_not_found_by_others(api, temporal, why):
 @pytest.mark.parametrize(("first", "second"), [(None, None), (SID, "other")])
 async def test_a_reused_job_id_does_not_keep_the_old_watchers(api, temporal, first, second):
     redis = fakeredis.FakeAsyncRedis()
-    watchers = jobwatch.lookup(redis)
+    watchers = jobwatch.lookup(redis, StaticSessionContext(None, audience=["u1", "u2"]))
     async with api(StaticSessionContext(None, audience=["u1", "u2"]), jobwatch.remember(redis)) as call:
         await call("member", "POST", "/v1/jobs", json=body(first))
         del temporal.workflows[JID]  # past Temporal retention the id is free, the watcher set is not
@@ -222,7 +234,37 @@ async def test_a_retry_after_a_failed_watcher_write_still_drops_the_old_watchers
             await call("outsider", "POST", "/v1/jobs", json=body(None))
         server.connected = True
         assert (await call("outsider", "POST", "/v1/jobs", json=body(None))).status_code == 202
-    assert await jobwatch.lookup(redis_client)("t1", JID) == ["u2"]
+    assert await jobwatch.lookup(redis_client, None)("t1", JID) == ["u2"]
+
+
+@pytest.fixture
+async def watched():
+    redis_client = fakeredis.FakeAsyncRedis()
+    for user in ("u1", "u2", "u3"):
+        await jobwatch.remember(redis_client)(Identity(tenant_id="t1", user_id=user, session_id=SID), JID, None)
+    return redis_client
+
+
+async def test_watchers_of_a_session_job_are_cut_to_the_current_audience(watched):
+    sessions = StaticSessionContext(None, audience=["u1", "u3", "u9"])
+    assert await jobwatch.lookup(watched, sessions)("t1", JID) == ["u1", "u3"]
+
+
+@pytest.mark.parametrize("sessions", [None, Down()])
+async def test_watchers_are_nobody_when_the_audience_cannot_be_read(watched, sessions, caplog):
+    assert await jobwatch.lookup(watched, sessions)("t1", JID) == []
+    assert "password" not in caplog.text
+
+
+async def test_a_session_job_without_a_recorded_session_has_no_watchers(watched):
+    await watched.delete(f"{jobwatch._key('t1', JID)}:session")
+    assert await jobwatch.lookup(watched, StaticSessionContext(None, audience=["u1"]))("t1", JID) == []
+
+
+async def test_watchers_of_a_personal_job_never_ask_the_audience_port():
+    redis_client = fakeredis.FakeAsyncRedis()
+    await jobwatch.remember(redis_client)(Identity(tenant_id="t1", user_id="u1"), JID, None)
+    assert await jobwatch.lookup(redis_client, Untouchable())("t1", JID) == ["u1"]
 
 
 @pytest.mark.parametrize("order", [("u1", "u2"), ("u2", "u1")])
@@ -230,7 +272,7 @@ async def test_requests_for_one_start_keep_each_others_watchers_in_any_order(ord
     redis_client = fakeredis.FakeAsyncRedis()
     for user in order:
         await jobwatch.remember(redis_client)(Identity(tenant_id="t1", user_id=user), JID, "a" * 32)
-    assert await jobwatch.lookup(redis_client)("t1", JID) == ["u1", "u2"]
+    assert await jobwatch.lookup(redis_client, None)("t1", JID) == ["u1", "u2"]
 
 
 async def test_a_job_without_a_start_token_drops_no_watchers():
@@ -238,7 +280,7 @@ async def test_a_job_without_a_start_token_drops_no_watchers():
     remember = jobwatch.remember(redis_client)
     for user in ("u1", "u2"):
         await remember(Identity(tenant_id="t1", user_id=user), JID, None)
-    assert await jobwatch.lookup(redis_client)("t1", JID) == ["u1", "u2"]
+    assert await jobwatch.lookup(redis_client, None)("t1", JID) == ["u1", "u2"]
 
 
 @pytest.mark.parametrize(("sid", "second", "expected"),
@@ -248,7 +290,7 @@ async def test_a_repeat_of_a_live_job_keeps_its_watchers(api, sid, second, expec
     async with api(StaticSessionContext(None, audience=["u1", "u2"]), jobwatch.remember(redis)) as call:
         for user in ("member", second):
             assert (await call(user, "POST", "/v1/jobs", json=body(sid))).status_code == 202
-    assert await jobwatch.lookup(redis)("t1", JID) == expected
+    assert await jobwatch.lookup(redis, StaticSessionContext(None, audience=["u1", "u2"]))("t1", JID) == expected
 
 
 async def test_a_job_without_a_session_needs_a_user_id(api, temporal, created):
@@ -276,5 +318,5 @@ async def test_both_job_watch_keys_share_a_cluster_slot(tenant):
             keys.extend(args[:numkeys])
 
     await jobwatch.remember(Redis())(Identity(tenant_id=tenant, user_id="u1"), f"{tenant}:agenda:k", "a" * 32)
-    assert len(keys) == 2 and all(f":{tenant}:" in k for k in keys)
+    assert len(keys) == 3 and all(f":{tenant}:" in k for k in keys)
     assert len({key_slot(k.encode()) for k in keys}) == 1

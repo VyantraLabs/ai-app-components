@@ -222,6 +222,34 @@ async def test_store_artifact_refuses_a_grown_or_vanished_audience(acts, stack):
     assert await run(acts.store_artifact, art, ["u1", "gone"]) == "a1"  # shrinking is safe
 
 
+async def test_store_artifact_refuses_a_requester_who_left_the_audience(acts, stack):
+    art = Artifact(artifact_id="a1", tenant_id=TENANT, session_id=SESSION, type="agenda", content={})
+    give_audience(stack, ["u2"])
+    with pytest.raises(ApplicationError) as err:
+        await run(acts.store_artifact, art, ["u1", "u2"], "u1")
+    assert err.value.type == "RequesterNotInAudience" and err.value.non_retryable
+    assert stack.results.artifacts == []
+    assert await run(acts.store_artifact, art, ["u1", "u2"]) == "a1"  # no requester named: old calls still work
+
+
+async def test_store_artifact_still_stores_when_another_member_left(acts, stack):
+    art = Artifact(artifact_id="a1", tenant_id=TENANT, session_id=SESSION, type="agenda", content={})
+    give_audience(stack, ["u1"])
+    assert await run(acts.store_artifact, art, ["u1", "u2"], "u1") == "a1"
+
+
+async def test_store_artifact_stores_nothing_when_the_audience_cannot_be_read(acts, stack):
+    class Down:
+        async def audience(self, tenant_id, session_id):
+            raise ConnectionError("down")
+
+    stack.deps.session_context = Down()
+    art = Artifact(artifact_id="a1", tenant_id=TENANT, session_id=SESSION, type="agenda", content={})
+    with pytest.raises(ConnectionError):  # Temporal retries it; meanwhile nothing is stored
+        await run(acts.store_artifact, art, ["u1"], "u1")
+    assert stack.results.artifacts == []
+
+
 @pytest.mark.parametrize(("audience", "user_id", "readable"), [
     (["ann", "bob"], "ann", ["wide", "shared"]),
     (["ann"], "bob", ["wide", "shared", "ann"]),
@@ -260,3 +288,10 @@ async def test_fetch_and_parse_heartbeats_while_waiting_for_the_parser(monkeypat
     await env.run(acts.fetch_and_parse, TENANT, "docA")
 
     assert len(beats) > 3
+
+
+async def test_store_artifact_takes_an_old_task_with_a_dict_and_two_arguments(acts, stack):
+    art = Artifact(artifact_id="a1", tenant_id=TENANT, session_id=SESSION, type="agenda", content={})
+    give_audience(stack, ["u1"])
+    assert await run(acts.store_artifact, art.model_dump(mode="json"), ["u1"]) == "a1"
+    assert stack.results.artifacts == [art]

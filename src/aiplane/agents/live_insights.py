@@ -212,6 +212,8 @@ class LiveInsightGenerator:
         audience = await self._audience(event)
         if not audience:
             return await self._skip(event, "no_audience")
+        if identity.user_id and identity.user_id not in audience:
+            return await self._skip(event, "audience_changed")
         facts = [event.context.get(name) for name in (*self.config.trigger_facts, self.config.title_fact)]
         akey = audience_key(audience)
         key = (event.tenant_id, event.session_id, akey, content_hash(facts, event.topic_hash))
@@ -226,8 +228,8 @@ class LiveInsightGenerator:
         if self.trigger.retracted_since(event):  # taken back during the search or model call
             return await self._skip(event, "speech_retracted")
         self._cache[key] = artifact
-        current = await self._audience(event)  # someone may have joined during the model call
-        if not current or set(current) - set(audience):
+        current = await self._audience(event)  # someone may have joined, or whoever asked left, during the model call
+        if not current or set(current) - set(audience) or (identity.user_id and identity.user_id not in current):
             return await self._skip(event, "audience_changed")
         await self._send(event, "insight.live", reason=event.reason, artifact=artifact.model_dump(mode="json"))
         return artifact

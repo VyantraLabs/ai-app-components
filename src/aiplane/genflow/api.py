@@ -63,7 +63,8 @@ def create_app(
     on_job_created: Callable[[Identity, str, str | None], Awaitable[None]] | None = None,
 ) -> FastAPI:
     """`on_job_created(identity, workflow_id, start)` runs after every accepted start, repeats
-    included; `start` is the same for every request for one workflow run and new for the next one
+    included. `identity.session_id` is the job's session, or None for a personal job, whatever the
+    token held; `start` is the same for every request for one workflow run and new for the next one
     under a reused id. It is None for a job started before runs recorded it.
 
     Job events carry no user, so this hook is where a host records who asked. A failure in it
@@ -164,7 +165,7 @@ def create_app(
         if any(recorded.get(k) != v for k, v in owner.items()):
             raise HTTPException(409, "idempotency_key is in use by another job")
         if on_job_created is not None:
-            await on_job_created(who, job_id, recorded.get("start"))
+            await on_job_created(who.model_copy(update={"session_id": session_id or None}), job_id, recorded.get("start"))
         return {
             "job_id": job_id,
             "type": body.type,

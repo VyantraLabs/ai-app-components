@@ -64,8 +64,10 @@ async def _emit(t: StatusTracker, kind: str, **detail: Any) -> None:
         workflow.logger.warning("progress event not published: %s", describe_error(exc))
 
 
-async def _store(artifact: Artifact, audience: list[str] | None) -> str:
-    return await _act(A.store_artifact, [artifact, audience], io_opts())
+async def _store(artifact: Artifact, audience: list[str] | None, requester: str) -> str:
+    # patched: a history recorded before this check must replay without it
+    who = requester if workflow.patched("t59-requester-at-store") else ""
+    return await _act(A.store_artifact, [artifact, audience, who], io_opts())
 
 
 async def _audience(t: StatusTracker, inp: Any) -> tuple[list[str] | None, str | None]:
@@ -357,7 +359,7 @@ class ExtractOrGenerateWorkflow:
                     )
                     source = "generated"
                 if not t.cancelled:
-                    artifact_id = await _store(artifact, audience)
+                    artifact_id = await _store(artifact, audience, inp.user_id)
                     t.result_refs.append(artifact_id)
                     t.item(kind, "done")
         except ActivityError as exc:
@@ -405,7 +407,7 @@ class TranslateWorkflow:
                 translated = translated.model_copy(
                     update={"artifact_id": "art_" + content_hash(inp.tenant_id, inp.user_id, translated.artifact_id)[:32]}
                 )
-            return await _store(translated, inp.audience)
+            return await _store(translated, inp.audience, inp.user_id)
 
         def done(art: Artifact, out: Outcome) -> None:
             if out.ok:
@@ -580,9 +582,11 @@ class MapReduceWorkflow:
                      self._audience],
                     io_opts(),
                 )
-                artifact_id = await _store(merged, self._audience)
+                artifact_id = await _store(merged, self._audience, inp.user_id)
             except ActivityError as exc:
                 t.item(label, "failed", describe_error(exc))
+                if "requester_not_in_audience" in describe_error(exc):
+                    break  # they left: no further merge calls for them
                 continue
             self._merged[persona_id] = merged
             t.item(label, "done")
@@ -705,7 +709,7 @@ class PerItemWorkflow:
                      [results[i] for i in sorted(results)], missing, inp.user_id, audience],
                     io_opts(),
                 )
-                artifact_id = await _store(artifact, audience)
+                artifact_id = await _store(artifact, audience, inp.user_id)
                 t.result_refs.append(artifact_id)
             except (ActivityError, ChildWorkflowError) as exc:
                 t.item("assemble", "failed", describe_error(exc))
