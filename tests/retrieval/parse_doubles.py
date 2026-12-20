@@ -1,10 +1,12 @@
 """Parsers that misbehave on purpose. In their own module so the parse child can import them."""
 from __future__ import annotations
 
+import ctypes
 import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 from aiplane.core.models import DocumentTree
@@ -132,3 +134,22 @@ class ParentEnvironProbe:
         except OSError as exc:
             outcome = type(exc).__name__
         return DocumentTree(tenant_id=blob.tenant_id, doc_id=blob.doc_id, title=outcome, sections=[])
+
+
+class DumpableProbe:
+    def parse(self, blob):
+        tree = MarkdownParser().parse(blob)
+        tree.title = str(ctypes.CDLL(None).prctl(3, 0, 0, 0, 0))  # PR_GET_DUMPABLE
+        return tree
+
+
+class ScratchProbe:
+    """Leaves a file behind in its temporary and home directories, as a library might."""
+
+    def parse(self, blob):
+        for path in (tempfile.gettempdir(), os.path.expanduser("~")):
+            with open(os.path.join(path, "left-behind"), "w") as out:
+                out.write(blob.data.decode())
+        tree = MarkdownParser().parse(blob)
+        tree.title = "\n".join([os.environ["TMPDIR"], os.environ["HOME"], os.environ.get("HF_HOME", "")])
+        return tree

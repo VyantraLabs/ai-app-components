@@ -64,6 +64,9 @@ def load_settings(environ: Mapping[str, str] = os.environ) -> Settings: ...
 | temporal_namespace | `AIPLANE_TEMPORAL_NAMESPACE` | str | `default` | job, workers |
 | temporal_tls_cert_path | `AIPLANE_TEMPORAL_TLS_CERT_PATH` | path | none | job, workers (both TLS paths or neither) |
 | temporal_tls_key_path | `AIPLANE_TEMPORAL_TLS_KEY_PATH` | path | none | job, workers |
+| temporal_tls_cert | `AIPLANE_TEMPORAL_TLS_CERT` | secret (PEM) | none | job, workers (cert and key together; not with the paths) |
+| temporal_tls_key | `AIPLANE_TEMPORAL_TLS_KEY` | secret (PEM) | none | job, workers |
+| temporal_tls_ca | `AIPLANE_TEMPORAL_TLS_CA` | secret (PEM) | none = public roots | job, workers (server CA) |
 | nats_url | `AIPLANE_NATS_URL` | secret | none | workers, bridge |
 | gateway_url | `AIPLANE_GATEWAY_URL` | str | none | retrieval, chat, workers |
 | gateway_api_key | `AIPLANE_GATEWAY_API_KEY` | secret | none (optional: the gateway may authenticate the workload instead) | same |
@@ -518,3 +521,14 @@ Context: whether one tenant's bulk work can delay others depends on the producti
 Decision: production runs self-hosted Temporal on a current release with task queue fairness enabled (dynamic config `matching.enableFairness = true` on the bulk, ingest and parse task queues). Every workflow and activity carries the tenant's fairness key; interactive work also gets a higher priority than bulk. Fairness is soft, so T50 is built as a backstop: a per-tenant cap on concurrently running bulk and parse jobs, with excess jobs queued, not rejected.
 
 Note: the fairness key is the one already decided for T38, a hash of the tenant id (keys are limited to 64 bytes and tenant ids are opaque). It is one key per tenant.
+
+## 2026-12-20 Parse isolation and backlog fixes (review of T38)
+
+Context: a parse child was dumpable, shared `/tmp` and `HOME` with other parses, and could read the mounted Temporal TLS key. The 6 hour schedule-to-start timeout on `fetch_and_parse` failed tenants' documents for good when the parse queue was backed up by others.
+
+Decision:
+- The child makes itself undumpable before it asks for the document, and gets its own `TMPDIR` and `HOME`, deleted after the parse.
+- The chart passes the Temporal TLS certificate, key and optional CA as environment variables from `temporalTlsSecret`; no pod mounts it. The path variables remain for hosts that do not use the chart.
+- `fetch_and_parse` has no schedule-to-start timeout (replaces the 6 hours added with T38). The chart refuses workers without `worker-parse`; operators alert on `aiplane-parse` having no pollers or a growing backlog.
+
+Limit: all parse children run as one user, so a hostile process that outlives its parse can still reach files of later ones. A user or container per child would close that.

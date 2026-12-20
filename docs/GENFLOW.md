@@ -22,7 +22,7 @@ Defaults live in `policies.py`: model activities 5 min start-to-close, 6 attempt
 
 ## Parse queue and tenant fairness
 
-`fetch_and_parse` always runs on `aiplane-parse` (`policies.parse_opts`), whatever queue the job is on. The queue is in `ALL_QUEUES` but not in `QUEUES`, so no recipe can choose it, and a parse that no `parse` or `all` worker picks up within 6 hours fails; the chart refuses to render other workers without `worker-parse`. The `parse` pool runs at most `AIPLANE_PARSE_SLOTS` activities at once and lets one finish for `AIPLANE_PARSE_TIMEOUT_S + 20` seconds after SIGTERM.
+`fetch_and_parse` always runs on `aiplane-parse` (`policies.parse_opts`), whatever queue the job is on. The queue is in `ALL_QUEUES` but not in `QUEUES`, so no recipe can choose it, and a parse waits for a `parse` or `all` worker without a time limit, so that a backlog never fails documents for good; the chart refuses to render other workers without `worker-parse`, and operators must alert on `aiplane-parse` having no pollers or a growing backlog. The `parse` pool runs at most `AIPLANE_PARSE_SLOTS` activities at once and lets one finish for `AIPLANE_PARSE_TIMEOUT_S + 20` seconds after SIGTERM.
 
 Jobs and source-sync schedules start with `Priority(fairness_key=sha256(tenant_id)[:32])`, which activities and child workflows inherit. Whether the server applies it is unverified; a server without fairness ignores it. Changing the queue changes workflow histories, so recreate the dev Temporal namespace.
 

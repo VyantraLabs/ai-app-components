@@ -44,7 +44,9 @@ config:
   secretStoreAwsRegion: ""
   secretStoreVaultAddress: ""
   secretStoreVaultKubernetesRole: ""
-temporalTlsSecret: ""     # existing Secret with tls.crt and tls.key; sets the two TLS path variables
+# Existing Secret with tls.crt and tls.key, passed to the Temporal clients as environment variables.
+# A ca.crt key, if present, must be the CA of the Temporal server's certificate: it replaces the public roots.
+temporalTlsSecret: ""
 
 # Content of the YAML files mounted from ConfigMaps (docs/DECISIONS.md, section 1). No secrets in them:
 # use {secret_ref: ...} and map the reference to a Secret in secretEnv below.

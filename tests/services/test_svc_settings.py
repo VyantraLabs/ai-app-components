@@ -5,7 +5,15 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr
 
-from aiplane.services import bridge, chat_api, job_api, migrate, retrieval_api, worker
+from aiplane.services import (
+    bridge,
+    chat_api,
+    compose,
+    job_api,
+    migrate,
+    retrieval_api,
+    worker,
+)
 from aiplane.services.settings import Settings, SettingsError, load_settings
 
 
@@ -127,3 +135,52 @@ def test_secrets_stay_out_of_repr_dumps_and_errors():
 def test_redact_replaces_secret_values_in_text():
     s = Settings(pg_url=SecretStr("postgresql://u:pw-pg@h/db"), redis_url=None)
     assert s.redact('connection to "postgresql://u:pw-pg@h/db" failed') == 'connection to "[redacted]" failed'
+
+
+TLS_ENV = {"AIPLANE_TEMPORAL_ADDRESS": "temporal:7233", "AIPLANE_TEMPORAL_TLS_CERT": "CERT-PEM\nline",
+           "AIPLANE_TEMPORAL_TLS_KEY": "pw-KEY-PEM\nline", "AIPLANE_TEMPORAL_TLS_CA": "CA-PEM"}
+
+
+async def _tls_used_by_connect(monkeypatch, env):
+    client = pytest.importorskip("temporalio.client")
+    seen = {}
+
+    async def connect(address, **kwargs):
+        seen.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(client.Client, "connect", connect)
+    res = compose.Resources(load_settings(env))
+    await compose.connect_temporal(res)
+    return seen["tls"]
+
+
+async def test_temporal_tls_comes_from_environment_values(monkeypatch):
+    tls = await _tls_used_by_connect(monkeypatch, TLS_ENV)
+    assert (tls.client_cert, tls.client_private_key, tls.server_root_ca_cert) == (
+        b"CERT-PEM\nline", b"pw-KEY-PEM\nline", b"CA-PEM")
+
+
+async def test_temporal_ca_alone_turns_tls_on(monkeypatch):
+    tls = await _tls_used_by_connect(monkeypatch, {
+        "AIPLANE_TEMPORAL_ADDRESS": "t:7233", "AIPLANE_TEMPORAL_TLS_CA": "CA-PEM"})
+    assert (tls.server_root_ca_cert, tls.client_cert, tls.client_private_key) == (b"CA-PEM", None, None)
+
+
+def test_the_tls_key_stays_out_of_repr_and_is_redacted():
+    s = load_settings(TLS_ENV)
+    assert "pw-" not in repr(s) + str(s) + s.model_dump_json()
+    assert s.redact("bad key pw-KEY-PEM\nline") == "bad key [redacted]"
+
+
+@pytest.mark.parametrize("name", ["AIPLANE_TEMPORAL_TLS_CERT", "AIPLANE_TEMPORAL_TLS_KEY"])
+def test_tls_values_come_as_a_pair(name):
+    with pytest.raises(SettingsError, match="AIPLANE_TEMPORAL_TLS_CERT.*AIPLANE_TEMPORAL_TLS_KEY"):
+        load_settings({name: "pw-PEM"})
+
+
+def test_tls_is_given_as_paths_or_as_values_not_both():
+    env = TLS_ENV | {"AIPLANE_TEMPORAL_TLS_CERT_PATH": "/tls/cert", "AIPLANE_TEMPORAL_TLS_KEY_PATH": "/tls/key"}
+    with pytest.raises(SettingsError) as raised:
+        load_settings(env)
+    assert "AIPLANE_TEMPORAL_TLS_CERT_PATH" in str(raised.value) and "pw-" not in str(raised.value)

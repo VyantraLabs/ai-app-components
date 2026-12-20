@@ -79,6 +79,10 @@ class Settings(BaseModel):
     temporal_namespace: str = "default"
     temporal_tls_cert_path: Path | None = None
     temporal_tls_key_path: Path | None = None
+    # PEM text instead of files, for pods whose parse child could read a mounted key
+    temporal_tls_cert: SecretStr | None = None
+    temporal_tls_key: SecretStr | None = None
+    temporal_tls_ca: SecretStr | None = None
     nats_url: SecretStr | None = None
     gateway_url: str | None = None
     gateway_api_key: SecretStr | None = None
@@ -144,6 +148,9 @@ _TABLE: tuple[tuple[str, str, Callable[[str], Any], str], ...] = (
     ("temporal_namespace", "AIPLANE_TEMPORAL_NAMESPACE", str, "text"),
     ("temporal_tls_cert_path", "AIPLANE_TEMPORAL_TLS_CERT_PATH", Path, "a path"),
     ("temporal_tls_key_path", "AIPLANE_TEMPORAL_TLS_KEY_PATH", Path, "a path"),
+    ("temporal_tls_cert", "AIPLANE_TEMPORAL_TLS_CERT", SecretStr, "text"),
+    ("temporal_tls_key", "AIPLANE_TEMPORAL_TLS_KEY", SecretStr, "text"),
+    ("temporal_tls_ca", "AIPLANE_TEMPORAL_TLS_CA", SecretStr, "text"),
     ("nats_url", "AIPLANE_NATS_URL", SecretStr, "text"),
     ("gateway_url", "AIPLANE_GATEWAY_URL", str, "text"),
     ("gateway_api_key", "AIPLANE_GATEWAY_API_KEY", SecretStr, "text"),
@@ -181,8 +188,11 @@ def load_settings(environ: Mapping[str, str] = os.environ) -> Settings:
             values[field] = parse(raw)
         except ValueError:
             raise SettingsError(f"{env} must be {expected}") from None
-    if (values.get("temporal_tls_cert_path") is None) != (values.get("temporal_tls_key_path") is None):
-        raise SettingsError(
-            f"{env_name('temporal_tls_cert_path')} and {env_name('temporal_tls_key_path')} must be set together"
-        )
+    for cert, key in (("temporal_tls_cert_path", "temporal_tls_key_path"), ("temporal_tls_cert", "temporal_tls_key")):
+        if (values.get(cert) is None) != (values.get(key) is None):
+            raise SettingsError(f"{env_name(cert)} and {env_name(key)} must be set together")
+    paths = [f for f in ("temporal_tls_cert_path", "temporal_tls_key_path") if f in values]
+    texts = [f for f in ("temporal_tls_cert", "temporal_tls_key", "temporal_tls_ca") if f in values]
+    if paths and texts:
+        raise SettingsError(f"set either {env_name(paths[0])} or {env_name(texts[0])}, not both")
     return Settings(**values)

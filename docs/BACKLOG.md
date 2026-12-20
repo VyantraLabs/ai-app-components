@@ -94,7 +94,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [ ] **T50 Per-tenant parse cap** (implementer, only if T49 finds no server support).
 - [ ] **T51 Source sync per item through the parse queue** (architect first). A large library parses one document after another inside a 45-minute activity and times out.
 - [ ] **T52 Model-preloading fork server for parsing** (architect). Only if model loading is over about 40% of parse-pool CPU time.
-- [ ] **T53 Least privilege for worker-parse** (architect first). It uses the worker database role. Give it its own. Files mounted in the pod, such as the Temporal TLS key, stay readable by the parse child. Done: its role can do only what parsing needs, and a decision on the mounted files.
+- [ ] **T53 Least privilege for worker-parse** (architect first). It uses the worker database role. Give it its own. Files in the pod, such as a workload identity token, stay readable by the parse child (the Temporal TLS key is now passed in the environment). Done: its role can do only what parsing needs, and a decision on the mounted files.
 - [ ] **T54 Parsing pools refuse an image without Docling** (implementer). A `parse` or `ingest` pool on `aiplane-worker` starts and then fails every PDF. Done: it refuses to start.
 - [ ] **T55 Heartbeats during the host fetch** (implementer). `fetch_and_parse` starts heartbeating only after the host fetch, so a fetch over 60 s times out. Done: a failing test first.
 

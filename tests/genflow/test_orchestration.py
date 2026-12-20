@@ -103,5 +103,6 @@ def test_parsing_may_queue_behind_a_full_worker_for_a_parse_slot():
     assert parse_opts()["heartbeat_timeout"] <= timedelta(seconds=60)
 
 
-def test_a_parse_nobody_picks_up_fails_instead_of_waiting_for_ever():
-    assert parse_opts()["schedule_to_start_timeout"] == timedelta(hours=6)
+def test_a_backlog_never_fails_a_queued_parse():
+    # one tenant's backlog must not permanently fail another tenant's documents
+    assert not {"schedule_to_start_timeout", "schedule_to_close_timeout"} & set(parse_opts())

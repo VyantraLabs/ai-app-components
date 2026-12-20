@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import zipfile
@@ -284,7 +285,8 @@ async def test_child_has_an_alarm_in_case_the_parent_dies():
 
 
 async def test_child_environment_has_no_secrets(monkeypatch):
-    secrets = ["AIPLANE_TEST_SECRET", "HF_TOKEN", "DATABASE_URL", "AWS_SECRET_ACCESS_KEY", "HTTPS_PROXY"]
+    secrets = ["AIPLANE_TEST_SECRET", "HF_TOKEN", "DATABASE_URL", "AWS_SECRET_ACCESS_KEY", "HTTPS_PROXY",
+               "AIPLANE_TEMPORAL_TLS_CERT", "AIPLANE_TEMPORAL_TLS_KEY", "AIPLANE_TEMPORAL_TLS_CA"]
     for name in secrets:
         monkeypatch.setenv(name, "SECRET")
     tree = await parse_isolated(doubles.EnvProbe(), blob("x"))
@@ -422,6 +424,49 @@ async def test_service_parses_in_a_child_with_its_limits():
 async def test_the_child_cannot_read_its_parents_environment():
     tree = await parse_isolated(doubles.ParentEnvironProbe(), blob("x"))
     assert tree.title == "PermissionError"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="/proc and PR_SET_DUMPABLE are Linux")
+async def test_the_child_is_not_dumpable_so_no_other_process_can_read_the_document():
+    assert (await parse_isolated(doubles.DumpableProbe(), blob("x"))).title == "0"
+
+
+async def test_the_document_is_not_sent_before_the_child_is_ready_for_it():
+    # until the child has made itself undumpable, its stdin is readable through /proc
+    code = ("import os, select, sys\n"
+            "early = bool(select.select([0], [], [], 1)[0])\n"
+            "os.write(1, b'R')\n"
+            "os.write(1, b'%d %d' % (early, len(sys.stdin.buffer.read())))")
+    child = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", code, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+    assert await isolated._exchange(child, b"abc") == b"0 3"
+    await child.wait()
+
+
+async def test_each_child_gets_its_own_temporary_and_home_directory_and_it_is_deleted():
+    seen = []
+    for _ in range(2):
+        tmp, home, _ = (await parse_isolated(doubles.ScratchProbe(), blob("x"))).title.split("\n")
+        seen += [tmp, home]
+        assert not os.path.exists(tmp) and not os.path.exists(home)
+        assert os.environ.get("HOME") != home and tempfile.gettempdir() != tmp
+    assert len({*seen[:2]} & {*seen[2:]}) == 0
+
+
+async def test_the_scratch_directory_is_deleted_after_a_breach(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    await breach(doubles.STALLING[MarkdownParser](), blob("x"), ParseLimits(timeout_s=1))
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("baked", [False, True])
+async def test_cached_models_are_still_found_with_a_new_home(monkeypatch, baked):
+    for name in ("HF_HOME", "XDG_CACHE_HOME", "DOCLING_ARTIFACTS_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    if baked:  # the parse image: models come from the artifacts path, nothing is shared between children
+        monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", "/opt/docling-models")
+    _, home, hf = (await parse_isolated(doubles.ScratchProbe(), blob("x"))).title.split("\n")
+    assert hf == ("" if baked else os.path.expanduser("~/.cache/huggingface")) and home not in hf
 
 
 async def test_thread_settings_reach_the_child(monkeypatch):

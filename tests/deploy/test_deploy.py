@@ -629,3 +629,22 @@ def test_images_install_cpu_torch():
 def test_final_stage_removes_the_base_image_pip():
     final = (DOCKER / "Dockerfile").read_text().rsplit("\nFROM ", 1)[1]
     assert "/usr/local/bin/python -m pip uninstall -y setuptools wheel pip" in final
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_temporal_tls_reaches_pods_as_environment_variables_and_no_secret_is_mounted():
+    args = [str(CHART), "-f", str(CHART / "values-onprem.yaml"), *HELM_SETS, "--set", "temporalTlsSecret=temporal-client"]
+    rendered = helm("template", "aiplane", *args)
+    assert rendered.returncode == 0, rendered.stderr
+    pods = {d["metadata"]["name"].removeprefix("aiplane-"): d["spec"]["template"]["spec"]
+            for d in yaml.safe_load_all(rendered.stdout) if d and d["kind"] == "Deployment"}
+    for name in ("worker-parse", "worker-ingest", "worker-interactive", "worker-bulk", "job-api"):
+        volumes = pods[name]["volumes"]
+        assert not [v for v in volumes if "secret" in v or "projected" in v], name
+        env = {e["name"]: e.get("valueFrom", {}).get("secretKeyRef") for e in pods[name]["containers"][0]["env"]}
+        for variable, key in (("CERT", "tls.crt"), ("KEY", "tls.key"), ("CA", "ca.crt")):
+            ref = env[f"AIPLANE_TEMPORAL_TLS_{variable}"]
+            assert (ref["name"], ref["key"]) == ("temporal-client", key), name
+        assert env["AIPLANE_TEMPORAL_TLS_CA"]["optional"] is True
+        assert not [e for e in env if e.startswith("AIPLANE_TEMPORAL_TLS_") and e.endswith("_PATH")]
+    assert "AIPLANE_TEMPORAL_TLS_KEY" not in str(pods["chat-api"])
