@@ -5,9 +5,12 @@ re-runs and worker restarts. The key is a content hash that includes the tenant.
 """
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from typing import Any
 
 from ..core.models import DocumentTree
+from .ports import WAITER_TTL_S
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS ai_activity_cache (
@@ -66,6 +69,36 @@ class PostgresActivityCache:
 
         async with self._pool.connection() as conn:
             await conn.execute(PUT_SQL, (key, value.get("tenant_id"), Jsonb(value)))
+
+
+class InMemoryJobSlotStore:
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        # tenant -> workflow id -> [running, queued_at, seen_at]
+        self._rows: dict[str, dict[str, list[Any]]] = {}
+
+    async def acquire(self, tenant_id: str, workflow_id: str, cap: int) -> bool:
+        rows, now = self._rows.setdefault(tenant_id, {}), self._clock()
+        mine = rows.setdefault(workflow_id, [False, now, now])
+        mine[2] = now
+        for name, (running, _, seen) in list(rows.items()):
+            if not running and now - seen > WAITER_TTL_S:
+                del rows[name]
+        ahead = sum(
+            running or (queued, name) < (mine[1], workflow_id) for name, (running, queued, _) in rows.items()
+        )
+        mine[0] = mine[0] or ahead < cap
+        return mine[0]
+
+    async def running(self, tenant_id: str, head: str | None = None) -> list[str]:
+        rows = self._rows.get(tenant_id, {})
+        waiting = [(queued, name) for name, (running, queued, _) in rows.items() if not running]
+        if head is not None and min(waiting, default=(0, None))[1] != head:
+            return []
+        return [name for name, row in rows.items() if row[0]]
+
+    async def release(self, tenant_id: str, workflow_id: str) -> None:
+        self._rows.get(tenant_id, {}).pop(workflow_id, None)
 
 
 class InMemoryTreeStore:

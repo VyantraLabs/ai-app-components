@@ -9,6 +9,8 @@ sandbox restrictions; only a real Temporal worker does.
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import dataclasses
 import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -18,8 +20,10 @@ from temporalio.testing import ActivityEnvironment
 
 import aiplane.genflow.workflows as wf_module
 from aiplane.genflow.activities import GenflowActivities
+from aiplane.genflow.policies import INTERACTIVE_QUEUE
 
 _NO = object()
+_parent: contextvars.ContextVar[object] = contextvars.ContextVar("parent", default=None)
 
 
 class WorkflowShim:
@@ -30,9 +34,11 @@ class WorkflowShim:
         self.logger = logging.getLogger("shim")
         self.attempts: dict[str, int] = {}
         self.on_attempt = None  # callable(method_name, attempt) for tests
+        self.task_queue = INTERACTIVE_QUEUE
+        self.client = None  # what activity.client() returns
 
     def info(self):
-        return SimpleNamespace(workflow_id=self.workflow_id)
+        return SimpleNamespace(workflow_id=self.workflow_id, task_queue=self.task_queue, parent=_parent.get())
 
     def patched(self, patch_id):
         return True  # as a new execution
@@ -58,9 +64,15 @@ class WorkflowShim:
             self.attempts[name] = self.attempts.get(name, 0) + 1
             if self.on_attempt:
                 self.on_attempt(name, attempt)
+            env = ActivityEnvironment(client=self.client)
+            env.info = dataclasses.replace(env.info, workflow_id=self.workflow_id)
             try:
-                return await ActivityEnvironment().run(getattr(self.acts, name), *call_args)
+                return await env.run(getattr(self.acts, name), *call_args)
             except Exception as exc:
+                if isinstance(exc, ApplicationError) and exc.next_retry_delay is not None:
+                    await asyncio.sleep(0.005)  # the server would wait; such retries are unlimited
+                    attempt -= 1
+                    continue
                 final = (
                     isinstance(exc, ApplicationError)
                     and (exc.non_retryable or exc.type in non_retry_types)
@@ -74,7 +86,11 @@ class WorkflowShim:
 
     async def execute_child_workflow(self, run_method, arg, *, id=None, task_queue=None, **_):
         cls = getattr(wf_module, run_method.__qualname__.split(".")[0])
-        return await cls().run(arg)  # shares this shim, so info() reports the parent id
+        token = _parent.set(self.workflow_id)
+        try:
+            return await cls().run(arg)  # shares this shim, so info() reports the parent id
+        finally:
+            _parent.reset(token)
 
 
 def install(monkeypatch, acts: GenflowActivities, workflow_id: str = "t1:test:key") -> WorkflowShim:

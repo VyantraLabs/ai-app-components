@@ -20,6 +20,7 @@ from .ports import (
     ActivityCache,
     Ingestor,
     ItemSource,
+    JobSlotStore,
     RequestItems,
     StructureExtractor,
     TranscriptSource,
@@ -41,6 +42,8 @@ class GenflowDeps:
     cache: ActivityCache
     transcripts: TranscriptSource
     trees: TreeStore
+    slots: JobSlotStore
+    tenant_job_cap: int = 4  # bulk and ingest jobs one tenant may run at once
     tools: ToolProvider | None = None
     # both default to "nobody": session jobs fail and only tenant-wide documents are read
     session_context: SessionAudience | None = None

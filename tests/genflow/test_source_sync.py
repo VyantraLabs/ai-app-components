@@ -29,6 +29,7 @@ from aiplane.connectors.contracts import Connection, OperationResult
 from aiplane.connectors.harness import DefaultConnectorHarness, InMemoryAuditSink
 from aiplane.connectors.manifests import load_manifest
 from aiplane.connectors.registry import InMemoryConnectionStore, ManifestRegistry
+from aiplane.genflow import workflows
 from aiplane.genflow.activities import GenflowActivities
 from aiplane.genflow.policies import INGEST_QUEUE, sandbox_runner, tenant_priority
 from aiplane.genflow.source_sync import (
@@ -84,6 +85,7 @@ def run_workflow(monkeypatch, stack, syncer, source_id="s1", tenant_id=TENANT):
     )
     shim = WorkflowShim(acts, schedule_id(tenant_id, source_id))
     monkeypatch.setattr(ss, "workflow", shim)
+    monkeypatch.setattr(workflows, "workflow", shim)  # the job slot lives there
     wf = SourceSyncWorkflow()
     return shim, wf, wf.run(SourceSyncInput(tenant_id=tenant_id, source_id=source_id))
 

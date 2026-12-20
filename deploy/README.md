@@ -35,7 +35,7 @@ A self-hosted Temporal server applies the tenant fairness keys only when its dyn
 
 - The key exists from server 1.29 (absent in 1.28.4). In 1.29 to 1.32 it implies `matching.useNewMatcher`, so nothing else needs setting; 1.33 has no `useNewMatcher` key because the new matcher is the only one. Behaviour was tested on 1.33.0 only; run a current release.
 - Upgrading from before 1.29 may need server schema upgrades: follow Temporal's upgrade notes (unverified here).
-- Fairness is soft: it interleaves tenants' backlogs and caps no tenant's share of the workers.
+- Fairness is soft: it interleaves tenants' backlogs and caps no tenant's share of the workers. The cap is `config.tenantJobCap` (`AIPLANE_TENANT_JOB_CAP`, default 4, at least 1; `docs/GENFLOW.md`, "Tenant job cap"): run `migrate` first, it creates `ai_job_slots`, and set the same value on every worker.
 - `tests/genflow/test_fairness_temporal.py` (`AIPLANE_TEST_TEMPORAL_FAIRNESS=1`) shows the effect on a dev server, with one partition per task queue.
 
 ## Chart

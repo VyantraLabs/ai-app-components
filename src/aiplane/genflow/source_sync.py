@@ -49,6 +49,7 @@ with workflow.unsafe.imports_passed_through():
         tenant_priority,
     )
     from .types import FinalState
+    from .workflows import _with_slot
 
 
 class SyncOutcome(BaseModel):
@@ -132,8 +133,11 @@ class SourceSyncWorkflow:
 
     @workflow.run
     async def run(self, inp: SourceSyncInput) -> SourceSyncResult:
+        self._t.start("source_sync", inp.tenant_id, workflow.info().workflow_id)
+        return await _with_slot(self._t, lambda _: self._run(inp), SourceSyncResult)
+
+    async def _run(self, inp: SourceSyncInput) -> SourceSyncResult:
         t = self._t
-        t.start("source_sync", inp.tenant_id, workflow.info().workflow_id)
         outcome: SyncOutcome | None = None
         error: str | None = None
         try:

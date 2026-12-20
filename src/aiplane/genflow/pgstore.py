@@ -1,7 +1,7 @@
-"""PostgreSQL `TreeStore`.
+"""PostgreSQL `TreeStore` and `JobSlotStore`.
 
 Why: parsed document trees live in the database, not in Temporal payloads, and must be
-readable by any worker. Rows carry `tenant_id` and are protected by row-level security.
+readable by any worker; job slots must be counted across all of them. Rows carry `tenant_id` and are protected by row-level security.
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from importlib import resources
 from typing import Any
 
 from ..core.models import DocumentTree
+from .ports import WAITER_TTL_S
 
 SCHEMA = resources.files("aiplane.genflow").joinpath("schema.sql")
 
@@ -75,3 +76,63 @@ class PostgresTreeStore(_Postgres):
             )
             row = await cur.fetchone()
         return None if row is None else DocumentTree.model_validate(row[0])
+
+
+class PostgresJobSlotStore(_Postgres):
+    def __init__(self, conninfo: str | None = None, *, connection_factory: Callable[[], Any] | None = None):
+        super().__init__(conninfo, connection_factory)
+
+    async def acquire(self, tenant_id: str, workflow_id: str, cap: int) -> bool:
+        from psycopg.errors import LockNotAvailable
+
+        key = {"t": tenant_id, "w": workflow_id, "cap": cap, "ttl": WAITER_TTL_S}
+        # committed before the lock is asked for, so a denial on a busy lock keeps the place in line
+        async with self._tx(tenant_id) as conn:
+            await conn.execute("SET LOCAL statement_timeout = '10s'")
+            await conn.execute(
+                "INSERT INTO ai_job_slots (tenant_id, workflow_id, state, queued_at, seen_at)"
+                " VALUES (%(t)s, %(w)s, 'waiting', clock_timestamp(), clock_timestamp())"
+                " ON CONFLICT (tenant_id, workflow_id) DO UPDATE SET seen_at = clock_timestamp()",
+                key,
+            )
+        try:
+            async with self._tx(tenant_id) as conn:
+                await conn.execute("SET LOCAL statement_timeout = '10s'")
+                # Postgres grants a lock in the order asked, so a bounded wait starves no one
+                await conn.execute("SET LOCAL lock_timeout = '2s'")
+                # one tenant's grants run one at a time, so two cannot count the same free slot
+                await conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('aiplane.job_slot:' || %(t)s, 0))", key
+                )
+                await conn.execute(
+                    "DELETE FROM ai_job_slots WHERE tenant_id = %(t)s AND state = 'waiting'"
+                    " AND seen_at < clock_timestamp() - make_interval(secs => %(ttl)s)",
+                    key,
+                )
+                cur = await conn.execute(
+                    "UPDATE ai_job_slots AS mine SET state = 'running'"
+                    " WHERE tenant_id = %(t)s AND workflow_id = %(w)s AND (state = 'running' OR"
+                    "  (SELECT count(*) FROM ai_job_slots AS ahead WHERE ahead.tenant_id = %(t)s AND"
+                    "   (ahead.state = 'running'"
+                    "    OR (ahead.queued_at, ahead.workflow_id) < (mine.queued_at, mine.workflow_id))) < %(cap)s)",
+                    key,
+                )
+                return cur.rowcount == 1
+        except LockNotAvailable:
+            return False
+
+    async def running(self, tenant_id: str, head: str | None = None) -> list[str]:
+        async with self._tx(tenant_id) as conn:
+            cur = await conn.execute(
+                "SELECT workflow_id FROM ai_job_slots WHERE tenant_id = %(t)s AND state = 'running'"
+                " AND (%(head)s::text IS NULL OR %(head)s = (SELECT workflow_id FROM ai_job_slots"
+                "  WHERE tenant_id = %(t)s AND state = 'waiting' ORDER BY queued_at, workflow_id LIMIT 1))",
+                {"t": tenant_id, "head": head},
+            )
+            return [row[0] for row in await cur.fetchall()]
+
+    async def release(self, tenant_id: str, workflow_id: str) -> None:
+        async with self._tx(tenant_id) as conn:
+            await conn.execute(
+                "DELETE FROM ai_job_slots WHERE tenant_id = %s AND workflow_id = %s", (tenant_id, workflow_id)
+            )

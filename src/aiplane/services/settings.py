@@ -91,6 +91,7 @@ class Settings(BaseModel):
     centrifugo_api_url: str | None = None
     centrifugo_api_key: SecretStr | None = None
     worker_max_concurrent_activities: int | None = None
+    tenant_job_cap: int = 4  # bulk and ingest jobs one tenant may run at once; the rest queue
     # One document's parse child; memory x slots + 1 GiB must fit a parsing pod's limit.
     parse_timeout_s: float = 180
     parse_memory_mib: int = 3072
@@ -164,6 +165,7 @@ _TABLE: tuple[tuple[str, str, Callable[[str], Any], str], ...] = (
     (
         "worker_max_concurrent_activities", "AIPLANE_WORKER_MAX_CONCURRENT_ACTIVITIES", int, "an integer",
     ),
+    ("tenant_job_cap", "AIPLANE_TENANT_JOB_CAP", _count, "an integer above 0"),
     (
         "worker_graceful_shutdown_interactive_s", "AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INTERACTIVE_S", int,
         "an integer",

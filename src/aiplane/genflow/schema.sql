@@ -1,5 +1,5 @@
--- aiplane genflow schema: parsed document trees (kept out of Temporal payloads). Row-level
--- security as in retrieval/schema.sql.
+-- aiplane genflow schema: parsed document trees (kept out of Temporal payloads) and the per-tenant
+-- job slots. Row-level security as in retrieval/schema.sql.
 CREATE TABLE IF NOT EXISTS ai_document_trees (
     tenant_id  text NOT NULL,
     doc_id     text NOT NULL,
@@ -8,13 +8,23 @@ CREATE TABLE IF NOT EXISTS ai_document_trees (
     PRIMARY KEY (tenant_id, doc_id)
 );
 
+-- One row per bulk or ingest job that holds, or queues for, one of its tenant's slots.
+CREATE TABLE IF NOT EXISTS ai_job_slots (
+    tenant_id   text NOT NULL,
+    workflow_id text NOT NULL,
+    state       text NOT NULL CHECK (state IN ('waiting', 'running')),
+    queued_at   timestamptz NOT NULL,
+    seen_at     timestamptz NOT NULL,
+    PRIMARY KEY (tenant_id, workflow_id)
+);
+
 -- After a transaction-local set_config PostgreSQL leaves the setting as '' (not NULL) for the
 -- rest of the session. The policy maps '' to NULL, which matches no row, and the CHECK refuses
 -- a stored empty tenant id, so a pooled connection that sets no tenant sees and writes nothing.
 DO $$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['ai_document_trees'] LOOP
+    FOREACH t IN ARRAY ARRAY['ai_document_trees', 'ai_job_slots'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);

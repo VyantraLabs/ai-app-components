@@ -13,11 +13,14 @@ import json
 import logging
 import re
 from collections.abc import Awaitable
+from datetime import timedelta
 from typing import Any, TypeVar
 
 from pydantic import ValidationError
 from temporalio import activity
-from temporalio.exceptions import ApplicationError
+from temporalio.client import Client, WorkflowExecutionStatus
+from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
+from temporalio.service import RPCError, RPCStatusCode
 
 from ..core.access import NOBODY, audience_key, common_principals
 from ..core.events import job_subject
@@ -51,6 +54,8 @@ NON_TRANSLATABLE_KEYS = frozenset(
 )
 TRANSLATE_BATCH_CHARS = 12_000
 TOOL_LISTING_TIMEOUT_S = 5.0
+SLOT_RETRY_DELAY = timedelta(seconds=30)  # how often a queued job asks again; well under the waiter TTL
+DESCRIBE_TIMEOUT = timedelta(seconds=5)
 
 
 def _artifact_id(*parts: Any) -> str:
@@ -165,6 +170,19 @@ def _non_retryable(msg: str, type_: str) -> ApplicationError:
     return ApplicationError(msg, type=type_, non_retryable=True)
 
 
+async def _ended(client: Client, workflow_id: str) -> bool:
+    """Whether a slot holder stopped without releasing (terminated, timed out). Unsure means no."""
+    try:
+        found = await client.get_workflow_handle(workflow_id).describe(rpc_timeout=DESCRIBE_TIMEOUT)
+    except Exception as exc:  # noqa: BLE001 - only NOT_FOUND proves the holder is gone
+        if isinstance(exc, RPCError) and exc.status == RPCStatusCode.NOT_FOUND:
+            return True
+        log.warning("job slot holder not checked type=%s", type(exc).__name__)
+        return False
+    # a paused workflow resumes where it was, still counted
+    return found.status not in (WorkflowExecutionStatus.RUNNING, WorkflowExecutionStatus.PAUSED)
+
+
 class GenflowActivities:
     def __init__(self, deps: GenflowDeps):
         self.deps = deps
@@ -175,7 +193,7 @@ class GenflowActivities:
             self.resolve_audience, self.readable_doc_ids, self.fetch_and_parse, self.index_document, self.extract_structure, self.summarise_section,
             self.generate_artifact, self.artifact_from_structure, self.resolve_items, self.map_item,
             self.merge_items, self.translate_artifact, self.process_item, self.assemble_items,
-            self.store_artifact, self.publish_progress,
+            self.store_artifact, self.publish_progress, self.acquire_job_slot, self.release_job_slot,
         ]
 
     # ------------------------------------------------------------ helpers
@@ -236,6 +254,31 @@ class GenflowActivities:
         passages = [p for found in outcomes for p in found]
         passages.sort(key=lambda p: p.score, reverse=True)
         return passages, errors
+
+    # ------------------------------------------------------------ tenant job cap
+
+    @activity.defn
+    async def acquire_job_slot(self, tenant_id: str) -> None:
+        """Returns once the calling workflow holds a slot; while the tenant is full it fails with a
+        retry delay, so waiting costs no worker slot and no history."""
+        slots, cap, job = self.deps.slots, self.deps.tenant_job_cap, activity.info().workflow_id
+        if await slots.acquire(tenant_id, job, cap):
+            return
+        # only the head of the queue asks Temporal about the holders: that load grows with the cap, not the backlog
+        holders = await slots.running(tenant_id, job)
+        ended = await asyncio.gather(*(_ended(activity.client(), h) for h in holders))
+        reaped = [holder for holder, gone in zip(holders, ended) if gone]
+        for holder in reaped:
+            await slots.release(tenant_id, holder)
+        if not (reaped and await slots.acquire(tenant_id, job, cap)):
+            raise ApplicationError(
+                "tenant is at its job capacity", type="TenantAtCapacity", next_retry_delay=SLOT_RETRY_DELAY,
+                category=ApplicationErrorCategory.BENIGN,  # expected: not worth a warning every retry
+            )
+
+    @activity.defn
+    async def release_job_slot(self, tenant_id: str) -> None:
+        await self.deps.slots.release(tenant_id, activity.info().workflow_id)
 
     # ------------------------------------------------------------ access
 

@@ -25,6 +25,7 @@ config:
   centrifugoApiUrl: ""    # required while the bridge is enabled
   pgPoolMax: ""
   workerMaxConcurrentActivities: ""
+  tenantJobCap: 4           # bulk and ingest jobs one tenant may run at once; the rest show as queued
   workerGracefulShutdownInteractiveS: 100   # must stay below components.worker-interactive.terminationGracePeriodSeconds
   workerGracefulShutdownBulkS: 570          # must stay below components.worker-bulk.terminationGracePeriodSeconds
   workerGracefulShutdownIngestS: 570        # must stay below components.worker-ingest.terminationGracePeriodSeconds

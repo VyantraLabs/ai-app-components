@@ -9,6 +9,7 @@ from datetime import timedelta
 from typing import Any
 
 from temporalio.common import Priority, RetryPolicy
+from temporalio.workflow import ActivityCancellationType
 
 INTERACTIVE_QUEUE = "aiplane-interactive"
 BULK_QUEUE = "aiplane-bulk"
@@ -115,6 +116,25 @@ def notify_opts() -> dict[str, Any]:
     return {
         "start_to_close_timeout": timedelta(seconds=30),
         "retry_policy": _retry(4, initial_s=1.0, max_interval_s=10.0),
+    }
+
+
+def slot_wait_opts() -> dict[str, Any]:
+    """Queueing for a tenant slot: retried without limit (the activity sets the delay), so that a
+    backlog never fails a job."""
+    return {
+        "start_to_close_timeout": timedelta(seconds=30),
+        "retry_policy": _retry(0),
+        # an attempt in flight may still write its row; the release has to come after it
+        "cancellation_type": ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+    }
+
+
+def slot_release_opts() -> dict[str, Any]:
+    """Giving a slot back. Idempotent, and retried until it works."""
+    return {
+        "start_to_close_timeout": timedelta(seconds=30),
+        "retry_policy": _retry(0),
     }
 
 

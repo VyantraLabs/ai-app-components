@@ -30,7 +30,7 @@ from ..core.models import (
     Segment,
 )
 from ..limiter import InMemoryTokenLimiter
-from .cache import InMemoryActivityCache, InMemoryTreeStore
+from .cache import InMemoryActivityCache, InMemoryJobSlotStore, InMemoryTreeStore
 from .deps import GenflowDeps
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
@@ -172,7 +172,7 @@ def make_fake_stack(config: PlatformConfig, llm: FakeLLM | None = None) -> FakeS
     deps = GenflowDeps(
         llm=llm, limiter=InMemoryTokenLimiter(), config=config, bus=bus, documents=docs,
         results=results, notifications=notes, ingestor=ingestor, retriever=retriever,
-        cache=cache, transcripts=transcripts, trees=trees,
+        cache=cache, transcripts=transcripts, trees=trees, slots=InMemoryJobSlotStore(),
     )
     return FakeStack(deps, llm, bus, docs, results, notes, ingestor, retriever, cache,
                      transcripts, trees)

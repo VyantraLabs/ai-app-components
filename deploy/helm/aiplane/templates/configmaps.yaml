@@ -44,6 +44,9 @@ data:
   {{- with .Values.config.workerGracefulShutdownIngestS }}
   AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INGEST_S: {{ . | quote }}
   {{- end }}
+  {{- with .Values.config.tenantJobCap }}
+  AIPLANE_TENANT_JOB_CAP: {{ . | quote }}
+  {{- end }}
   {{- with .Values.config.parseTimeoutS }}
   AIPLANE_PARSE_TIMEOUT_S: {{ . | quote }}
   {{- end }}
