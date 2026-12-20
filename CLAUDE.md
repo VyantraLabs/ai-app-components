@@ -57,3 +57,7 @@ Integration tests skip themselves when PostgreSQL with pgvector or a Temporal se
 - Commit, push, or delete files unless the user asks.
 - Add a dependency without adding it to the right optional group in `pyproject.toml`.
 - Call real Microsoft, Google or model endpoints from tests.
+- Every Docker and docker compose command must pass the project name `aiplane` explicitly (`docker compose -p aiplane ...`).
+- Never run `--remove-orphans`, `docker system prune`, `docker volume prune` or `docker container prune`.
+- Never stop, remove or recreate a container that does not belong to this project.
+- Plain `docker run` / `docker build` take no `-p` project: add `--label com.docker.compose.project=aiplane` and prefix the `--name` or `-t` value with `aiplane-`.
