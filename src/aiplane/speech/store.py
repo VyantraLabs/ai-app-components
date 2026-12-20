@@ -20,15 +20,31 @@ def segment_id(
 
 class SegmentStore(Protocol):
     async def upsert(self, segment: Segment) -> bool:
-        """Insert or replace by segment_id. True when the stored row is new or changed."""
+        """Insert or replace by segment_id. An excluded row stays excluded.
+        True when the row is new or changed and is primary."""
         ...
 
     async def list(self, tenant_id: str, session_id: str, pass_: str | None = None) -> list[Segment]: ...
+    async def get(self, tenant_id: str, session_id: str, segment_id: str) -> Segment | None: ...
     async def delete_pass(self, tenant_id: str, session_id: str, pass_: str) -> None: ...
     async def last_acked_offset_ms(self, tenant_id: str, session_id: str) -> int: ...
     async def ack_offset(self, tenant_id: str, session_id: str, offset_ms: int) -> None: ...
     async def set_group_name(self, tenant_id: str, session_id: str, group: str, speaker_id: str) -> None: ...
     async def group_names(self, tenant_id: str, session_id: str) -> dict[str, str]: ...
+    async def add_span(self, tenant_id: str, session_id: str, start_ms: int, end_ms: int | None) -> None: ...
+
+    async def close_span(self, tenant_id: str, session_id: str, end_ms: int) -> int | None:
+        """End the open span. Returns its start, or None when no span was open."""
+        ...
+
+    async def excluded_spans(self, tenant_id: str, session_id: str) -> list[tuple[int, int | None]]: ...
+
+    async def exclude_overlapping(
+        self, tenant_id: str, session_id: str, start_ms: int, end_ms: int
+    ) -> list[Segment]:
+        """Mark every segment of both passes that `ExcludedSpans` would exclude for this span.
+        Returns all of them, also those already excluded, so a retry can publish them again."""
+        ...
 
 
 class InMemorySegmentStore:
@@ -36,12 +52,15 @@ class InMemorySegmentStore:
         self._rows: dict[tuple[str, str, str], Segment] = {}
         self._acked: dict[tuple[str, str], int] = {}
         self._names: dict[tuple[str, str], dict[str, str]] = {}
+        self._spans: dict[tuple[str, str], list[tuple[int, int | None]]] = {}
 
     async def upsert(self, segment: Segment) -> bool:
         key = (segment.tenant_id, segment.session_id, segment.segment_id)
-        changed = self._rows.get(key) != segment
+        old = self._rows.get(key)
+        if old is not None and old.source == "excluded":
+            segment = segment.model_copy(update={"source": "excluded"})
         self._rows[key] = segment
-        return changed
+        return old != segment and segment.source == "primary"
 
     async def list(self, tenant_id: str, session_id: str, pass_: str | None = None) -> list[Segment]:
         rows = [
@@ -50,6 +69,9 @@ class InMemorySegmentStore:
             if t == tenant_id and sess == session_id and (pass_ is None or s.pass_ == pass_)
         ]
         return sorted(rows, key=lambda s: (s.start_ms, s.segment_id))
+
+    async def get(self, tenant_id: str, session_id: str, segment_id: str) -> Segment | None:
+        return self._rows.get((tenant_id, session_id, segment_id))
 
     async def delete_pass(self, tenant_id: str, session_id: str, pass_: str) -> None:
         for key in [
@@ -69,3 +91,30 @@ class InMemorySegmentStore:
 
     async def group_names(self, tenant_id: str, session_id: str) -> dict[str, str]:
         return dict(self._names.get((tenant_id, session_id), {}))
+
+    async def add_span(self, tenant_id: str, session_id: str, start_ms: int, end_ms: int | None) -> None:
+        self._spans.setdefault((tenant_id, session_id), []).append((start_ms, end_ms))
+
+    async def close_span(self, tenant_id: str, session_id: str, end_ms: int) -> int | None:
+        rows = self._spans.get((tenant_id, session_id), [])
+        open_starts = [start for start, end in rows if end is None]
+        rows[:] = [(start, end_ms if end is None else end) for start, end in rows]
+        return min(open_starts, default=None)
+
+    async def excluded_spans(self, tenant_id: str, session_id: str) -> list[tuple[int, int | None]]:
+        return list(self._spans.get((tenant_id, session_id), []))
+
+    async def exclude_overlapping(
+        self, tenant_id: str, session_id: str, start_ms: int, end_ms: int
+    ) -> list[Segment]:
+        if end_ms <= start_ms:
+            return []
+        taken = []
+        for s in await self.list(tenant_id, session_id):
+            if s.start_ms < end_ms and (
+                s.end_ms > start_ms or (s.end_ms <= s.start_ms and s.start_ms >= start_ms)
+            ):
+                row = s.model_copy(update={"source": "excluded"})
+                self._rows[(tenant_id, session_id, s.segment_id)] = row
+                taken.append(row)
+        return taken

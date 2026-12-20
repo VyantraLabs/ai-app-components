@@ -98,6 +98,22 @@ async def test_transcripts_read_only_the_corrected_pass(dev_settings):
     assert [s.segment_id for s in segments] == ["b"]
 
 
+async def test_transcript_evidence_drops_a_recalled_segment():
+    from aiplane.core.models import Segment
+    from aiplane.genflow.evidence import TranscriptEvidence
+    from aiplane.genflow.ports import EvidenceRequest, WorkItem
+    from aiplane.speech.store import InMemorySegmentStore
+
+    store = InMemorySegmentStore()
+    for seg_id, start in (("kept", 0), ("recalled", 1000)):
+        await store.upsert(Segment(segment_id=seg_id, tenant_id="t1", session_id="s1", start_ms=start,
+                                   end_ms=start + 500, text=seg_id, pass_="corrected"))
+    await store.exclude_overlapping("t1", "s1", 1000, 2000)
+    passages = await TranscriptEvidence(SegmentTranscripts(store)).evidence(
+        EvidenceRequest(tenant_id="t1", session_id="s1", item=WorkItem()))
+    assert [p.chunk_id for p in passages] == ["kept"]
+
+
 async def test_build_passes_the_pool_queues_and_concurrency_to_the_genflow_workers(dev_settings, monkeypatch):
     calls = []
     monkeypatch.setattr(

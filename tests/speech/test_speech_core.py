@@ -22,7 +22,7 @@ def test_span_overlap_maths():
     sp.add(1000, 2000, "reply")
     assert sp.excluded(1000, 2000)
     assert sp.excluded(1200, 2400)       # 800/1200 inside
-    assert not sp.excluded(1500, 2500)   # exactly 50%: not more than the fraction
+    assert sp.excluded(1500, 2500)       # half inside: any overlap excludes
     assert not sp.excluded(3000, 4000)
     assert sp.excluded(1500, 1500)       # zero-length segment inside the span
 
@@ -32,7 +32,7 @@ def test_overlapping_spans_are_merged_not_double_counted():
     sp.add(0, 600, "reply")
     sp.add(400, 1000, "reply")
     assert sp.excluded(0, 1000)
-    assert not sp.excluded(900, 2000)
+    assert sp.excluded(900, 2000)
 
 
 def test_open_ended_span():
@@ -55,6 +55,23 @@ def test_the_reason_of_the_span_covering_most_of_the_segment_is_returned():
     sp.open(5000, "off_record")
     sp.open(6000, "reply")  # closes the earlier one under its own reason
     assert sp.excluded(5000, 6000) == "off_record" and sp.excluded(6000, 7000) == "reply"
+
+
+@pytest.mark.parametrize(("start", "end", "hit"), [
+    (1900, 5000, True), (1999, 3000, True), (2000, 3000, False), (0, 1000, False),
+])
+def test_any_overlap_excludes_and_touching_an_edge_does_not(start, end, hit):
+    sp = ExcludedSpans()
+    sp.add(1000, 2000, "reply")
+    assert (sp.excluded(start, end) is not None) is hit
+
+
+def test_a_restored_row_without_an_end_excludes_everything_after_it():
+    sp = ExcludedSpans(max_open_ms=5000)
+    sp.restore([(0, 100), (10_000, None)])
+    assert sp.excluded(50, 60) is not None
+    assert sp.excluded(100, 10_000) is None
+    assert sp.excluded(3_600_000, 3_601_000) is not None
 
 
 async def test_voice_match_threshold_and_margin():

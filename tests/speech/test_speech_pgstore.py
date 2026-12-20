@@ -9,8 +9,13 @@ import pytest
 from cryptography.fernet import Fernet
 from support.tenant_backstop import assert_tenant_backstop, shared_connection_factory
 
+from aiplane.core.bus import InMemoryBus
 from aiplane.core.models import Segment
+from aiplane.realtime import InMemoryPublisher
+from aiplane.speech.engine import EngineResult, FakeSpeechEngine
 from aiplane.speech.pgstore import PostgresSegmentStore, PostgresVoiceStore
+from aiplane.speech.pipeline import LiveTranscriber
+from aiplane.speech.spans import ExcludedSpans
 from aiplane.speech.store import InMemorySegmentStore, segment_id
 from aiplane.speech.voices import InMemoryVoiceStore, VoiceRegistry
 
@@ -124,6 +129,87 @@ async def test_segments_offsets_and_names_are_tenant_isolated(segments, tenant):
     assert await segments.group_names(other, "s1") == {}
 
 
+async def test_upsert_never_turns_an_excluded_row_back_into_primary(segments, tenant):
+    first = seg(tenant, 0)
+    assert await segments.upsert(first) is True
+    excluded = first.model_copy(update={"source": "excluded"})
+    assert await segments.upsert(excluded) is False  # changed, but not primary
+    assert await segments.upsert(first) is False
+    assert await segments.upsert(first.model_copy(update={"text": "revised"})) is False
+    assert [(s.source, s.text) for s in await segments.list(tenant, "s1")] == [("excluded", "revised")]
+
+
+async def test_exclude_overlapping_marks_both_passes_of_that_session_only(segments, tenant):
+    other = tenant + "-b"
+    for s in (seg(tenant, 1000), seg(tenant, 1100, "corrected"), seg(tenant, 5000),
+              seg(tenant, 1000, session="s2"), seg(other, 1000)):
+        await segments.upsert(s)
+    taken = await segments.exclude_overlapping(tenant, "s1", 900, 1200)
+    assert [(s.start_ms, s.pass_, s.source) for s in taken] == [
+        (1000, "live", "excluded"), (1100, "corrected", "excluded"),
+    ]
+    assert await segments.exclude_overlapping(tenant, "s1", 900, 1200) == taken  # a retry gets them again
+    assert [s.source for s in await segments.list(tenant, "s1")] == ["excluded", "excluded", "primary"]
+    assert [s.source for s in await segments.list(tenant, "s2")] == ["primary"]
+    assert [s.source for s in await segments.list(other, "s1")] == ["primary"]
+
+
+@pytest.mark.parametrize("span", [(1000, 2000), (1000, 1000), (2000, 1000)])
+async def test_exclude_overlapping_agrees_with_excluded_spans(segments, tenant, span):
+    times = [(1000, 1000), (999, 999), (2000, 2000), (1500, 1500), (0, 1000), (2000, 3000), (1000, 2000),
+             (1200, 1800), (999, 1001), (1999, 2001), (500, 2500), (1500, 1200), (500, 400), (2100, 1500)]
+    for i, (start, end) in enumerate(times):
+        await segments.upsert(seg(tenant, start, end_ms=end).model_copy(update={"segment_id": f"s{i}"}))
+    spans = ExcludedSpans()
+    spans.add(*span, "reply")
+    taken = await segments.exclude_overlapping(tenant, "s1", *span)
+    assert {s.segment_id for s in taken} == {
+        f"s{i}" for i, t in enumerate(times) if spans.excluded(*t) is not None
+    }
+
+
+async def test_excluded_spans_round_trip_close_and_tenant_isolation(segments, tenant):
+    other = tenant + "-b"
+    assert await segments.close_span(tenant, "s1", 10) is None
+    await segments.add_span(tenant, "s1", 100, 200)
+    await segments.add_span(tenant, "s1", 500, None)
+    await segments.add_span(tenant, "s2", 600, None)
+    await segments.add_span(other, "s1", 700, None)
+    assert sorted(await segments.excluded_spans(tenant, "s1")) == [(100, 200), (500, None)]
+    assert await segments.close_span(tenant, "s1", 900) == 500
+    assert await segments.close_span(tenant, "s1", 950) is None
+    assert sorted(await segments.excluded_spans(tenant, "s1")) == [(100, 200), (500, 900)]
+    assert await segments.excluded_spans(tenant, "s2") == [(600, None)]
+    assert await segments.excluded_spans(other, "s1") == [(700, None)]
+
+
+async def test_replaying_a_recalled_offset_returns_an_excluded_segment(segments, tenant):
+    pub, bus = InMemoryPublisher(), InMemoryBus()
+    lt = LiveTranscriber(FakeSpeechEngine([]), ExcludedSpans(), VoiceRegistry(), segments, pub, bus)
+
+    async def say(end_ms):
+        return await lt.handle_result(tenant, "s1", EngineResult(text="words", start_ms=0, end_ms=end_ms))
+
+    await say(2000)
+    assert (await say(2000)).source == "primary"  # an unchanged replay of a shown segment
+    await lt.exclude(tenant, "s1", 1500, 1600, "reply")
+    pub.messages.clear()
+    published = len(bus.published)
+    for end_ms in (1000, 1000):  # same id, no longer overlapping: changed, then unchanged
+        returned = await say(end_ms)
+        assert [returned] == await segments.list(tenant, "s1")
+        assert returned.source == "excluded"
+    assert pub.messages == [] and len(bus.published) == published
+
+
+async def test_get_returns_one_row_of_that_tenant_and_session(segments, tenant):
+    row = seg(tenant, 0)
+    await segments.upsert(row)
+    assert await segments.get(tenant, "s1", row.segment_id) == row
+    assert await segments.get(tenant + "-b", "s1", row.segment_id) is None
+    assert await segments.get(tenant, "s2", row.segment_id) is None
+
+
 async def test_voice_put_replaces_and_all_is_per_tenant(voices, tenant):
     await voices.put(tenant, "alice", [0.1, 0.2, 0.3])
     await voices.put(tenant, "alice", [0.4, 0.5, 0.6])
@@ -172,10 +258,11 @@ async def test_row_level_security_hides_other_tenants_from_the_application_role(
         await segments.upsert(seg(t, 0))
         await segments.ack_offset(t, "s1", 10)
         await segments.set_group_name(t, "s1", "g1", "alice")
+        await segments.add_span(t, "s1", 0, None)
         await voices.put(t, "alice", [0.1])
     async with await psycopg.AsyncConnection.connect(pg_speech) as conn:
         assert (await (await conn.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")).fetchone()) == (False,)
-        for table in ("ai_segments", "ai_voice_groups", "ai_session_offsets", "ai_voice_prints"):
+        for table in ("ai_segments", "ai_voice_groups", "ai_session_offsets", "ai_voice_prints", "ai_excluded_spans"):
             assert (await (await conn.execute(f"SELECT count(*) FROM {table}")).fetchone())[0] == 0
             await conn.execute("SELECT set_config('aiplane.tenant_id', %s, false)", (tenant,))
             assert await (await conn.execute(f"SELECT DISTINCT tenant_id FROM {table}")).fetchall() == [(tenant,)]
@@ -190,6 +277,7 @@ async def assert_foreign_tenant_writes_refused(conninfo, tenant, other):
         "ai_voice_groups": "INSERT INTO ai_voice_groups (tenant_id, session_id, group_id, speaker_id) VALUES (%s, 's', 'g', 'a')",
         "ai_session_offsets": "INSERT INTO ai_session_offsets (tenant_id, session_id, acked_offset_ms) VALUES (%s, 's', 1)",
         "ai_voice_prints": "INSERT INTO ai_voice_prints (tenant_id, speaker_id, embedding_enc) VALUES (%s, 'a', ''::bytea)",
+        "ai_excluded_spans": "INSERT INTO ai_excluded_spans (tenant_id, session_id, start_ms) VALUES (%s, 's', 1)",
     }
     async with await psycopg.AsyncConnection.connect(conninfo) as conn:
         await conn.execute("SELECT set_config('aiplane.tenant_id', %s, false)", (tenant,))
@@ -207,10 +295,11 @@ async def test_a_pooled_connection_that_sets_no_tenant_sees_and_writes_nothing(p
         await PostgresSegmentStore(connection_factory=factory).upsert(seg(tenant, 0))
         await PostgresSegmentStore(connection_factory=factory).ack_offset(tenant, "s1", 5)
         await PostgresSegmentStore(connection_factory=factory).set_group_name(tenant, "s1", "g1", "alice")
+        await PostgresSegmentStore(connection_factory=factory).add_span(tenant, "s1", 0, 5)
         await PostgresVoiceStore(KEY, connection_factory=factory).put(tenant, "alice", [0.1])
         await assert_tenant_backstop(
             conn,
-            ["ai_segments", "ai_voice_groups", "ai_session_offsets", "ai_voice_prints"],
+            ["ai_segments", "ai_voice_groups", "ai_session_offsets", "ai_voice_prints", "ai_excluded_spans"],
             "INSERT INTO ai_session_offsets (tenant_id, session_id, acked_offset_ms) VALUES ('', 's', 1)",
         )
 

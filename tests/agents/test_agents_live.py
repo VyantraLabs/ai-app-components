@@ -110,6 +110,70 @@ async def test_debounce_in_flight_budget_and_assistant(cfg):
     assert shifted is None and t3._state[("t1", "s1")].buffer == []
 
 
+async def test_a_retraction_empties_the_buffer_so_the_text_is_never_embedded(cfg):
+    t, _ = trig(cfg, window=2, min_interval_s=0)
+    embedded = []
+    orig = t.llm.embed
+
+    async def recording(texts, model, **kw):
+        embedded.extend(texts)
+        return await orig(texts, model, **kw)
+
+    t.llm.embed = recording
+    await t.on_segments("t1", "s1", [seg("SECRET words")])
+    await t.on_segments("t1", "s1", [seg("", "excluded")])
+    await t.on_segments("t1", "s1", [seg("capital ratio"), seg("capital buffer")])
+    assert embedded == ["capital ratio capital buffer"]
+
+
+async def test_a_retraction_forgets_the_topic_it_compared_against(cfg):
+    t, _ = trig(cfg, window=2, min_interval_s=0)
+    await t.on_segments("t1", "s1", [seg("capital ratio buffer"), seg("capital ratio stress")])
+    await t.on_segments("t1", "s1", [seg("", "excluded")])
+    assert await t.on_segments("t1", "s1", [seg("cyber incident phishing"), seg("cyber breach response")]) is None
+
+
+async def test_a_retraction_during_the_embedding_call_drops_the_trigger(cfg):
+    t, _ = trig(cfg, window=2, min_interval_s=0)
+    await t.on_segments("t1", "s1", [seg("capital ratio buffer"), seg("capital ratio stress")])
+    orig = t.llm.embed
+
+    async def retracting(texts, model, **kw):
+        await t.on_segments("t1", "s1", [seg("", "excluded")])
+        return await orig(texts, model, **kw)
+
+    t.llm.embed = retracting
+    assert await t.on_segments("t1", "s1", [seg("cyber incident phishing"), seg("cyber breach response")]) is None
+
+
+@pytest.mark.parametrize("during_call", [False, True])
+async def test_an_insight_built_from_retracted_speech_is_not_sent(cfg, during_call):
+    t, _ = trig(cfg, window=2, min_interval_s=0)
+    await t.on_segments("t1", "s1", [seg("capital ratio buffer"), seg("capital ratio stress")])
+    fired = await t.on_segments("t1", "s1", [seg("cyber incident phishing"), seg("cyber breach response")])
+    sent = []
+
+    class Retracting(FakeRetriever):
+        async def search(self, request):
+            if during_call:
+                await t.on_segments("t1", "s1", [seg("", "excluded")])
+            return await super().search(request)
+
+    async def publish(suffix, type, payload):
+        sent.append((type, payload.get("reason")))
+
+    retriever = Retracting([passage(1)])
+    llm = FakeLLM(lambda m, model, schema: {"insights": []})
+    gen = LiveInsightGenerator(
+        ModelCaller(llm, InMemoryTokenLimiter(), cfg), retriever, t, publish, sessions=room("u1"))
+    if not during_call:
+        await t.on_segments("t1", "s1", [seg("", "excluded")])
+    assert await gen.run(fired, ID, LiveContext()) is None
+    assert sent == [("insight.skipped", "speech_retracted")]
+    if not during_call:
+        assert retriever.requests == [] and llm.calls == []
+
+
 async def test_live_insight_one_retrieval_one_small_call_and_cached_per_topic(cfg):
     llm = FakeLLM(lambda m, model, schema: {"insights": [
         {"title": "T", "body": "B", "severity": "low", "citation_ids": ["E1", "E7"]}]})

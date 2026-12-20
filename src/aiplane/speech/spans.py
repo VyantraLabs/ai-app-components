@@ -5,10 +5,11 @@ happen and consulted for every transcript segment. The reason is not stored.
 """
 from __future__ import annotations
 
+import sys
+
 
 class ExcludedSpans:
-    def __init__(self, min_overlap: float = 0.5, max_open_ms: int = 30_000):
-        self.min_overlap = min_overlap
+    def __init__(self, max_open_ms: int = 30_000):
         self.max_open_ms = max_open_ms
         self._closed: list[tuple[int, int, str]] = []
         self._open: tuple[int, str] | None = None
@@ -29,10 +30,15 @@ class ExcludedSpans:
             self._open = None
             self.add(start, end_ms, reason)
 
-    def excluded(self, start_ms: int, end_ms: int) -> str | None:
-        """A reason when more than `min_overlap` of the segment lies inside spans, else None.
+    def restore(self, rows: list[tuple[int, int | None]]) -> None:
+        """Saved spans. One without an end covers everything after its start."""
+        for start_ms, end_ms in rows:
+            self.add(start_ms, sys.maxsize if end_ms is None else end_ms, "excluded")
 
-        Overlapping spans are not counted twice. The reason is the one covering most of the segment.
+    def excluded(self, start_ms: int, end_ms: int) -> str | None:
+        """A reason when any part of the segment lies inside a span, else None.
+
+        Touching an edge is not inside. The reason is the one covering most of the segment.
         """
         spans = list(self._closed)
         if self._open is not None:
@@ -40,15 +46,10 @@ class ExcludedSpans:
             spans.append((start, start + self.max_open_ms, reason))
         if end_ms <= start_ms:
             return next((r for s, e, r in spans if s <= start_ms < e), None)
-        covered, reached = 0, start_ms
         by_reason: dict[str, int] = {}
         for s, e, reason in sorted(spans):
             overlap = min(e, end_ms) - max(s, start_ms)
             if overlap <= 0:
                 continue
             by_reason[reason] = by_reason.get(reason, 0) + overlap
-            covered += max(0, min(e, end_ms) - max(s, reached))
-            reached = max(reached, min(e, end_ms))
-        if covered / (end_ms - start_ms) <= self.min_overlap:
-            return None
-        return max(by_reason, key=by_reason.__getitem__)
+        return max(by_reason, key=by_reason.__getitem__, default=None)

@@ -66,18 +66,36 @@ _SEGMENT_COLUMNS = (
     "pass_", "start_ms", "end_ms", "text", "language", "voice_group_id", "speaker_id",
     "confidence", "is_final", "source",
 )
+# an excluded row never becomes primary again
+_NEW = [
+    "CASE WHEN ai_segments.source = 'excluded' THEN 'excluded' ELSE EXCLUDED.source END"
+    if c == "source" else f"EXCLUDED.{c}"
+    for c in _SEGMENT_COLUMNS
+]
 _UPSERT_SEGMENT = (
     "INSERT INTO ai_segments (tenant_id, session_id, segment_id, "
     + ", ".join(_SEGMENT_COLUMNS)
     + ") VALUES (%s, %s, %s, "
     + ", ".join(["%s"] * len(_SEGMENT_COLUMNS))
     + ") ON CONFLICT (tenant_id, session_id, segment_id) DO UPDATE SET "
-    + ", ".join(f"{c} = EXCLUDED.{c}" for c in _SEGMENT_COLUMNS)
+    + ", ".join(f"{c} = {new}" for c, new in zip(_SEGMENT_COLUMNS, _NEW, strict=True))
     # No row comes back when the stored segment is identical, which is how "changed" is known.
     + " WHERE (" + ", ".join(f"ai_segments.{c}" for c in _SEGMENT_COLUMNS) + ")"
-    + " IS DISTINCT FROM (" + ", ".join(f"EXCLUDED.{c}" for c in _SEGMENT_COLUMNS) + ")"
-    + " RETURNING 1"
+    + " IS DISTINCT FROM (" + ", ".join(_NEW) + ")"
+    + " RETURNING source = 'primary'"
 )
+_SELECT_COLUMNS = (
+    "segment_id, tenant_id, session_id, start_ms, end_ms, text, language, voice_group_id,"
+    " speaker_id, confidence, is_final, pass_, source"
+)
+
+
+def _segment(r: Sequence[Any]) -> Segment:
+    return Segment(
+        segment_id=r[0], tenant_id=r[1], session_id=r[2], start_ms=r[3], end_ms=r[4], text=r[5],
+        language=r[6], voice_group_id=r[7], speaker_id=r[8], confidence=r[9], is_final=r[10],
+        pass_=r[11], source=r[12],
+    )
 
 
 class PostgresSegmentStore(_Postgres):
@@ -94,26 +112,29 @@ class PostgresSegmentStore(_Postgres):
                     s.language, s.voice_group_id, s.speaker_id, s.confidence, s.is_final, s.source,
                 ),
             )
-            return await cur.fetchone() is not None
+            row = await cur.fetchone()
+        return row is not None and row[0]
 
     async def list(self, tenant_id: str, session_id: str, pass_: str | None = None) -> list[Segment]:
         async with self._tx(tenant_id) as conn:
             cur = await conn.execute(
-                "SELECT segment_id, tenant_id, session_id, start_ms, end_ms, text, language, voice_group_id,"
-                " speaker_id, confidence, is_final, pass_, source FROM ai_segments"
+                f"SELECT {_SELECT_COLUMNS} FROM ai_segments"
                 " WHERE tenant_id = %s AND session_id = %s AND (%s::text IS NULL OR pass_ = %s)"
                 ' ORDER BY start_ms, segment_id COLLATE "C"',
                 (tenant_id, session_id, pass_, pass_),
             )
             rows = await cur.fetchall()
-        return [
-            Segment(
-                segment_id=r[0], tenant_id=r[1], session_id=r[2], start_ms=r[3], end_ms=r[4], text=r[5],
-                language=r[6], voice_group_id=r[7], speaker_id=r[8], confidence=r[9], is_final=r[10],
-                pass_=r[11], source=r[12],
+        return [_segment(r) for r in rows]
+
+    async def get(self, tenant_id: str, session_id: str, segment_id: str) -> Segment | None:
+        async with self._tx(tenant_id) as conn:
+            cur = await conn.execute(
+                f"SELECT {_SELECT_COLUMNS} FROM ai_segments"
+                " WHERE tenant_id = %s AND session_id = %s AND segment_id = %s",
+                (tenant_id, session_id, segment_id),
             )
-            for r in rows
-        ]
+            row = await cur.fetchone()
+        return None if row is None else _segment(row)
 
     async def delete_pass(self, tenant_id: str, session_id: str, pass_: str) -> None:
         async with self._tx(tenant_id) as conn:
@@ -155,6 +176,46 @@ class PostgresSegmentStore(_Postgres):
                 (tenant_id, session_id),
             )
             return dict(await cur.fetchall())
+
+    async def add_span(self, tenant_id: str, session_id: str, start_ms: int, end_ms: int | None) -> None:
+        async with self._tx(tenant_id) as conn:
+            await conn.execute(
+                "INSERT INTO ai_excluded_spans (tenant_id, session_id, start_ms, end_ms) VALUES (%s, %s, %s, %s)",
+                (tenant_id, session_id, start_ms, end_ms),
+            )
+
+    async def close_span(self, tenant_id: str, session_id: str, end_ms: int) -> int | None:
+        async with self._tx(tenant_id) as conn:
+            cur = await conn.execute(
+                "UPDATE ai_excluded_spans SET end_ms = %s"
+                " WHERE tenant_id = %s AND session_id = %s AND end_ms IS NULL RETURNING start_ms",
+                (end_ms, tenant_id, session_id),
+            )
+            return min((r[0] for r in await cur.fetchall()), default=None)
+
+    async def excluded_spans(self, tenant_id: str, session_id: str) -> list[tuple[int, int | None]]:
+        async with self._tx(tenant_id) as conn:
+            cur = await conn.execute(
+                "SELECT start_ms, end_ms FROM ai_excluded_spans WHERE tenant_id = %s AND session_id = %s",
+                (tenant_id, session_id),
+            )
+            return [(r[0], r[1]) for r in await cur.fetchall()]
+
+    async def exclude_overlapping(
+        self, tenant_id: str, session_id: str, start_ms: int, end_ms: int
+    ) -> list[Segment]:
+        if end_ms <= start_ms:
+            return []
+        async with self._tx(tenant_id) as conn:
+            cur = await conn.execute(
+                "UPDATE ai_segments SET source = 'excluded'"
+                " WHERE tenant_id = %s AND session_id = %s AND start_ms < %s"
+                " AND (end_ms > %s OR (end_ms <= start_ms AND start_ms >= %s))"
+                f" RETURNING {_SELECT_COLUMNS}",
+                (tenant_id, session_id, end_ms, start_ms, start_ms),
+            )
+            rows = await cur.fetchall()
+        return sorted(map(_segment, rows), key=lambda s: (s.start_ms, s.segment_id))
 
 
 class PostgresVoiceStore(_Postgres):

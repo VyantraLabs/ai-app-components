@@ -1,5 +1,5 @@
--- aiplane speech schema: transcript segments, voice group names, resume offsets and enrolled
--- voice prints. Row-level security as in retrieval/schema.sql. ai_voice_prints holds biometric
+-- aiplane speech schema: transcript segments, voice group names, resume offsets, excluded time
+-- spans (never why) and enrolled voice prints. Row-level security as in retrieval/schema.sql. ai_voice_prints holds biometric
 -- data and only ever the Fernet ciphertext of the embedding.
 CREATE TABLE IF NOT EXISTS ai_segments (
     tenant_id      text NOT NULL,
@@ -41,13 +41,22 @@ CREATE TABLE IF NOT EXISTS ai_voice_prints (
     PRIMARY KEY (tenant_id, speaker_id)
 );
 
+CREATE TABLE IF NOT EXISTS ai_excluded_spans (
+    tenant_id  text NOT NULL,
+    session_id text NOT NULL,
+    start_ms   bigint NOT NULL,
+    end_ms     bigint,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ai_excluded_spans_session ON ai_excluded_spans (tenant_id, session_id);
+
 -- After a transaction-local set_config PostgreSQL leaves the setting as '' (not NULL) for the
 -- rest of the session. The policy maps '' to NULL, which matches no row, and the CHECK refuses
 -- a stored empty tenant id, so a pooled connection that sets no tenant sees and writes nothing.
 DO $$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['ai_segments', 'ai_voice_groups', 'ai_session_offsets', 'ai_voice_prints'] LOOP
+    FOREACH t IN ARRAY ARRAY['ai_segments', 'ai_voice_groups', 'ai_session_offsets', 'ai_voice_prints', 'ai_excluded_spans'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
