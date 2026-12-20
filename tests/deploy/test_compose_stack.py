@@ -232,3 +232,14 @@ async def test_a_user_id_with_no_user_channel_still_gets_the_session_channels(pu
         await subscribe(client, identity, channels[0])
         await publisher.publish(channels[0], "smoke", {})
         assert (await client.publication())["channel"] == channels[0]
+
+
+@pytest.mark.integration
+async def test_history_remove_empties_a_durable_channels_history(publisher):
+    identity = someone(["member"])
+    channel = f"durable:{identity.tenant_id}.{identity.session_id}.transcript"
+    await publisher.publish(channel, "segment", {"n": 1})
+    await publisher.history_remove(channel)
+    async with connected(identity) as client:
+        result = await subscribe(client, identity, channel, recover=True, epoch="", offset=0)
+    assert result.get("publications", []) == []

@@ -185,7 +185,7 @@ async def test_excluded_spans_round_trip_close_and_tenant_isolation(segments, te
 
 async def test_replaying_a_recalled_offset_returns_an_excluded_segment(segments, tenant):
     pub, bus = InMemoryPublisher(), InMemoryBus()
-    lt = LiveTranscriber(FakeSpeechEngine([]), ExcludedSpans(), VoiceRegistry(), segments, pub, bus)
+    lt = LiveTranscriber(FakeSpeechEngine([]), ExcludedSpans(), VoiceRegistry(), segments, pub, bus, hold_s=0)
 
     async def say(end_ms):
         return await lt.handle_result(tenant, "s1", EngineResult(text="words", start_ms=0, end_ms=end_ms))

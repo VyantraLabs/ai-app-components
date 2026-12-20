@@ -19,7 +19,7 @@ from aiplane.speech import (
 
 def make(store=None, **kw):
     pub, store, bus = InMemoryPublisher(), store or InMemorySegmentStore(), InMemoryBus()
-    lt = LiveTranscriber(FakeSpeechEngine([]), ExcludedSpans(**kw), VoiceRegistry(), store, pub, bus)
+    lt = LiveTranscriber(FakeSpeechEngine([]), ExcludedSpans(**kw), VoiceRegistry(), store, pub, bus, hold_s=0)
     return lt, pub, store, bus
 
 
@@ -28,7 +28,9 @@ def final(text, start, end):
 
 
 async def say(lt, text, start, end, session="s1", **kw):
-    return await lt.handle_result("t1", session, final(text, start, end), **kw)
+    seg = await lt.handle_result("t1", session, final(text, start, end), **kw)
+    await lt.flush()
+    return seg
 
 
 def sent(pub, type):
@@ -89,7 +91,7 @@ async def test_replaying_a_recalled_offset_does_not_publish_it_again():
     assert [s.source for s in await store.list("t1", "s1")] == ["excluded"]
 
 
-async def test_exclude_during_an_in_flight_final_still_ends_with_a_retraction():
+async def test_exclude_during_an_in_flight_final_stops_its_publish_and_retracts():
     class Slow(InMemorySegmentStore):
         def __init__(self):
             super().__init__()
@@ -110,7 +112,7 @@ async def test_exclude_during_an_in_flight_final_still_ends_with_a_retraction():
     store.release.set()
     await speaking
     assert len(await excluding) == 1
-    assert [m.type for m in pub.messages] == ["segment", "caption.retracted", "segment.retracted"]
+    assert [m.type for m in pub.messages] == ["caption.retracted", "segment.retracted"]  # held, never shown
 
 
 async def test_a_transcriber_serves_one_session():
@@ -404,7 +406,7 @@ class Overtaken(InMemoryPublisher):
 def two_processes():
     pub, store, bus = Overtaken(), InMemorySegmentStore(), InMemoryBus()
     worker, host = (
-        LiveTranscriber(FakeSpeechEngine([]), ExcludedSpans(), VoiceRegistry(), store, pub, bus)
+        LiveTranscriber(FakeSpeechEngine([]), ExcludedSpans(), VoiceRegistry(), store, pub, bus, hold_s=0)
         for _ in range(2)
     )
     pub.other = host
@@ -419,7 +421,7 @@ async def test_a_final_overtaken_by_another_process_is_retracted_after_it(fail):
         with pytest.raises(ConnectionError):
             await say(worker, "secret", 0, 1000)
     else:
-        assert (await say(worker, "secret", 0, 1000)).source == "excluded"
+        await say(worker, "secret", 0, 1000)
     durable = [m.type for m in pub.messages if m.channel.startswith("durable:")]
     assert durable[-2:] == ["segment", "segment.retracted"]
     assert bus.published[-1][1]["source"] == "excluded" and bus.published[-1][1]["text"] == ""

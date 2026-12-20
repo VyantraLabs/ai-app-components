@@ -55,6 +55,32 @@ Two types take back excluded speech (see `docs/SPEECH.md`), and clients must hon
 5. Never publish from the client. Client commands: client -> host API (authorised, validated) -> host publishes
    to `durable:{tenant}.{session}.{suffix}` -> all clients, including the sender, update from the published event.
 
+## Transcript
+
+`GET /v1/sessions/{session_id}/transcript` on the job API returns `{"segments": [...]}`: the live, primary
+segments no saved span covers, as `Segment` JSON (`pass` by alias), unpaged. It needs a bearer token; the tenant
+comes from the token. Answers: 401 no or bad token; 403 `not_a_session_member`, or 403 when the caller's roles give
+no `transcript` channel under the role policy; 503 the membership check failed (try again). It is mounted only
+when PostgreSQL is configured.
+
+Client steps:
+
+1. Subscribe to the transcript channel first, then fetch the transcript.
+2. Apply live messages on top of the fetched list, de-duplicating by `segment_id`.
+3. Once a `segment_id` is retracted, keep it removed, even if a `segment` for it arrives later.
+4. On `segment.retracted`, remove the segment locally; do not refetch.
+5. After a recall the host clears the channel history, so a reconnecting client usually gets `recovered: false`:
+   refetch the transcript.
+6. Final segments arrive about 2 s after they are spoken (the hold). Interim captions are not held.
+7. A refetch inside that 2 s hold can show a segment that is retracted a moment later (see step 3).
+8. The endpoint returns the whole live transcript, unpaged.
+
+Server side: `RealtimePublisher.history_remove(channel)` calls Centrifugo's `history_remove` (one field,
+`channel`; the stream position is kept, so offsets do not restart) and `clear_history(tenant_id, session_id, suffix)`
+does it for a session's durable channel. Any JetStream stream a deployment adds over `ai.*.session.*.transcript` must
+have `max_age` 600 s or less, so a retracted segment does not outlive the recall; aiplane creates none (core NATS
+keeps nothing).
+
 ## Envoy route notes
 
 - Allow the WebSocket upgrade on the Centrifugo route (`upgrade_configs: [{upgrade_type: websocket}]`).
@@ -78,6 +104,7 @@ outage you want recovery to cover.
 - https://centrifugal.dev/docs/server/channels (`history_size`, `history_ttl`, `force_recovery`, `force_positioning`, `allow_*` options)
 - https://centrifugal.dev/docs/server/engines (`engine.type`, `engine.redis.address`)
 - https://centrifugal.dev/docs/server/server_api (`POST /api/publish`, `X-API-Key`, `idempotency_key`, errors with HTTP 200)
+- https://centrifugal.dev/docs/server/server_api (`history_remove`: one field, `channel`; stream position is kept)
 - https://centrifugal.dev/docs/server/authentication (connection JWT claims)
 - https://centrifugal.dev/docs/server/channel_token_auth (subscription JWT claims `sub`, `channel`, `exp`)
 - https://centrifugal.dev/docs/server/channel_permissions (subscription authorisation order)
@@ -96,3 +123,9 @@ outage you want recovery to cover.
 - Compose: Redis, Temporal, Centrifugo and NATS are pinned by tag, MinIO by Chainguard digest, PostgreSQL stays on
   `pgvector/pgvector:pg16`. The NATS `-js`/`-m` flags come from general knowledge, not a doc page read here; the
   stack run exercises them.
+- `history_remove`: the HTTP path `/api/history_remove` was inferred from the API pattern of `/api/publish`, not
+  read from a doc page. `test_history_remove_empties_a_durable_channels_history` in `tests/deploy/test_compose_stack.py`
+  confirms it and skips without Centrifugo; it has not run.
+- The transcript route against a real PostgreSQL through `build_app` and the job API's `aiplane_job` role was not
+  run end to end; the route tests use the in-memory store, and the grant test only checks the role's privileges.
+- The JetStream `max_age` rule is advice for deployments that add a stream; nothing here checks it.

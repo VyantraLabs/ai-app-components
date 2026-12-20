@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Protocol
 
 from ..core.models import Segment, content_hash
+from .spans import ExcludedSpans
 
 
 def segment_id(
@@ -118,3 +119,14 @@ class InMemorySegmentStore:
                 self._rows[(tenant_id, session_id, s.segment_id)] = row
                 taken.append(row)
         return taken
+
+
+async def visible_segments(store: SegmentStore, tenant_id: str, session_id: str) -> list[Segment]:
+    """Live primary rows that no saved span covers: what a client may be shown now."""
+    spans = ExcludedSpans()
+    spans.restore(await store.excluded_spans(tenant_id, session_id))
+    return [
+        s
+        for s in await store.list(tenant_id, session_id, "live")
+        if s.source == "primary" and spans.excluded(s.start_ms, s.end_ms) is None
+    ]

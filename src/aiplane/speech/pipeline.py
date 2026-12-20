@@ -8,7 +8,9 @@ it covers, so what was already stored or shown is taken back.
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
+from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Protocol
@@ -21,6 +23,8 @@ from .spans import ExcludedSpans
 from .store import SegmentStore, segment_id
 from .voices import VoiceRegistry
 
+log = logging.getLogger(__name__)
+
 
 class SegmentPublisher(Protocol):
     async def publish_durable(
@@ -29,10 +33,18 @@ class SegmentPublisher(Protocol):
     async def publish_ephemeral(
         self, tenant_id: str, session_id: str, suffix: str, type: str, payload: dict[str, Any]
     ) -> None: ...
+    async def clear_history(self, tenant_id: str, session_id: str, suffix: str) -> None:
+        """Drop the stored history of the durable channel."""
+        ...
 
 
 class LiveTranscriber:
-    """One per session: it holds that session's excluded spans."""
+    """One per session: it holds that session's excluded spans.
+
+    A final is stored and its offset acknowledged when it is released, and published only after `hold_s`,
+    so a span found meanwhile stops it. `flush` waits for the held ones; `run` calls it. If the
+    task running the release is cancelled, held segments stay stored but unpublished.
+    """
 
     def __init__(
         self,
@@ -42,6 +54,8 @@ class LiveTranscriber:
         segment_store: SegmentStore,
         publish: SegmentPublisher,
         bus: EventBus,
+        *,
+        hold_s: float = 2.0,
     ):
         self.engine = engine
         self.spans = spans
@@ -49,6 +63,11 @@ class LiveTranscriber:
         self.store = segment_store
         self.publish = publish
         self.bus = bus
+        self.hold_s = hold_s
+        self._held: deque[tuple[float, Segment]] = deque()
+        self._release: asyncio.Task[None] | None = None
+        self._release_failure: Exception | None = None  # sticky: the offset must not pass the failed final
+        self._pending_ack = 0
         # results and exclusions take turns, so nothing is published after its retraction
         self._lock = asyncio.Lock()
         self._holder: asyncio.Task[Any] | None = None
@@ -141,12 +160,23 @@ class LiveTranscriber:
         taken = await self.store.exclude_overlapping(
             tenant_id, session_id, start_ms, sys.maxsize if end_ms is None else end_ms
         )
+        clear_failure = await self._clear_history(tenant_id, session_id) if taken else None
         await self.publish.publish_ephemeral(
             tenant_id, session_id, "captions", "caption.retracted", {"start_ms": start_ms, "end_ms": end_ms}
         )
         for seg in taken:
             await self._retract(seg)
+        if clear_failure is not None:
+            raise clear_failure  # the host repeats the call, which clears again
         return taken
+
+    async def _clear_history(self, tenant_id: str, session_id: str) -> Exception | None:
+        """Late joiners must not get retracted text from the channel history. Best effort."""
+        try:
+            await self.publish.clear_history(tenant_id, session_id, "transcript")
+        except Exception as exc:  # noqa: BLE001  retractions still go out; raised after them
+            return exc
+        return None
 
     async def _retract(self, seg: Segment) -> None:
         tenant_id, session_id = seg.tenant_id, seg.session_id
@@ -178,7 +208,10 @@ class LiveTranscriber:
                     tenant_id, session_id, result, language, track=track, speaker_id=speaker_id
                 )
         finally:
-            await self.engine.close(handle)
+            try:
+                await asyncio.shield(self.flush())  # one cancel of run() does not cut the release short; a second one does
+            finally:
+                await self.engine.close(handle)
 
     async def handle_result(
         self,
@@ -191,6 +224,7 @@ class LiveTranscriber:
         speaker_id: str | None = None,
     ) -> Segment | None:
         """`track` separates concurrent streams; `speaker_id` is the known owner of the track."""
+        self._raise_release_failure()
         async with self._turn(tenant_id, session_id):
             return await self._handle(tenant_id, session_id, result, language, track, speaker_id)
 
@@ -247,19 +281,83 @@ class LiveTranscriber:
         if not excluded and await self._excluded(tenant_id, session_id, seg.start_ms, seg.end_ms):
             seg = seg.model_copy(update={"source": "excluded"})
             await self.store.upsert(seg)
-        elif not excluded and changed:
-            payload = seg.model_dump(by_alias=True)
-            try:
-                await self.publish.publish_durable(tenant_id, session_id, "transcript", "segment", payload)
-                await self.bus.publish(session_subject(tenant_id, session_id, "transcript"), payload)
-            finally:
-                # another process may have excluded it meanwhile, and its retraction
-                # may have gone out before our text did
-                if await self._excluded(tenant_id, session_id, seg.start_ms, seg.end_ms):
-                    seg = seg.model_copy(update={"source": "excluded"})
-                    await self.store.upsert(seg)
-                    await self._retract(seg)
-        elif not excluded:  # unchanged, or the store kept an earlier exclusion
-            seg = await self.store.get(tenant_id, session_id, seg.segment_id)
-        await self.store.ack_offset(tenant_id, session_id, result.end_ms)
+        elif not excluded:
+            if not changed:  # unchanged, or the store kept an earlier exclusion
+                seg = await self.store.get(tenant_id, session_id, seg.segment_id)
+            # a held final is acknowledged when released; a replay of one not acknowledged yet
+            # (the worker died in the hold) is held again, so it is published after a restart
+            replay = not changed and result.end_ms > await self.store.last_acked_offset_ms(tenant_id, session_id)
+            already_held = any(h.segment_id == seg.segment_id for _, h in self._held)
+            if seg.source == "primary" and (changed or (replay and not already_held)):
+                self._held.append((asyncio.get_running_loop().time() + self.hold_s, seg))
+                self._ensure_release()
+            if seg.source == "primary" and (changed or replay):
+                return seg
+        if self._held:  # acknowledged once the held finals before it are out
+            self._pending_ack = max(self._pending_ack, result.end_ms)
+        else:
+            await self._ack(tenant_id, session_id, result.end_ms)
         return seg
+
+    async def _ack(self, tenant_id: str, session_id: str, offset_ms: int) -> None:
+        if self._release_failure is None:
+            await self.store.ack_offset(tenant_id, session_id, offset_ms)
+
+    def _ensure_release(self) -> None:
+        if self._held and (self._release is None or self._release.done()):
+            self._release = asyncio.create_task(self._release_held())
+
+    def _raise_release_failure(self) -> None:
+        if self._release_failure is not None:
+            raise self._release_failure
+        self._ensure_release()
+
+    async def flush(self) -> None:
+        """Wait until every held segment is published (the hold is not cut short), then raise a
+        failure of the release, if any. The failed segment stays stored, unpublished."""
+        if self._holder is asyncio.current_task():
+            raise RuntimeError("do not call the transcriber from inside its own publish callback")
+        while True:
+            self._raise_release_failure()
+            if self._release is None or self._release.done():
+                return
+            await asyncio.wait([self._release])
+
+    async def _release_held(self) -> None:
+        while self._held:
+            due, seg = self._held[0]
+            await asyncio.sleep(max(0.0, due - asyncio.get_running_loop().time()))
+            try:
+                async with self._turn(seg.tenant_id, seg.session_id):
+                    await self._publish_held(seg)
+            except Exception as exc:  # noqa: BLE001  raised by every later result and flush
+                # the rows stay stored and unacknowledged, so a restart replays them
+                self._release_failure = exc
+                self._held.clear()
+                return
+            self._held.popleft()
+        if self._pending_ack and self._session is not None:
+            offset, self._pending_ack = self._pending_ack, 0
+            await self._ack(*self._session, offset)
+
+    async def _publish_held(self, seg: Segment) -> None:
+        tenant_id, session_id = seg.tenant_id, seg.session_id
+        if await self._excluded(tenant_id, session_id, seg.start_ms, seg.end_ms):
+            await self.store.upsert(seg.model_copy(update={"source": "excluded"}))
+            await self._ack(tenant_id, session_id, seg.end_ms)
+            return
+        payload = seg.model_dump(by_alias=True)
+        try:
+            await self.publish.publish_durable(tenant_id, session_id, "transcript", "segment", payload)
+            await self.bus.publish(session_subject(tenant_id, session_id, "transcript"), payload)
+        finally:
+            # another process may have excluded it meanwhile, and its retraction
+            # may have gone out before our text did
+            if await self._excluded(tenant_id, session_id, seg.start_ms, seg.end_ms):
+                seg = seg.model_copy(update={"source": "excluded"})
+                await self.store.upsert(seg)
+                clear_failure = await self._clear_history(tenant_id, session_id)
+                if clear_failure is not None:  # the text stays in history until the host repeats the recall
+                    log.warning("history clear failed after publish: %s", type(clear_failure).__name__)
+                await self._retract(seg)
+        await self._ack(tenant_id, session_id, seg.end_ms)
