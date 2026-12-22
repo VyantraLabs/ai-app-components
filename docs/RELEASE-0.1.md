@@ -17,7 +17,17 @@ Images are tagged `0.1.0` in `deploy/README.md` (`deploy/docker/build.sh 0.1.0`)
 | Real-time, speech | Centrifugo config and compose stack (T4), LiveKit ingest and engine bindings (T20, fakes only), excluded speech recall and history hold (T47, T58) |
 | Deploy | Service entrypoints (T6, T7), HTTP retriever (T8), Dockerfile (T10), Helm chart (T11), unattended-sync decision (T21), housekeeping (T32) |
 
-Test baseline (stated by the release owner, not recorded elsewhere in the repo; BACKLOG T1 holds the older 1271 passed, 12 skipped): full suite on a macOS dev machine with the compose stack, 1983 passed, 217 skipped; `ruff check src tests` clean; `helm lint` clean on four values files; CI (`.github/workflows/ci.yml`) runs gitleaks over the full history and, offline, ruff plus `pytest tests -q`. README: "CI has never run on GitHub yet". Repo docs name three platform files (azure, aws, onprem); the fourth is `values.yaml`.
+Test baseline (measured on the macOS dev machine):
+
+- Full suite against the compose stack (real PostgreSQL with pgvector, Redis, NATS, Temporal 1.33, Centrifugo, MinIO bucket): 2177 passed, 23 skipped, 0 failed in 7:00.
+- Offline, CI-equivalent run (no services): 1975 passed, 225 skipped, 0 failed in about 4:00.
+- The 23 skips: Linux-only sandbox 12, no Landlock 4, `/proc` (Linux) 2, vault backends 3, LiveKit 1, whisperx 1.
+- `ruff check` clean.
+- `helm lint` exit 0 on `values.yaml`, `values-aws.yaml`, `values-azure.yaml`, `values-onprem.yaml`; warnings only for required values.
+- Gitleaks (`.github/workflows/ci.yml`) found nothing in the git history.
+- `tests/services/test_svc_grants.py`: 20/20 pass after the role passwords were added to the test fixtures (shared helper in `tests/support/pg.py`).
+
+CI (`.github/workflows/ci.yml`) runs gitleaks over the full history and, offline, ruff plus `pytest tests -q`. README: "CI has never run on GitHub yet". Repo docs name three platform files (azure, aws, onprem); the fourth is `values.yaml`.
 
 ## 2. Unverified, and how to verify on a real cluster
 
@@ -58,6 +68,10 @@ Skipped tests do not fail; a run is only evidence when the named tests report pa
 | | T53 Least privilege for `worker-parse` | Architect decision; own database role; decision on mounted files | Credentials: it uses the worker role |
 | | T63 Run Landlock tests on a Landlock kernel | Linux VM, uid 10001, chart securityContext; also x86_64 and OCR | Isolation of untrusted documents unproven |
 | | T42 Channel names for email-style user ids | Architect decision; one unnameable id also makes the bridge skip the remaining users' notifications | Users with `.` `:` `*` `>` `#` or space in the id get no answers or notifications |
+| | Bridge image cannot load the shipped `session_context` plugin | Decide whether `deploy/docker/build.sh` adds the `agents` extra to the bridge (staging does, as a deviation); then rebuild | `aiplane.agents` imports `fastapi`, which the bridge image (extras `realtime,bus,limiter`) does not install (STAGING-RUNBOOK, "What the repo does not have") |
+| | No deployable stub host or token issuer; no upload or session-creation endpoint in the job API | Host integration: the host answers `POST {base}/verify`, serves documents through the `document_source` port and supplies audience through `session_context` | Documents come from the host and audience from `session_context`; nothing in the repo does this (STAGING-RUNBOOK, "What the repo does not have") |
+| | Chart cannot pin images by digest; no `nodeSelector`, `tolerations` or `affinity` | Digest pinning per image and scheduling fields for `worker-parse`; until then kernel 5.13+ with Landlock must hold on every schedulable pool | The template uses one global `image.tag`; `worker-parse` cannot be pinned to a node pool (STAGING-RUNBOOK, "What the repo does not have") |
+| | Workers-before-API upgrade order has no chart support | Chart-level ordering, or a written manual sequence that is tested on an upgrade | Old workers lack the workflows a newer job API starts (`deploy/README.md`; STAGING-RUNBOOK, "Not verified" item 9) |
 | Before scale | T52 Model-preloading fork server for parsing | Architect; only if model loading is over about 40% of parse-pool CPU | Throughput and cost |
 | | T55 Heartbeats during the host fetch | Failing test first | A host fetch over 60 s times out; large documents |
 | Later | T46 NATS outage shutdown | Exit promptly on SIGTERM (now about two minutes) | Slow shutdown, no data effect |
@@ -78,3 +92,4 @@ BACKLOG "Open decisions that need the user": voice enrolment acceptable to custo
 | Session audience | A session with no audience principals gets no shared artifact: batch jobs fail `no_audience`, live insights skip with `no_audience`, and a non-member is refused (DECISIONS 2026-12-20, T40, T41; `docs/HOST-INTEGRATION.md`). The host must implement `SessionAudience.audience`, listing every identity that acts for the session. If the port fails the APIs answer 503. |
 | Staging bucket | Set `config.stagingS3Bucket` (and `stagingS3Endpoint` for MinIO) on every pod in one release, only after every pod runs T62 code: an older parse pod cannot read a row that has `data_key` and no `data` (`docs/SOURCES.md`, "Rollout"). Create the lifecycle rule yourself: expire `staging/` after 8 days (`STALE_AFTER` is 7 days); there is no sweeper. `worker-parse` has no cloud identity, so give it static keys in Secret `aiplane-staging-s3` scoped to `staging/`. Replace the placeholder S3 egress peers. |
 | GitHub secret scanning | Not available on the private repo (release owner's statement; no repo file records it). Only the gitleaks CI job and the `pre-commit` hook (README, "Checks") cover secrets. |
+| CI on GitHub | `.github/workflows/ci.yml` has never run on GitHub (README, "CI has never run on GitHub yet"). Confirm the first run is green before tagging customers. |
