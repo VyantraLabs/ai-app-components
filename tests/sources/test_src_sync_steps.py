@@ -163,16 +163,16 @@ async def test_a_crash_at_stage_or_after_index_tree_leaves_the_same_index_after_
         await world.service.stage(src.source_id, ALICE, "run-1", "d1:f000")
     del world.harness.fail_items["f000"]
 
-    real_put_item = world.store.put_item
+    real_commit_item = world.store.commit_item
     crashes = []
 
-    async def put_item_dies_once(*args):
+    async def commit_item_dies_once(*args):
         if not crashes:
             crashes.append(1)
             raise ConnectionError("died after index_tree")
-        return await real_put_item(*args)
+        return await real_commit_item(*args)
 
-    monkeypatch.setattr(world.store, "put_item", put_item_dies_once)
+    monkeypatch.setattr(world.store, "commit_item", commit_item_dies_once)
     done_results = []
     for planned in await world.service.next_items(src.source_id, ALICE, "run-1", None, 10):
         try:
@@ -226,17 +226,17 @@ async def test_remove_mid_run_leaves_no_rows_and_no_documents(world, monkeypatch
     items = await world.service.next_items(src.source_id, ALICE, "run-1")
     await run_item(world, src, "run-1", items[0])
     await world.service.stage(src.source_id, ALICE, "run-1", items[1].item_key)  # bytes waiting in a row
-    real_put_item = world.store.put_item
+    real_commit_item = world.store.commit_item
 
-    async def put_item_dies(*args):
+    async def commit_item_dies(*args):
         raise ConnectionError("died after index_tree")
 
-    monkeypatch.setattr(world.store, "put_item", put_item_dies)
+    monkeypatch.setattr(world.store, "commit_item", commit_item_dies)
     await parse(world, src, "run-1", items[1].item_key)
     with pytest.raises(ConnectionError):
         await world.service.commit(src.source_id, ALICE, "run-1", items[1].item_key)  # indexed, not recorded
-    monkeypatch.setattr(world.store, "put_item", real_put_item)
-    assert await world.has(ALICE, "number 001")
+    monkeypatch.setattr(world.store, "commit_item", real_commit_item)
+    assert world.chunks._doc_acl and not await world.has(ALICE, "number 001")  # written, but unreadable
 
     await world.service.remove(src.source_id, ALICE)
     assert await world.store.get_source("t1", src.source_id) is None
@@ -284,14 +284,14 @@ async def test_a_new_plan_deletes_the_document_an_old_run_indexed_but_never_reco
     await world.service.plan(src.source_id, ALICE, "old", full=True)
     (planned,) = await world.service.next_items(src.source_id, ALICE, "old")
 
-    async def put_item_dies(*args):
+    async def commit_item_dies(*args):
         raise ConnectionError("died after index_tree")
 
     with monkeypatch.context() as m:
-        m.setattr(world.store, "put_item", put_item_dies)
+        m.setattr(world.store, "commit_item", commit_item_dies)
         with pytest.raises(ConnectionError):
             await run_item(world, src, "old", planned)
-    assert await world.has(ALICE, "number 000")
+    assert world.chunks._doc_acl and not await world.has(ALICE, "number 000")  # written, but unreadable
     await world.service.plan(src.source_id, ALICE, "new", full=True)
     assert not world.chunks._doc_acl
 
@@ -304,14 +304,14 @@ async def test_a_plan_sweeps_week_old_rows_of_the_tenants_other_sources(world, m
     await world.service.plan(old.source_id, ALICE, "old-run", full=True)
     (planned,) = await world.service.next_items(old.source_id, ALICE, "old-run")
 
-    async def put_item_dies(*args):
+    async def commit_item_dies(*args):
         raise ConnectionError("died after index_tree")
 
     with monkeypatch.context() as m:
-        m.setattr(world.store, "put_item", put_item_dies)
+        m.setattr(world.store, "commit_item", commit_item_dies)
         with pytest.raises(ConnectionError):
             await run_item(world, old, "old-run", planned)
-    assert await world.has(ALICE, "number 000")
+    assert world.chunks._doc_acl and not await world.has(ALICE, "number 000")  # written, but unreadable
 
     world.now += 3600  # a day later nothing is swept
     await world.service.plan(other.source_id, ALICE, "run-2", full=True)
@@ -324,7 +324,7 @@ async def test_a_plan_sweeps_week_old_rows_of_the_tenants_other_sources(world, m
 
 # ------------------------------------------------------------ review fixes
 
-async def put_item_dies(*args):
+async def commit_item_dies(*args):
     raise ConnectionError("died after index_tree")
 
 
@@ -334,7 +334,7 @@ async def test_a_freeze_after_a_crash_between_index_and_record_leaves_no_orphan(
     await world.service.plan(src.source_id, ALICE, "run", full=True)
     (planned,) = await world.service.next_items(src.source_id, ALICE, "run")
     with monkeypatch.context() as m:
-        m.setattr(world.store, "put_item", put_item_dies)
+        m.setattr(world.store, "commit_item", commit_item_dies)
         with pytest.raises(ConnectionError):
             await run_item(world, src, "run", planned)
     await world.service.freeze(src.source_id, ALICE)
@@ -348,7 +348,7 @@ async def test_finish_deletes_the_document_of_a_row_still_indexing(world, monkey
     src = await register(world)
     await world.service.plan(src.source_id, ALICE, "run", full=True)
     (planned,) = await world.service.next_items(src.source_id, ALICE, "run")
-    monkeypatch.setattr(world.store, "put_item", put_item_dies)
+    monkeypatch.setattr(world.store, "commit_item", commit_item_dies)
     with pytest.raises(ConnectionError):
         await run_item(world, src, "run", planned)
     done = await world.service.finish(src.source_id, ALICE, "run")

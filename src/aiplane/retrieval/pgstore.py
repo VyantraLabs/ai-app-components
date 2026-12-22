@@ -179,6 +179,14 @@ class PostgresChunkStore:
                     f"DELETE FROM {table} WHERE tenant_id = %s AND doc_id = %s", (tenant_id, doc_id)
                 )
 
+    async def set_document_acl(self, tenant_id: str, doc_id: str, acl_principals: list[str]) -> None:
+        async with self._tx(tenant_id) as conn:
+            for table in ("ai_chunks", "ai_documents"):
+                await conn.execute(
+                    f"UPDATE {table} SET acl_principals = %s WHERE tenant_id = %s AND doc_id = %s",
+                    (acl_principals, tenant_id, doc_id),
+                )
+
     async def hybrid_search(
         self,
         tenant_id: str,

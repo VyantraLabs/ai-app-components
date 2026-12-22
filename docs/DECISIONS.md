@@ -699,3 +699,19 @@ Rejected: adding `put`/`delete` to `ObjectStore` (a contract every host store wo
 Consequences: a deployment without the bucket behaves as before, with bytes in PostgreSQL. Staged bytes need an S3-compatible bucket and credentials on the ingest and parse pods. The real-bucket test (`AIPLANE_TEST_S3_ENDPOINT`, `AIPLANE_TEST_S3_BUCKET`) and the PostgreSQL staging test have not run.
 
 Reverse if: the host wants one storage port for reads and writes (then extend `ObjectStore` with an `architect` decision), or backups of staging bytes are acceptable after all.
+
+## 2026-12-22 Documents without a committed item are unreadable, and a sweep removes them (T44)
+
+Context: a process that died between `index_tree` and `put_item`, or a clean-up delete that failed after a run's staging rows were dropped, left a document that was searchable (real ACL), named by no item row, and unknown to `remove`.
+
+Decision (no fixed contract touched; `ChunkStore` and `SourceStore` are not among them):
+- `ChunkStore.set_document_acl(tenant_id, doc_id, acl)` (memory and PostgreSQL) changes who can read a stored document without reindexing. The access rule stays inside the search query: a document written with `["__nobody__"]` matches no principal.
+- `ItemState.pending_at`: a row with it set means "a document with this id may exist" and is invisible to `get_item`, `list_items` and `find_by_doc`. `commit` writes it before indexing, indexes with `__nobody__`, commits the row without its etag (`commit_item`, only while the row still carries that `pending_at`), sets the real ACL, then records the etag with `put_item`. Visibility never precedes a committed row; a hidden committed row has no etag, so the next sync indexes it again.
+- `SourceService.sweep(identity)`: finishes `removing` sources, and for each pending row older than `STALE_AFTER` restamps it (`claim_pending`, compare and set on `pending_at`), deletes the document, then the row. The restamp is the lease: a slow run past it fails `commit_item` instead of committing a row whose document the sweep is deleting. Idempotent; tenant-scoped; a delete failure leaves the row for the next sweep.
+- `remove` hides every document (committed, pending, staged) before deleting any, so a failure partway leaves none searchable; `_reject` demotes the item to pending and hides the document before deleting it.
+
+Rejected: a `visible` column read by the chunk search (retrieval would depend on the source tables); indexing twice (hidden, then real: doubles the write for what `set_document_acl` does in one UPDATE); writing the committed row last with the real ACL (readable orphan on a crash).
+
+Consequences: one extra item write and one extra ACL update per indexed item. Readable-without-etag lasts one call. Nothing schedules `sweep`; until then pending documents are unreadable but still take space. The schema gains `ai_source_items.pending_at` (idempotent `ADD COLUMN IF NOT EXISTS`).
+
+Reverse if: the chunk store and the item rows move into one database (then one transaction replaces the ordering), or the extra writes show up in sync throughput.

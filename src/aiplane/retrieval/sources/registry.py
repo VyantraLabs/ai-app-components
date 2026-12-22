@@ -18,6 +18,9 @@ class ItemState(BaseModel):
     etag: str | None = None
     principals: list[str] = Field(default_factory=list)  # the ACL that was indexed
     item: SourceItem
+    # Set from the moment a document is about to be indexed until its item is committed: the row
+    # then only says "a document with this id may exist". Lists and lookups skip such rows.
+    pending_at: float | None = None
 
 
 class SourceStore(Protocol):
@@ -38,8 +41,25 @@ class SourceStore(Protocol):
         """Write only if the source exists and is not being removed, and, with `owner` (a sync run),
         only while that run owns it; returns whether written."""
         ...
-    async def get_item(self, tenant_id: str, source_id: str, item_key: str) -> ItemState | None: ...
+    async def commit_item(
+        self, tenant_id: str, source_id: str, state: ItemState, owner: str | None, pending_at: float
+    ) -> bool:
+        """Turn the item's pending row, the one stamped `pending_at`, into the committed `state`.
+        False when that row is gone or was claimed since, or as for `put_item`."""
+        ...
+    async def claim_pending(
+        self, tenant_id: str, source_id: str, item_key: str, pending_at: float, now: float
+    ) -> bool:
+        """Restamp a pending row (`pending_at` to `now`) so that the run that wrote it can no longer
+        commit it. False when the row changed since."""
+        ...
+    async def get_item(self, tenant_id: str, source_id: str, item_key: str) -> ItemState | None:
+        """Committed items only, here and in `list_items` and `find_by_doc`."""
+        ...
     async def list_items(self, tenant_id: str, source_id: str) -> list[ItemState]: ...
+    async def list_pending(self, tenant_id: str, source_id: str | None = None) -> list[tuple[str, ItemState]]:
+        """(source_id, state) of the pending rows, of one source or of the tenant."""
+        ...
     async def delete_item(self, tenant_id: str, source_id: str, item_key: str) -> None: ...
     async def find_by_doc(
         self, tenant_id: str, doc_id: str
@@ -93,12 +113,38 @@ class InMemorySourceStore:
         self._items.setdefault((tenant_id, source_id), {})[state.item_key] = state.model_copy(deep=True)
         return True
 
+    async def commit_item(
+        self, tenant_id: str, source_id: str, state: ItemState, owner: str | None, pending_at: float
+    ) -> bool:
+        current = self._items.get((tenant_id, source_id), {}).get(state.item_key)
+        if current is None or current.pending_at != pending_at:
+            return False
+        return await self.put_item(tenant_id, source_id, state, owner)
+
+    async def claim_pending(
+        self, tenant_id: str, source_id: str, item_key: str, pending_at: float, now: float
+    ) -> bool:
+        current = self._items.get((tenant_id, source_id), {}).get(item_key)
+        if current is None or current.pending_at != pending_at:
+            return False
+        current.pending_at = now
+        return True
+
     async def get_item(self, tenant_id: str, source_id: str, item_key: str) -> ItemState | None:
         s = self._items.get((tenant_id, source_id), {}).get(item_key)
-        return s.model_copy(deep=True) if s else None
+        return s.model_copy(deep=True) if s and s.pending_at is None else None
 
     async def list_items(self, tenant_id: str, source_id: str) -> list[ItemState]:
-        return [s.model_copy(deep=True) for s in self._items.get((tenant_id, source_id), {}).values()]
+        return [
+            s.model_copy(deep=True) for s in self._items.get((tenant_id, source_id), {}).values()
+            if s.pending_at is None
+        ]
+
+    async def list_pending(self, tenant_id: str, source_id: str | None = None) -> list[tuple[str, ItemState]]:
+        return [
+            (sid, s.model_copy(deep=True)) for (t, sid), items in self._items.items()
+            if t == tenant_id and source_id in (None, sid) for s in items.values() if s.pending_at is not None
+        ]
 
     async def delete_item(self, tenant_id: str, source_id: str, item_key: str) -> None:
         self._items.get((tenant_id, source_id), {}).pop(item_key, None)
@@ -110,6 +156,6 @@ class InMemorySourceStore:
             if t != tenant_id:
                 continue
             for state in items.values():
-                if state.doc_id == doc_id and (t, sid) in self._sources:
+                if state.doc_id == doc_id and state.pending_at is None and (t, sid) in self._sources:
                     return self._sources[(t, sid)].model_copy(deep=True), state.model_copy(deep=True)
         return None

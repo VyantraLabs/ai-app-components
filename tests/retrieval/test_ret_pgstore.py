@@ -109,6 +109,12 @@ async def test_postgres_store_end_to_end(pg_app_conninfo):
     hashes = await store.existing_hashes("t1", "wide")
     assert len(hashes) == 1 and len(next(iter(hashes.values()))) == 64
 
+    await store.set_document_acl("t1", "leg", ["g:finance"])
+    assert set(await find(q, ["g:finance"])) == {"wide:s0:0", "fin:s0:0", "leg:s0:0"}
+    assert await store.get_outline("t1", "leg", {"g:finance"}) is not None
+    await store.set_document_acl("t2", "leg", ["g:x"])  # other tenant: no effect
+    await store.set_document_acl("t1", "leg", ["g:legal"])
+
     await add("# W\nreplaced words only\n", "wide")
     assert await store.get_section_text("t1", "wide", "s0") == "replaced words only"
     assert len(await store.existing_hashes("t1", "wide")) == 1

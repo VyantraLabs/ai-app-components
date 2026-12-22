@@ -29,7 +29,7 @@ _MERGE = (
     " status = CASE WHEN ai_sources.status = 'removing' THEN 'removing'"
     " WHEN ai_sources.frozen_at IS NULL THEN EXCLUDED.status ELSE 'frozen' END"
 )
-_SELECT_ITEM = "SELECT item_key, doc_id, etag, principals, item FROM ai_source_items"
+_SELECT_ITEM = "SELECT item_key, doc_id, etag, principals, item, pending_at FROM ai_source_items"
 
 
 class PostgresSourceStore:
@@ -121,23 +121,53 @@ class PostgresSourceStore:
         async with self._tx(tenant_id) as conn:
             # FOR SHARE serialises with mark_removing's row lock and re-checks the status after it.
             cur = await conn.execute(
-                "INSERT INTO ai_source_items (tenant_id, source_id, item_key, doc_id, etag, principals, item)"
-                " SELECT %s,%s,%s,%s,%s,%s,%s FROM ai_sources"
+                "INSERT INTO ai_source_items (tenant_id, source_id, item_key, doc_id, etag, principals, item,"
+                " pending_at) SELECT %s,%s,%s,%s,%s,%s,%s,%s FROM ai_sources"
                 " WHERE tenant_id = %s AND source_id = %s AND status <> 'removing'"
                 " AND (%s::text IS NULL OR sync_owner = %s) FOR SHARE"
                 " ON CONFLICT (tenant_id, source_id, item_key) DO UPDATE SET doc_id = EXCLUDED.doc_id,"
-                " etag = EXCLUDED.etag, principals = EXCLUDED.principals, item = EXCLUDED.item",
+                " etag = EXCLUDED.etag, principals = EXCLUDED.principals, item = EXCLUDED.item,"
+                " pending_at = EXCLUDED.pending_at",
                 (
                     tenant_id, source_id, state.item_key, state.doc_id, state.etag, state.principals,
-                    Jsonb(state.item.model_dump(mode="json")), tenant_id, source_id, owner, owner,
+                    Jsonb(state.item.model_dump(mode="json")), state.pending_at, tenant_id, source_id, owner, owner,
                 ),
+            )
+        return cur.rowcount > 0
+
+    async def commit_item(
+        self, tenant_id: str, source_id: str, state: ItemState, owner: str | None, pending_at: float
+    ) -> bool:
+        from psycopg.types.json import Jsonb
+
+        async with self._tx(tenant_id) as conn:
+            cur = await conn.execute(
+                "UPDATE ai_source_items i SET doc_id = %s, etag = %s, principals = %s, item = %s, pending_at = NULL"
+                " FROM (SELECT 1 FROM ai_sources WHERE tenant_id = %s AND source_id = %s AND status <> 'removing'"
+                " AND (%s::text IS NULL OR sync_owner = %s) FOR SHARE) o"
+                " WHERE i.tenant_id = %s AND i.source_id = %s AND i.item_key = %s AND i.pending_at = %s",
+                (
+                    state.doc_id, state.etag, state.principals, Jsonb(state.item.model_dump(mode="json")),
+                    tenant_id, source_id, owner, owner, tenant_id, source_id, state.item_key, pending_at,
+                ),
+            )
+        return cur.rowcount > 0
+
+    async def claim_pending(
+        self, tenant_id: str, source_id: str, item_key: str, pending_at: float, now: float
+    ) -> bool:
+        async with self._tx(tenant_id) as conn:
+            cur = await conn.execute(
+                "UPDATE ai_source_items SET pending_at = %s WHERE tenant_id = %s AND source_id = %s"
+                " AND item_key = %s AND pending_at = %s",
+                (now, tenant_id, source_id, item_key, pending_at),
             )
         return cur.rowcount > 0
 
     async def get_item(self, tenant_id: str, source_id: str, item_key: str) -> ItemState | None:
         async with self._tx(tenant_id) as conn:
             cur = await conn.execute(
-                _SELECT_ITEM + " WHERE tenant_id = %s AND source_id = %s AND item_key = %s",
+                _SELECT_ITEM + " WHERE tenant_id = %s AND source_id = %s AND item_key = %s AND pending_at IS NULL",
                 (tenant_id, source_id, item_key),
             )
             row = await cur.fetchone()
@@ -146,11 +176,21 @@ class PostgresSourceStore:
     async def list_items(self, tenant_id: str, source_id: str) -> list[ItemState]:
         async with self._tx(tenant_id) as conn:
             cur = await conn.execute(
-                _SELECT_ITEM + " WHERE tenant_id = %s AND source_id = %s ORDER BY item_key",
+                _SELECT_ITEM + " WHERE tenant_id = %s AND source_id = %s AND pending_at IS NULL ORDER BY item_key",
                 (tenant_id, source_id),
             )
             rows = await cur.fetchall()
         return [_item(r) for r in rows]
+
+    async def list_pending(self, tenant_id: str, source_id: str | None = None) -> list[tuple[str, ItemState]]:
+        async with self._tx(tenant_id) as conn:
+            cur = await conn.execute(
+                "SELECT source_id, " + _SELECT_ITEM[len("SELECT "):] + " WHERE tenant_id = %s"
+                " AND (%s::text IS NULL OR source_id = %s) AND pending_at IS NOT NULL ORDER BY source_id, item_key",
+                (tenant_id, source_id, source_id),
+            )
+            rows = await cur.fetchall()
+        return [(r[0], _item(r[1:])) for r in rows]
 
     async def delete_item(self, tenant_id: str, source_id: str, item_key: str) -> None:
         async with self._tx(tenant_id) as conn:
@@ -163,10 +203,10 @@ class PostgresSourceStore:
         async with self._tx(tenant_id) as conn:
             cur = await conn.execute(
                 "SELECT s.source_id, s.tenant_id, s.ref, s.registered_by, s.cursor, s.frozen_at, s.last_sync_at,"
-                " s.schedule_assigned, s.status, i.item_key, i.doc_id, i.etag, i.principals, i.item"
-                " FROM ai_source_items i JOIN ai_sources s"
+                " s.schedule_assigned, s.status, i.item_key, i.doc_id, i.etag, i.principals, i.item,"
+                " i.pending_at FROM ai_source_items i JOIN ai_sources s"
                 " ON s.tenant_id = i.tenant_id AND s.source_id = i.source_id"
-                " WHERE i.tenant_id = %s AND i.doc_id = %s ORDER BY i.source_id, i.item_key LIMIT 1",
+                " WHERE i.tenant_id = %s AND i.doc_id = %s AND i.pending_at IS NULL ORDER BY i.source_id, i.item_key LIMIT 1",
                 (tenant_id, doc_id),
             )
             row = await cur.fetchone()
@@ -196,7 +236,8 @@ def _params(source: RegisteredSource) -> dict[str, Any]:
 
 def _item(row: Any) -> ItemState:
     return ItemState(
-        item_key=row[0], doc_id=row[1], etag=row[2], principals=list(row[3]), item=SourceItem.model_validate(row[4])
+        item_key=row[0], doc_id=row[1], etag=row[2], principals=list(row[3]), item=SourceItem.model_validate(row[4]),
+        pending_at=row[5],
     )
 
 

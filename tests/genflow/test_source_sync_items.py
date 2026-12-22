@@ -170,7 +170,7 @@ async def test_a_step_killed_once_is_retried_and_leaves_the_same_index(monkeypat
     rig = await make_rig(monkeypatch, stack, 6, sid)
     target = {
         "stage": (rig.world.service, "stage"), "parse": (rig.world.retrieval, "parse_and_outline"),
-        "commit": (rig.world.service, "commit"), "after_index_tree": (rig.world.store, "put_item"),
+        "commit": (rig.world.service, "commit"), "after_index_tree": (rig.world.store, "commit_item"),
     }[where]
     died = die_once(monkeypatch, *target)
     res, _ = await rig.run()
