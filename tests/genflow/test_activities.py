@@ -55,6 +55,23 @@ async def test_fetch_and_parse_is_skipped_when_unchanged(acts, stack):
     assert stack.ingestor.parsed == ["docA", "docA"]
 
 
+async def test_fetch_and_parse_never_touches_the_activity_cache(acts, stack):
+    class Forbidden:
+        async def get(self, key):
+            raise AssertionError("parse read the cache")
+
+        async def put(self, key, value):
+            raise AssertionError("parse wrote the cache")
+
+    stack.deps.cache = Forbidden()
+    first = await run(acts.fetch_and_parse, TENANT, "docA")
+    assert await run(acts.fetch_and_parse, TENANT, "docA") == first
+    assert stack.ingestor.parsed == ["docA"]
+    stack.documents.add(blob_for(TENANT, "docA", "# Changed\ntext"))
+    await run(acts.fetch_and_parse, TENANT, "docA")
+    assert stack.ingestor.parsed == ["docA", "docA"]
+
+
 async def test_index_document_heartbeats_and_returns_result(acts, stack):
     await parse_all(acts, ("docA",))
     beats = []
@@ -121,7 +138,7 @@ async def test_schema_failure_twice_is_non_retryable_and_not_cached(acts, stack)
         await run(acts.summarise_section, TENANT, "docA", "s2")
     assert err.value.non_retryable and err.value.type == "SchemaValidationFailed"
     assert len(stack.llm.calls) == 2  # original plus exactly one repair
-    assert len(stack.cache) == 1  # only the parse entry
+    assert len(stack.cache) == 0  # parsing keeps its record with the tree
 
 
 async def test_rate_limit_is_retryable_with_retry_after(acts, stack):

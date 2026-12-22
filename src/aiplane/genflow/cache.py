@@ -5,6 +5,7 @@ re-runs and worker restarts. The key is a content hash that includes the tenant.
 """
 from __future__ import annotations
 
+import copy
 import time
 from collections.abc import Callable
 from typing import Any
@@ -104,9 +105,17 @@ class InMemoryJobSlotStore:
 class InMemoryTreeStore:
     def __init__(self) -> None:
         self._trees: dict[tuple[str, str], str] = {}
+        self._refs: dict[tuple[str, str], tuple[str, dict | None]] = {}
 
-    async def put(self, tenant_id: str, doc_id: str, tree: DocumentTree) -> None:
+    async def put(
+        self, tenant_id: str, doc_id: str, tree: DocumentTree, parse_key: str = "", parsed_ref: dict | None = None
+    ) -> None:
         self._trees[(tenant_id, doc_id)] = tree.model_dump_json()
+        self._refs[(tenant_id, doc_id)] = (parse_key, parsed_ref)
+
+    async def parsed_ref(self, tenant_id: str, doc_id: str, parse_key: str) -> dict | None:
+        key, ref = self._refs.get((tenant_id, doc_id), ("", None))
+        return copy.deepcopy(ref) if parse_key and key == parse_key else None
 
     async def get(self, tenant_id: str, doc_id: str) -> DocumentTree | None:
         raw = self._trees.get((tenant_id, doc_id))

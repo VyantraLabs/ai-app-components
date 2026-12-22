@@ -726,3 +726,38 @@ Rejected: percent-encoding (leaves `%2E` ambiguous against a literal id, grows n
 Consequences: ids that move: ASCII ids longer than 80 characters and ids starting with `~`. Deploy the token issuer and the bridge in the same release, or a client holds a channel the publisher no longer uses. Names are one-way, so support finds a channel by hashing the id. NOT addressed here: the hand-built subject in `connectors/harness.py` (T65) and the overlap of `user_channel(t, X)` with `channel(durable, t, 'user', X)` for a session id `user` (T64).
 
 Reverse if: a deployment needs to read an id back from a name (then add a lookup table, not a decoder), or the 80-character limit moves ids that hosts already use.
+
+## 2026-12-22 worker-parse gets its own database role, aiplane_parse (T53)
+
+Context: `worker-parse` ran as `aiplane_worker`, which can read and write every chunk, connection, audit row, job slot and the activity cache, while it feeds untrusted documents to Docling. Its only database work is the parse step: read a staged row, store a tree, store the outline for the parse step's idempotency check. That check used `ai_activity_cache`, which has no tenant column policy of its own (`tenant_id` is a plain column and the table has no row-level security), so a role that can reach it reaches every tenant's cached model output.
+
+Decision: a new role `aiplane_parse` (LOGIN NOSUPERUSER NOBYPASSRLS), Secret `aiplane-parse-db` key `url`, used only by `worker-parse` as `AIPLANE_PG_URL`. Grants in `services/grants.py`, column lists where possible:
+- `ai_source_staging`: SELECT; UPDATE (tree, reject_reason, status, updated_at). No INSERT or DELETE.
+- `ai_sources`: SELECT (tenant_id, source_id, sync_owner, status). No lock, no update, no `ref`.
+- `ai_document_trees`: SELECT (tenant_id, doc_id, parse_key, parsed_ref); INSERT (tenant_id, doc_id, tree, parse_key, parsed_ref); UPDATE (tree, updated_at, parse_key, parsed_ref). It cannot read a tree back.
+- A restrictive policy, created by `apply_grants` only when the role exists: `parse_sets_tree ON ai_source_staging AS RESTRICTIVE FOR UPDATE TO aiplane_parse USING (status IN ('staged','parsed')) WITH CHECK (status = 'parsed')`. The role can only turn a staged or parsed row into a parsed one.
+- `tenant_isolation` row-level security applies as to every role.
+- `fetch_and_parse` stops using `ActivityCache`. `ai_document_trees` gains `parse_key text NOT NULL DEFAULT ''` and `parsed_ref jsonb` (`ADD COLUMN IF NOT EXISTS`). `TreeStore.put(tenant_id, doc_id, tree, parse_key="", parsed_ref=None)` and `TreeStore.parsed_ref(tenant_id, doc_id, parse_key) -> dict | None` (`genflow/ports.py`, not a fixed contract). The activity's signature and return are unchanged, so no `workflow.patched`.
+- `PostgresStagingStore.set_tree` uses the owner check without `FOR SHARE` (a row lock needs more than column SELECT on `ai_sources`); the check still excludes a source in `removing`.
+- Settled by a grant test: `INSERT ... ON CONFLICT DO UPDATE SET tree = EXCLUDED.tree` needs SELECT on `tree` (permission denied without it). `PostgresTreeStore.put` therefore passes the values again as parameters in the UPDATE branch, and SELECT (tree) is not granted.
+
+Rejected:
+- Copying the worker grants: that includes the cross-tenant, policy-less activity cache.
+- Row-level security on the cache: the cache is shared by every worker pool and keys are content hashes, not per-tenant rows; it would be a larger migration for one pool's needs.
+- Returning results through Temporal: parsed trees are large and were kept out of payloads on purpose.
+- Parsed output in object storage: a second credential on the pod that parses untrusted input.
+
+Consequences:
+- The DBA creates the role and the Secret `aiplane-parse-db` before the upgrade; `apply_grants` skips a missing role with a warning, so the pod would otherwise fail on its first query.
+- Each document is parsed once more after the switch, because the old outline lives in the cache and the new records are empty.
+- Row-level security binds the role against code bugs, not against a process that holds the DSN: it can set any tenant id. Per-tenant credentials or a broker between the parser and the database would be a new decision that needs the user.
+- Not run: the stack test with `worker-parse` as `aiplane_parse` (gated; it also starts that pod without `AIPLANE_CONNECTOR_MANIFEST_DIR`, because the role cannot read approvals).
+
+Chart and runbook changes needed (owned by the chart agent, not made here):
+- `deploy/helm/aiplane/values.yaml`, `worker-parse`: `AIPLANE_PG_URL: {name: aiplane-parse-db, key: url}`, not optional; remove `rateLimits` from `mounts`.
+- `tests/deploy/test_deploy.py` assertions: only `worker-parse` references `aiplane-parse-db`; `worker-parse` never references `aiplane-worker-db`; `worker-parse` has no `rateLimits` mount.
+- `docs/STAGING-RUNBOOK.md`: the role SQL (`CREATE ROLE aiplane_parse LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD ...`), a row for `aiplane-parse-db` in the Secret table, `mk_secret` for it, privilege checks (the role cannot `SELECT tree FROM ai_document_trees` or read `ai_activity_cache`), and remove the note that `worker-parse` uses `aiplane_worker`. `deploy/README.md` lists the Secrets: add `aiplane-parse-db`.
+
+Rollback: point `worker-parse` back at `aiplane-worker-db`. The new columns are additive and unused by older code.
+
+Reverse if: parsing needs another table (then add that one grant, not the worker's), or per-tenant credentials are wanted (a new decision for the user).
