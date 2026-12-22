@@ -7,6 +7,7 @@ externalSecrets:
   enabled: true
   storeKind: ClusterSecretStore
   storeName: aws-secrets-manager
+# Valkey (ElastiCache for Valkey or in-cluster); secret aiplane-redis key url, e.g. rediss://<endpoint>:6379 or redis://valkey.data.svc:6379.
 # NetworkPolicy placeholders: every peer below is an example. Replace each with the real
 # destination (an ipBlock for managed services outside the cluster) before production.
 network:
@@ -14,7 +15,7 @@ network:
     - {ipBlock: {cidr: 10.0.0.0/16}}   # the VPC CIDR: the load balancer reaches pod IPs directly
   egress:
     postgres:   {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]}
-    redis:      {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]}
+    redis:      {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]}   # Valkey destination (target name stays redis; AIPLANE_REDIS_URL)
     nats:       {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]}
     temporal:   {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: temporal}}}]}
     s3:         {to: [{ipBlock: {cidr: 10.0.0.0/16}}]}   # placeholder: your bucket's endpoint (VPC endpoint or private link); port 443, MinIO 9000

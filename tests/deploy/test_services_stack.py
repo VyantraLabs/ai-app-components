@@ -41,7 +41,7 @@ REDIS_URL = os.environ.get("AIPLANE_TEST_REDIS_URL", "redis://127.0.0.1:6379/0")
 TEMPORAL = os.environ.get("AIPLANE_TEST_TEMPORAL_ADDRESS", "127.0.0.1:7233")
 NATS_URL = os.environ.get("AIPLANE_TEST_NATS_URL", "nats://127.0.0.1:4222")
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
-ROLES = ("owner", "retrieval", "chat", "job", "worker")
+ROLES = ("owner", "retrieval", "chat", "job", "worker", "parse")
 # The admin's own dev password, so that other tests connecting as these roles keep working.
 ROLE_PASSWORD = urlsplit(PG_URL).password or "aiplane-test-only"
 HOST_TOKEN = "Bearer host-api-test-token"
@@ -202,7 +202,7 @@ class Stack:
         assert done.returncode == 0, done.stderr
         return done.stdout + done.stderr
 
-    def start(self, name: str, module: str, *args: str, role: str | None = None, **env: str) -> str:
+    def start(self, name: str, module: str, *args: str, role: str | None = None, **env: str | None) -> str:
         port = self.ports[name] = free_port()
         extra = {"AIPLANE_HTTP_PORT": str(port), "AIPLANE_HEALTH_PORT": str(port)}
         if role:
@@ -210,7 +210,8 @@ class Stack:
         with (self.tmp / f"{name}.log").open("w") as log:
             self.processes[name] = subprocess.Popen(
                 [sys.executable, "-m", f"aiplane.services.{module}", *args],
-                env={**self.env, **extra, **env}, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
+                env={k: v for k, v in {**self.env, **extra, **env}.items() if v is not None},  # None removes a variable
+                cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
             )
         return f"http://127.0.0.1:{port}"
 
@@ -299,7 +300,9 @@ def stack(database, tmp_path_factory):
         # The parse sandbox is Linux only; development on another OS must opt out explicitly.
         unsafe = {} if sys.platform == "linux" else {"AIPLANE_PARSE_SANDBOX_UNSAFE_NON_LINUX": "1"}
         for pool in ("interactive", "bulk", "ingest", "parse"):
-            s.start(f"worker-{pool}", "worker", pool, role="worker", **unsafe)
+            # worker-parse has its own role and no connectors (the chart mounts none): the role cannot read approvals
+            parse = {"role": "parse", "AIPLANE_CONNECTOR_MANIFEST_DIR": None} if pool == "parse" else {"role": "worker"}
+            s.start(f"worker-{pool}", "worker", pool, **parse, **unsafe)
         s.start("bridge", "bridge")
         yield s
     finally:

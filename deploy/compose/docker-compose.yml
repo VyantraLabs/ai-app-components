@@ -28,6 +28,17 @@ services:
       timeout: 3s
       retries: 10
 
+  valkey:
+    # The Redis-compatible alternative. Own port so it runs beside redis; point AIPLANE_TEST_REDIS_URL
+    # at redis://127.0.0.1:6380/0 to run the Redis tests against it.
+    image: valkey/valkey:8.1.13-alpine
+    ports: ["127.0.0.1:6380:6379"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   temporal:
     # Dev server with in-memory state.
     image: temporalio/temporal:1.11.0

@@ -256,6 +256,8 @@ _OWNS = (
     "(SELECT 1 FROM ai_sources WHERE tenant_id = %(t)s AND source_id = %(s)s AND sync_owner = %(owner)s"
     " AND status <> 'removing' FOR SHARE) o"
 )
+# set_tree runs as a role that may read these columns of ai_sources but not lock rows (docs/DECISIONS.md, T53).
+_OWNS_UNLOCKED = _OWNS.replace(" FOR SHARE", "")
 _ROW = (
     "item_key, action, status, item, doc_id, acl, filename, collection_id, data, tree, reject_reason, result,"
     " warnings, updated_at, data_key"
@@ -354,7 +356,7 @@ class PostgresStagingStore(PostgresSourceStore):
             cur = await conn.execute(
                 "UPDATE ai_source_staging t SET tree = %(tree)s, reject_reason = %(reject)s, status = 'parsed',"
                 " updated_at = %(now)s"
-                " FROM " + _OWNS + " WHERE t.tenant_id = %(t)s AND t.source_id = %(s)s AND t.item_key = %(key)s"
+                " FROM " + _OWNS_UNLOCKED + " WHERE t.tenant_id = %(t)s AND t.source_id = %(s)s AND t.item_key = %(key)s"
                 " AND t.status IN ('staged', 'parsed')",
                 {
                     "t": tenant_id, "s": source_id, "owner": owner, "key": item_key,

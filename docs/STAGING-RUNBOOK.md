@@ -12,8 +12,8 @@ The smoke test you may expect does not exist as such. These are facts about the 
 - **Sessions belong to the host.** The audience of a session comes from the `session_context` host port (`docs/HOST-INTEGRATION.md`, "Session context and audience"); a `session_id` is just an opaque string in the job request, and membership is checked against that port (403 `not_a_session_member`).
 - **No token issuer ships.** Tokens are verified by the host's `POST {base}/verify` (`HttpTokenVerifier`). The only stand-in host in the repo is the `Fake` class inside `tests/deploy/test_services_stack.py`, which is a test, not a deployable. Section 8 therefore carries a stub host of about 60 lines (stdlib Python) modelled on it, which you deploy into the staging cluster for the smoke test and delete afterwards.
 - **There is no `session_context` implementation in the images other than** `aiplane.agents:StaticSessionContext` (fixed audience, for tests and demos). A real host needs its own plugin class inside the image (not provided by any Dockerfile here). Importing `aiplane.agents` needs `fastapi`, which the `aiplane-bridge` image (extras `realtime,bus,limiter`) does not install; section 1 builds the staging bridge with the extra `agents` added. This is a staging-only deviation from `build.sh`.
-- **The chart cannot pin an image by digest.** The template renders `<repository>/<image>:<tag>` from one global `image.tag` (`templates/deployments.yaml`, `migrate.yaml`). A per-image digest cannot be given. Section 1 uses a unique, never-reused tag and records the digests so you can compare them with `imageID` after the install.
-- **The chart has no `nodeSelector`, `tolerations` or `affinity`** (grep finds none). `worker-parse` cannot be pinned to a node pool; the kernel requirement applies to every node pool that can run it.
+- **Images are pinned by digest** (`image.digests`, `image.requireDigest`; `deploy/README.md`, "Pinning by digest"). Section 1 records the digests after the push and writes `values-digests.yaml`; the tag stays in the values only as a label for humans.
+- **Node placement is in the chart** (`scheduling.*` and per component `nodeSelector`, `tolerations`, `affinity`; `deploy/README.md`, "Node placement"). Section 2 labels the nodes that can run `worker-parse` and section 4 selects them.
 
 ## 0. Prerequisites and the staging-only guard
 
@@ -118,7 +118,7 @@ Variables used later (export them; the secret ones from your password manager):
 | `ACR_LOGIN_SERVER` | `<acr>.azurecr.io` (section 1 sets it) |
 | `IMAGE_TAG` | a unique tag, never reused (section 1 sets it) |
 | `PG_HOST`, `PG_ADMIN_URL` | PostgreSQL host; an admin DSN able to create roles, a database and `vector` |
-| `PW_OWNER`, `PW_RETRIEVAL`, `PW_CHAT`, `PW_JOB`, `PW_WORKER` | passwords for the five roles of section 5 |
+| `PW_OWNER`, `PW_RETRIEVAL`, `PW_CHAT`, `PW_JOB`, `PW_WORKER`, `PW_PARSE` | passwords for the six roles of section 5 |
 | `REDIS_URL`, `NATS_URL` | full URLs, credentials inside |
 | `GATEWAY_API_KEY` | model gateway key (optional) |
 | `CENTRIFUGO_API_KEY`, `CENTRIFUGO_TOKEN_SECRET` | Centrifugo `http_api.key` and `client.token.hmac_secret_key` |
@@ -168,7 +168,17 @@ done
 cat "$WORK/digests-$IMAGE_TAG.txt"
 ```
 
-- **Pinning by digest:** not expressible in the chart (see the first section). Use the unique `IMAGE_TAG`; optionally make it immutable in ACR **[external]**: `az acr repository update --name "$ACR_NAME" --image "aiplane/aiplane-worker:$IMAGE_TAG" --write-enabled false` per image. After the install (section 7) the digests in `imageID` must equal `$WORK/digests-$IMAGE_TAG.txt`.
+- **Pinning by digest:** the loop above recorded `repository@sha256:...` per image. Write them as a values file; the chart then runs `<repository>/<image>@sha256:...` and ignores the tag, so a moved or re-pushed tag cannot change what runs. Optionally make the tags immutable in ACR **[external]** too: `az acr repository update --name "$ACR_NAME" --image "aiplane/aiplane-worker:$IMAGE_TAG" --write-enabled false` per image.
+
+```bash
+set -euo pipefail; source "$WORK/staging-env.sh"
+{ echo "image:"; echo "  requireDigest: true"; echo "  digests:"
+  while read -r name ref; do echo "    aiplane-$name: ${ref##*@}"; done < "$WORK/digests-$IMAGE_TAG.txt"
+} > "$WORK/values-digests.yaml"
+cat "$WORK/values-digests.yaml"       # seven lines of sha256:<64 hex>; the render refuses anything else
+```
+
+  `docker image inspect` on a local `--load` image has no `RepoDigests` until it was pushed, which is why this runs after the push. If your registry shows the digest of a multi-platform index and you pushed a single platform, use the one the registry shows (`az acr repository show --name "$ACR_NAME" --image "aiplane/aiplane-worker:$IMAGE_TAG" --query digest -o tsv` **[external]**).
 - **Image pull on AKS:** attach the registry to the cluster **[external]** (`az aks update -g "$AKS_RG" -n "$AKS_NAME" --attach-acr "$ACR_NAME"`, a cluster change: after `guard`), or create a pull secret and list it in `image.pullSecrets` (a values key that exists).
 
 ## 2. Cluster prerequisites
@@ -177,13 +187,13 @@ None of these are installed by the chart ("Dependencies are not installed by the
 
 | Need | Requirement (source) | Check |
 | --- | --- | --- |
-| Node kernel | `worker-parse` needs libseccomp and, when it has a token file, `/var/run/secrets`, or `parseSlots` above 1, Landlock: kernel >= 5.13 with Landlock enabled and a runtime profile allowing `landlock_*` (`docs/DECISIONS.md`, T56). The shipped `worker-parse` sets none of those triggers, but start-up runs a probe and refuses to start if a required layer is missing. The chart cannot pin it to a pool, so every pool that can schedule it must qualify. | `k get nodes -o custom-columns=NAME:.metadata.name,KERNEL:.status.nodeInfo.kernelVersion,ARCH:.status.nodeInfo.architecture` must show amd64 and >= 5.13. Landlock being enabled is not shown there: the signal is `worker-parse` becoming Ready (section 7). |
+| Node kernel | `worker-parse` needs libseccomp and, when it has a token file, `/var/run/secrets`, or `parseSlots` above 1, Landlock: kernel >= 5.13 with Landlock enabled and a runtime profile allowing `landlock_*` (`docs/DECISIONS.md`, T56). The shipped `worker-parse` sets none of those triggers, but start-up runs a probe and refuses to start if a required layer is missing. **Every node that can schedule `worker-parse` must qualify**: label the qualifying nodes `kubectl label node <node> aiplane/landlock=true` (a cluster change: after `guard`) and select them in section 4 (`components.worker-parse.nodeSelector`). Without the selector it may land on any node. | `k get nodes -o custom-columns=NAME:.metadata.name,KERNEL:.status.nodeInfo.kernelVersion,ARCH:.status.nodeInfo.architecture` must show amd64 and >= 5.13. Landlock being enabled is not shown there: the signal is `worker-parse` becoming Ready (section 7). |
 | Parse capacity | `worker-parse`: request and limit 2 CPU, 4Gi (`values.yaml`) | a node with that free |
 | Temporal | server >= 1.29 (key absent in 1.28.4); merge `deploy/temporal/dynamicconfig.yaml` into the server's dynamic config; the namespace named by `config.temporalNamespace` (default `default`) must exist; mTLS secret of section 3 | `deploy/README.md`, "Temporal server". Merge this: `matching.enableFairness: true` for task queues `aiplane-bulk`, `aiplane-ingest`, `aiplane-parse`. |
 | PostgreSQL | pgvector; a database; five roles (section 5); `CREATE EXTENSION vector` by an administrator unless the owner role may (pgvector is not a trusted extension) | section 5 |
-| Redis | reachable by job-api, chat-api, workers, bridge | `AIPLANE_REDIS_URL` |
+| Redis or Valkey | reachable by job-api, chat-api, workers, bridge | `AIPLANE_REDIS_URL` |
 | NATS | the bus code uses core NATS publish/subscribe (`core/bus.py`); workers publish, the bridge subscribes in queue group `aiplane-bridge` | `AIPLANE_NATS_URL` |
-| Centrifugo | deploy separately (`deploy/README.md`, "Example Centrifugo values"); config from `deploy/compose/centrifugo/config.json` (namespaces `durable` and `ephemeral`, Redis engine), but replace `client.allowed_origins` with your staging origins; its `http_api.key` must equal secret `aiplane-centrifugo/api-key`; keep its API off the public ingress | `config.centrifugoApiUrl` |
+| Centrifugo | deploy separately (`deploy/README.md`, "Example Centrifugo values"); config from `deploy/compose/centrifugo/config.json` (namespaces `durable` and `ephemeral`, Redis engine, which takes Redis or Valkey), but replace `client.allowed_origins` with your staging origins; its `http_api.key` must equal secret `aiplane-centrifugo/api-key`; keep its API off the public ingress | `config.centrifugoApiUrl` |
 | Object storage | optional. `config.stagingS3Bucket` holds staged source-sync bytes. **Azure Blob has no S3 API** (`deploy/README.md`): either leave the bucket unset (bytes stay in PostgreSQL, the staging default below) or use an S3-compatible server such as MinIO. If set, **there is no sweeper**: add an 8-day expiry on prefix `staging/`: MinIO `mc ilm rule add --prefix staging/ --expire-days 8 <alias>/<bucket>`, then confirm with `mc ilm rule ls <alias>/<bucket>` (`docs/RELEASE-0.1.md` item 6). Also set `network.egress.s3` peers (the chart refuses to render without them once a bucket is set) and create secret `aiplane-staging-s3`. | |
 | Ingress and TLS | AKS application routing add-on with class `webapprouting.kubernetes.azure.com` (name **UNVERIFIED** in `values-azure.yaml`); a TLS Secret for the host name; the add-on's namespace `app-routing-system` is the `network.apiIngressFrom` peer in `values-azure.yaml` | `k get ingressclass` |
 | Identity and Key Vault | The chart supports: pod label `azure.workload.identity/use` (`values-azure.yaml`), per-component `serviceAccountAnnotations` with `azure.workload.identity/client-id`, and External Secrets (`externalSecrets.items`, store `azure-key-vault`). `config.secretStore=azure_keyvault` needs the `vaults` extra, which **no image installs**. Staging here uses the `env` secret store and plain Kubernetes Secrets, and no per-component identity. `worker-parse` never gets an identity (the chart fails the render if you annotate it). | |
@@ -199,7 +209,8 @@ The chart reads only references; create these in `$NS` **before** `helm install`
 | `aiplane-owner-db` | `url` | migrate Job (`AIPLANE_PG_MIGRATE_URL`) | yes, before install |
 | `aiplane-retrieval-db` | `url` | retrieval-api | yes |
 | `aiplane-chat-db` | `url` | chat-api | yes |
-| `aiplane-worker-db` | `url` | worker-interactive, -bulk, -ingest, -parse | yes |
+| `aiplane-worker-db` | `url` | worker-interactive, -bulk, -ingest | yes |
+| `aiplane-parse-db` | `url` | worker-parse only (role `aiplane_parse`, not optional) | yes, before the upgrade that brings T53; a missing Secret leaves the pod in `CreateContainerConfigError` |
 | `aiplane-job-db` | `url` | job-api (`optional`) | **only with connector manifests.** Without them the job API's postgres egress rule is not rendered (`networkpolicies.yaml`), so a job API that was given a DSN would fail its `pg` readiness check. Do not create it for the first staging install. |
 | `aiplane-redis` | `url` | job-api, chat-api, workers, bridge | yes |
 | `aiplane-nats` | `url` | workers, bridge | yes |
@@ -221,11 +232,13 @@ export OWNER_DB_URL="postgresql://aiplane_owner:${PW_OWNER}@${PG_HOST}:5432/aipl
 export RETRIEVAL_DB_URL="postgresql://aiplane_retrieval:${PW_RETRIEVAL}@${PG_HOST}:5432/aiplane?sslmode=require"
 export CHAT_DB_URL="postgresql://aiplane_chat:${PW_CHAT}@${PG_HOST}:5432/aiplane?sslmode=require"
 export WORKER_DB_URL="postgresql://aiplane_worker:${PW_WORKER}@${PG_HOST}:5432/aiplane?sslmode=require"
+export PARSE_DB_URL="postgresql://aiplane_parse:${PW_PARSE}@${PG_HOST}:5432/aiplane?sslmode=require"
 
 mk_secret aiplane-owner-db     url OWNER_DB_URL
 mk_secret aiplane-retrieval-db url RETRIEVAL_DB_URL
 mk_secret aiplane-chat-db      url CHAT_DB_URL
 mk_secret aiplane-worker-db    url WORKER_DB_URL
+mk_secret aiplane-parse-db     url PARSE_DB_URL
 mk_secret aiplane-redis        url REDIS_URL
 mk_secret aiplane-nats         url NATS_URL
 mk_secret aiplane-gateway      api-key GATEWAY_API_KEY          # skip if the gateway needs none
@@ -250,7 +263,7 @@ Check that every required key exists before installing:
 
 ```bash
 set -euo pipefail; source "$WORK/staging-env.sh"; guard
-for pair in aiplane-owner-db:url aiplane-retrieval-db:url aiplane-chat-db:url aiplane-worker-db:url \
+for pair in aiplane-owner-db:url aiplane-retrieval-db:url aiplane-chat-db:url aiplane-worker-db:url aiplane-parse-db:url \
             aiplane-redis:url aiplane-nats:url aiplane-centrifugo:api-key aiplane-host-api:token \
             aiplane-temporal-tls:tls.crt aiplane-temporal-tls:tls.key aiplane-staging-tls:tls.crt; do
   name=${pair%%:*}; key=${pair#*:}
@@ -275,7 +288,7 @@ export SMOKE_USER=smoke-user
 cat > "$WORK/values-staging.yaml" <<EOF
 image:
   repository: ${ACR_LOGIN_SERVER}/aiplane
-  tag: "${IMAGE_TAG}"
+  tag: "${IMAGE_TAG}"      # a label only: values-digests.yaml (section 1) pins every image by digest
 config:
   temporalAddress: ${TEMPORAL_ADDRESS}
   temporalNamespace: default
@@ -304,6 +317,9 @@ files:
                          auth_header: ["Authorization", {secret_ref: host-api/token}]}
     session_context:    {adapter: plugin, class: "aiplane.agents:StaticSessionContext",
                          options: {context: null, audience: [${SMOKE_USER}]}}
+components:
+  worker-parse:
+    nodeSelector: {aiplane/landlock: "true"}   # kernel >= 5.13 with Landlock; label the nodes in section 2
 externalSecrets:
   enabled: false            # section 3 creates the Secrets with kubectl
 ingress:
@@ -327,8 +343,8 @@ Render it (needs no cluster) and keep the output:
 
 ```bash
 cd "$REPO/deploy/helm/aiplane"
-helm lint . -f values-azure.yaml -f "$WORK/values-staging.yaml" --set-file files.platformConfig="$REPO/config/default.yaml"
-helm template "$RELEASE" . -n "$NS" -f values-azure.yaml -f "$WORK/values-staging.yaml" \
+helm lint . -f values-azure.yaml -f "$WORK/values-staging.yaml" -f "$WORK/values-digests.yaml" --set-file files.platformConfig="$REPO/config/default.yaml"
+helm template "$RELEASE" . -n "$NS" -f values-azure.yaml -f "$WORK/values-staging.yaml" -f "$WORK/values-digests.yaml" \
   --set-file files.platformConfig="$REPO/config/default.yaml" > "$WORK/rendered.yaml"
 ```
 
@@ -342,18 +358,19 @@ Connectors (optional, needed for section 6): add `--set-file 'files.connectorMan
 
 **Mechanism:** a Helm hook. `templates/migrate.yaml` renders a ServiceAccount, a NetworkPolicy (egress: DNS and PostgreSQL only) and a Job `aiplane-migrate` as `pre-install,pre-upgrade` hooks. The Job runs `python -m aiplane.services.migrate` from the `aiplane-migrate` image with `AIPLANE_PG_MIGRATE_URL` (secret `aiplane-owner-db`), `AIPLANE_EMBEDDING_DIM` (`migrate.embeddingDim`) and `AIPLANE_PACKS`. The command (`services/migrate.py`) loads the packs, checks that every component's extra is importable, then applies in this order: `retrieval.pgstore` (chunks, with the vector dimension), `retrieval.sources.pgstore`, `genflow.cache`, `genflow.pgstore` (`ai_document_trees`, `ai_job_slots`), `agents.pgstore`, `connectors.pgstores`, `speech.pgstore`, then `apply_grants` (`services/grants.py`). It is idempotent. The schema files (`retrieval/schema.sql`, `genflow/schema.sql`, ...) are applied by those steps; there is no separate `psql -f`. The hook Job is deleted on success (`hook-succeeded`) and kept on failure, so follow its logs while the install runs, or read them from the failed Job. Success logs `schema is up to date`.
 
-**Before the first install, a DBA creates the database and roles.** `apply_grants` only grants to roles that exist; for a missing role it logs `role <name> does not exist; skipped its grants` and the services then get "permission denied". The roles must not be superusers or have `BYPASSRLS` (row-level security would not bind them; `retrieval/schema.sql`). The role names are fixed in `grants.py`: `aiplane_retrieval`, `aiplane_chat`, `aiplane_job`, `aiplane_worker`. The owner role name is yours (`aiplane_owner` below). `psql` is **[external]**; the SQL is plain PostgreSQL.
+**Before the first install, a DBA creates the database and roles.** `apply_grants` only grants to roles that exist; for a missing role it logs `role <name> does not exist; skipped its grants` and the services then get "permission denied". The roles must not be superusers or have `BYPASSRLS` (row-level security would not bind them; `retrieval/schema.sql`). The role names are fixed in `grants.py`: `aiplane_retrieval`, `aiplane_chat`, `aiplane_job`, `aiplane_worker`, `aiplane_parse`. The owner role name is yours (`aiplane_owner` below). `psql` is **[external]**; the SQL is plain PostgreSQL.
 
 ```bash
 set -euo pipefail; source "$WORK/staging-env.sh"
 # PG_ADMIN_URL: an administrator DSN for the staging server only. Check the host before running it.
 psql "$PG_ADMIN_URL" -v ON_ERROR_STOP=1 \
-  -v pw_owner="$PW_OWNER" -v pw_retrieval="$PW_RETRIEVAL" -v pw_chat="$PW_CHAT" -v pw_job="$PW_JOB" -v pw_worker="$PW_WORKER" <<'SQL'
+  -v pw_owner="$PW_OWNER" -v pw_retrieval="$PW_RETRIEVAL" -v pw_chat="$PW_CHAT" -v pw_job="$PW_JOB" -v pw_worker="$PW_WORKER" -v pw_parse="$PW_PARSE" <<'SQL'
 CREATE ROLE aiplane_owner     LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'pw_owner';
 CREATE ROLE aiplane_retrieval LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'pw_retrieval';
 CREATE ROLE aiplane_chat      LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'pw_chat';
 CREATE ROLE aiplane_job       LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'pw_job';
 CREATE ROLE aiplane_worker    LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'pw_worker';
+CREATE ROLE aiplane_parse     LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'pw_parse';
 CREATE DATABASE aiplane OWNER aiplane_owner;
 SQL
 psql "${PG_ADMIN_URL%/*}/aiplane" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vector'   # assumes PG_ADMIN_URL ends in /<db> and has no ?options
@@ -361,7 +378,7 @@ psql "${PG_ADMIN_URL%/*}/aiplane" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT
 
 On a managed Azure server the extension may first need to be allowed in the server's extension allow-list (`azure.extensions`) **[external, unverified]**.
 
-**Order:** (1) migration (hook, runs inside `helm upgrade --install` before anything else is created); (2) the workers and (3) the job API are created in the same release. On first install there is nothing old to conflict with. **On upgrades** that add workflows, `deploy/README.md` says workers must roll out before the job API, because old workers lack workflows a newer API starts. The chart has no mechanism for that order (all Deployments are applied together). A possible procedure, never tried: `k -n "$NS" rollout pause deploy/$RELEASE-job-api` before the upgrade, wait for the worker Deployments, then `rollout resume`. It conflicts with `--atomic`/`--wait` (which waits for job-api); treat it as unverified and plan a maintenance window.
+**Order:** (1) migration (hook, runs inside `helm upgrade --install` before anything else is created); (2) the workers and (3) the job API are created in the same release. On first install there is nothing old to conflict with. **On upgrades**, workers must roll out before the job API (old workers lack workflows a newer API starts), and `worker-parse` before the other workers. Use the staged `helm upgrade` sequence in `deploy/README.md`, "Upgrade order" (it holds components at their running digests; never run). **Before an upgrade that brings T53 the role `aiplane_parse` and the Secret `aiplane-parse-db` must already exist** (the SQL above, then `mk_secret` in section 3); `apply_grants` would otherwise skip the role with a warning and `worker-parse` would fail on its first query. Each document is parsed once more after that upgrade.
 
 Check the result (owner DSN needs no pod: use the pod helper):
 
@@ -375,6 +392,15 @@ with psycopg.connect(os.environ["AIPLANE_PG_MIGRATE_URL"]) as c:
                               ("aiplane_worker", "ai_job_slots", "DELETE")]:
         ok = c.execute("SELECT has_table_privilege(%s, %s, %s)", (role, table, priv)).fetchone()[0]
         print(("PASS" if ok else "FAIL"), role, priv, table)
+    # aiplane_parse (T53): it can store a tree but not read one back, and cannot reach the activity cache
+    checks = [("SELECT has_column_privilege('aiplane_parse', 'ai_document_trees', 'tree', 'SELECT')", False, "aiplane_parse cannot SELECT ai_document_trees.tree"),
+              ("SELECT has_column_privilege('aiplane_parse', 'ai_document_trees', 'tree', 'INSERT')", True, "aiplane_parse can INSERT ai_document_trees.tree"),
+              ("SELECT has_table_privilege('aiplane_parse', 'ai_activity_cache', 'SELECT')", False, "aiplane_parse cannot SELECT ai_activity_cache"),
+              ("SELECT has_table_privilege('aiplane_parse', 'ai_chunks', 'SELECT')", False, "aiplane_parse cannot SELECT ai_chunks"),
+              ("SELECT has_table_privilege('aiplane_parse', 'ai_source_staging', 'DELETE')", False, "aiplane_parse cannot DELETE ai_source_staging"),
+              ("SELECT NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname = 'aiplane_parse'", True, "aiplane_parse is NOSUPERUSER NOBYPASSRLS")]
+    for query, expected, label in checks:
+        print(("PASS" if c.execute(query).fetchone()[0] is expected else "FAIL"), label)
 PY
 k -n "$NS" create configmap schema-check --from-file=check_schema.py="$WORK/check_schema.py" --dry-run=client -o yaml | k -n "$NS" apply -f -
 admin_pod aiplane-schema-check '["python","/work/check_schema.py"]' schema-check
@@ -416,10 +442,10 @@ Pre-checks, no cluster mutation (`helm template` is local):
 ```bash
 set -euo pipefail; source "$WORK/staging-env.sh"
 cd "$REPO"
-helm lint deploy/helm/aiplane -f deploy/helm/aiplane/values-azure.yaml -f "$WORK/values-staging.yaml" --set-file files.platformConfig=config/default.yaml
-helm template "$RELEASE" deploy/helm/aiplane -n "$NS" -f deploy/helm/aiplane/values-azure.yaml -f "$WORK/values-staging.yaml" \
+helm lint deploy/helm/aiplane -f deploy/helm/aiplane/values-azure.yaml -f "$WORK/values-staging.yaml" -f "$WORK/values-digests.yaml" --set-file files.platformConfig=config/default.yaml
+helm template "$RELEASE" deploy/helm/aiplane -n "$NS" -f deploy/helm/aiplane/values-azure.yaml -f "$WORK/values-staging.yaml" -f "$WORK/values-digests.yaml" \
   --set-file files.platformConfig=config/default.yaml > "$WORK/rendered.yaml"
-# every image the chart uses is one you pushed, with the tag you built
+# every image the chart uses is one you pushed, by digest (requireDigest refuses the render otherwise)
 grep -E '^\s+image:' "$WORK/rendered.yaml" | sed 's/.*image: //' | sort -u
 grep -c "value: production" "$WORK/rendered.yaml"          # AIPLANE_MODE is pinned in every pod and the migrate Job
 ```
@@ -435,7 +461,7 @@ cd "$REPO"
 # in a second terminal, while this runs:  kubectl --context "$STAGING_CONTEXT" -n "$NS" logs -f job/$RELEASE-migrate
 helm upgrade --install "$RELEASE" deploy/helm/aiplane \
   --kube-context "$STAGING_CONTEXT" --namespace "$NS" \
-  -f deploy/helm/aiplane/values-azure.yaml -f "$WORK/values-staging.yaml" \
+  -f deploy/helm/aiplane/values-azure.yaml -f "$WORK/values-staging.yaml" -f "$WORK/values-digests.yaml" \
   --set-file files.platformConfig=config/default.yaml \
   --atomic --timeout 20m
 ```
@@ -463,9 +489,9 @@ for d in worker-interactive worker-bulk worker-ingest worker-parse bridge; do pr
 Expected body of each (from `services/health.py` and the checks asserted in `tests/deploy/test_services_stack.py`): `{"status":"ready","checks":{...},"mode":"production","in_memory":[]}` with these check names, all `"ok"`: retrieval-api `pg`; job-api `pg`, `redis`, `temporal` (with no `aiplane-job-db` secret: `redis`, `temporal` only; the stack test's `pg` came from a DSN that this chart does not give it without connectors); chat-api `pg`, `redis`; the four workers `pg`, `redis`, `temporal`, `nats`; bridge `redis`, `nats`. `"in_memory": []` must be empty: a non-empty list means a stand-in is in use. `worker-parse` Ready is also the signal that the parse sandbox probe passed on that node (seccomp, and Landlock where required).
 
 ```bash
-# 3. the images that run are the ones you pushed
+# 3. the images that run are the ones you pushed: the pod spec carries the digest, imageID is what the node resolved
 k -n "$NS" get pods -o jsonpath='{range .items[*]}{.metadata.name}{"  "}{.status.containerStatuses[0].imageID}{"\n"}{end}'
-cat "$WORK/digests-$IMAGE_TAG.txt"          # the sha256 values must match, per image
+cat "$WORK/values-digests.yaml"             # the sha256 values must match, per image
 
 # 4. a worker is polling each task queue: aiplane-interactive, aiplane-bulk, aiplane-ingest, aiplane-parse
 # [external, Temporal CLI; flags UNVERIFIED, from memory of the CLI]. Add TLS flags for mTLS.
@@ -478,7 +504,7 @@ For step 4 the repo has no command. The first smoke jobs (section 8) are the evi
 
 Ingress: `k -n "$NS" get ingress` and then `curl -sS https://$API_HOST/v1/jobs/x -o /dev/null -w '%{http_code}\n'` must print `401` (missing bearer token), proving TLS, ingress class and routing to the job API.
 
-Rollback of a bad upgrade: `helm rollback "$RELEASE" <revision> --kube-context "$STAGING_CONTEXT" -n "$NS"`. The migrate Job is idempotent and additive, so schema is not rolled back (not tested).
+Rollback of a bad upgrade (the ordered upgrade has its own notes in `deploy/README.md`, "Upgrade order"): `helm rollback "$RELEASE" <revision> --kube-context "$STAGING_CONTEXT" -n "$NS"`. The migrate Job is idempotent and additive, so schema is not rolled back (not tested).
 
 ## 8. Smoke test
 
@@ -798,8 +824,8 @@ Things the smoke test cannot show: more than one tenant (fairness), PDFs or Offi
 4. Temporal: version >= 1.29, dynamic config merge, namespace existence, mTLS with the `ca.crt` behaviour, and the `temporal task-queue describe` flags were not run. Fairness being active on a server has no in-repo check.
 5. The overlay's `hostPorts` (extra `Authorization` headers, `session_context`) renders but was never loaded by a running service. `aiplane.agents:StaticSessionContext` in the bridge needs the `agents` extra added to its build (a `build.sh` deviation); the other images were not run with that plugin either, only reasoned from their extras (`genflow`, `retrieval`, `agents` all install `fastapi`).
 6. The stub host was tested with `curl` on localhost only. The smoke script was checked with `bash -n`, not run; the Centrifugo listener (JWT claims and frames copied from `tests/deploy/test_compose_stack.py`, the reply to the `{}` ping from memory of Centrifugo's protocol) was never run against a server; the port names and `kubectl port-forward` to Centrifugo are assumptions.
-7. Section 5 SQL (roles, database, `vector`) and the Azure `azure.extensions` note were never run. The `sslmode=require` in the DSNs is an assumption for a managed server. `worker-parse` uses the `aiplane_worker` role (backlog T53).
+7. Section 5 SQL (roles, database, `vector`) and the Azure `azure.extensions` note were never run. The `sslmode=require` in the DSNs is an assumption for a managed server. The `aiplane_parse` role SQL, its Secret and the privilege checks in section 5 were not run (T53 tested the grants against a local PostgreSQL only).
 8. Approve and revoke through the one-off pod: the command is from `services/approve.py` and its test; the pod manifest was never applied. The migrate image has the `connectors` extra by `build.sh`, not by a run.
-9. Upgrades: the worker-before-job-API ordering has no chart support; the pause/resume idea was never tried.
+9. Upgrades: the staged sequence (per-component digest holds, `helm upgrade --wait`, `rollout status`) and the digest and `nodeSelector` rendering were tested with `helm template` only; the sequence was never run on a cluster, and `old_digest` reading a running Deployment's image was not tried.
 10. Cleanup deletes by SQL because no API exists; the table list comes from `schema.sql` files and `grants.py`, and the delete as owner with `set_config('aiplane.tenant_id', ...)` was not run. A future table with tenant rows would be missed.
 11. Real model output may fail the `agenda` recipe's schema, the gateway must serve the embedding and chat models of `config/default.yaml`, and the 7.5-minute poll limit is a guess.

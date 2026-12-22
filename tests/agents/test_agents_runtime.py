@@ -17,6 +17,7 @@ from aiplane.core import correlation
 from aiplane.core.access import NotSessionMember
 from aiplane.core.adapters.memory import InMemoryPrincipalResolver, InMemoryToolProvider
 from aiplane.core.config import AgentsConfig
+from aiplane.core.events import user_channel
 from aiplane.core.llm import FakeLLM
 from aiplane.core.models import Identity, Persona, SearchScope
 from aiplane.core.ports import Tool
@@ -358,15 +359,15 @@ async def test_without_agent_configuration_no_rule_is_built_in(cfg):
     assert len(llm.calls) == 4  # routed by the model both times
 
 
-async def test_a_user_id_that_names_no_channel_still_gets_and_keeps_the_answer(cfg, caplog):
+async def test_an_email_style_user_id_gets_and_keeps_the_answer(cfg, caplog):
     publisher = InMemoryPublisher()
     rt, _, deps = make(cfg, publish=realtime_publish(publisher))
     who = ALICE.model_copy(update={"user_id": "ann@example.com"})
     answer = await rt.handle_turn(turn(persona_id="risk"), who)
-    assert answer.text == "Capital is adequate [E1]." and publisher.messages == []
+    assert answer.text == "Capital is adequate [E1]."
+    assert [m.channel for m in publisher.messages] == [user_channel("t1", "ann@example.com")]
     state = await deps.conversations.load("t1", "ann@example.com", "c1")
     assert [t.role for t in state.turns] == ["user", "assistant"]
-    assert "t1" in caplog.text and "s1" in caplog.text
     assert "Capital" not in caplog.text and "ann@example.com" not in caplog.text
 
 

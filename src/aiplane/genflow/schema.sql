@@ -8,6 +8,11 @@ CREATE TABLE IF NOT EXISTS ai_document_trees (
     PRIMARY KEY (tenant_id, doc_id)
 );
 
+-- The parse step's own idempotency record (it used to live in ai_activity_cache, which the parse
+-- role cannot reach): the hash of the parsed bytes and the outline returned to the workflow.
+ALTER TABLE ai_document_trees ADD COLUMN IF NOT EXISTS parse_key text NOT NULL DEFAULT '';
+ALTER TABLE ai_document_trees ADD COLUMN IF NOT EXISTS parsed_ref jsonb;
+
 -- One row per bulk or ingest job that holds, or queues for, one of its tenant's slots.
 CREATE TABLE IF NOT EXISTS ai_job_slots (
     tenant_id   text NOT NULL,

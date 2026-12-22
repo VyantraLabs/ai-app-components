@@ -53,6 +53,19 @@ async def test_tree_round_trips_and_put_replaces(store, tenant):
     assert await store.get(tenant, "d1") == revised
 
 
+async def test_parsed_ref_is_returned_only_for_the_key_it_was_stored_with(store, tenant):
+    assert await store.parsed_ref(tenant, "d1", "k1") is None
+    await store.put(tenant, "d1", tree(tenant), parse_key="k1", parsed_ref={"doc_id": "d1", "n": 1})
+    assert await store.parsed_ref(tenant, "d1", "k1") == {"doc_id": "d1", "n": 1}
+    assert await store.parsed_ref(tenant, "d1", "k2") is None
+    assert await store.parsed_ref(tenant + "-b", "d1", "k1") is None
+    await store.put(tenant, "d1", tree(tenant), parse_key="k2", parsed_ref={"doc_id": "d1", "n": 2})
+    assert await store.parsed_ref(tenant, "d1", "k1") is None
+    assert await store.parsed_ref(tenant, "d1", "k2") == {"doc_id": "d1", "n": 2}
+    await store.put(tenant, "d1", tree(tenant))  # a put without a key forgets the record
+    assert await store.parsed_ref(tenant, "d1", "k2") is None
+
+
 async def test_trees_are_tenant_isolated(store, tenant):
     await store.put(tenant, "d1", tree(tenant))
     assert await store.get(tenant + "-b", "d1") is None

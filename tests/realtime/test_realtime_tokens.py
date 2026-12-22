@@ -6,6 +6,7 @@ import pytest
 
 from aiplane.agents import StaticSessionContext
 from aiplane.core.config import load_config
+from aiplane.core.events import user_channel
 from aiplane.core.models import Identity
 from aiplane.realtime import ChannelPolicy, RealtimeTokenIssuer
 from aiplane_packs.meetings import CONFIG_PATH
@@ -106,9 +107,28 @@ def test_compose_yaml_parses_with_required_services():
 async def test_user_id_that_cannot_name_a_channel_is_refused_its_user_channel_not_errored():
     who = Identity(tenant_id="t1", user_id="u@x.com", roles=["member"])
     channels = await issuer().allowed_channels(who, "s1")
-    assert channels and not any(".user." in c for c in channels)
-    with pytest.raises(PermissionError):
-        await issuer().subscription_token(who, "durable:t1.user.u@x.com", session_id=None)
+    assert user_channel("t1", "u@x.com") in channels and len(channels) > 1
+    assert await issuer().subscription_token(who, user_channel("t1", "u@x.com"), session_id=None)
+
+
+HOSTILE_IDS = ["u@x.com", "a.b", "a:b", "*", "a b", "é", "x" * 300, "~x"]
+
+
+@pytest.mark.parametrize("uid", HOSTILE_IDS)
+async def test_token_channel_claim_is_the_publishers_notify_target(uid):
+    from aiplane.realtime import InMemoryPublisher
+
+    who = Identity(tenant_id="t1", user_id=uid, roles=["member"])
+    tok = await issuer(sessions=None).subscription_token(who, user_channel("t1", uid))
+    claims = jwt.decode(tok, SECRET, algorithms=["HS256"], options={"verify_exp": False})
+    pub = InMemoryPublisher()
+    await pub.notify_user("t1", uid, "x", {})
+    assert claims["channel"] == pub.messages[0].channel and claims["sub"] == uid
+
+
+async def test_empty_user_id_gets_no_own_channel():
+    who = Identity(tenant_id="t1", user_id="", roles=["member"])
+    assert await issuer(sessions=None).allowed_channels(who, "s1") == []
 
 
 @pytest.mark.parametrize("sessions", [StaticSessionContext(None, audience=["someone-else"]), None])

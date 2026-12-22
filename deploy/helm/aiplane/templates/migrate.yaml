@@ -83,9 +83,12 @@ spec:
         runAsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
+      {{- with include "aiplane.scheduling" (dict "root" . "c" .Values.migrate) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       containers:
         - name: migrate
-          image: {{ printf "%s/%s:%s" (required "image.repository is required" .Values.image.repository) .Values.migrate.image (default .Chart.AppVersion .Values.image.tag) }}
+          image: {{ include "aiplane.image" (dict "root" . "image" .Values.migrate.image "digest" .Values.migrate.digest "owner" "migrate") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["python", "-m", "aiplane.services.migrate"]
           env:

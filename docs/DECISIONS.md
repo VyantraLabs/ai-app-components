@@ -5,7 +5,7 @@ Append one entry per decision: date, context, decision, consequences. Written by
 ## 2026-12-17 Portable core on Kubernetes
 
 Context: Azure first, must also run on AWS and on-premises; one code base.
-Decision: Temporal, PostgreSQL with pgvector, Redis, NATS JetStream, S3-compatible storage; adopt Centrifugo, Docling, LiveKit, WhisperLiveKit and WhisperX instead of building equivalents.
+Decision: Temporal, PostgreSQL with pgvector, Redis or Valkey, NATS JetStream, S3-compatible storage; adopt Centrifugo, Docling, LiveKit, WhisperLiveKit and WhisperX instead of building equivalents.
 Consequences: the team operates Temporal and Centrifugo; no cloud-specific service is required.
 
 ## 2026-12-18 First connectors and bindings
@@ -700,6 +700,7 @@ Consequences: a deployment without the bucket behaves as before, with bytes in P
 
 Reverse if: the host wants one storage port for reads and writes (then extend `ObjectStore` with an `architect` decision), or backups of staging bytes are acceptable after all.
 
+<<<<<<< HEAD
 ## 2026-12-22 Documents without a committed item are unreadable, and a sweep removes them (T44)
 
 Context: a process that died between `index_tree` and `put_item`, or a clean-up delete that failed after a run's staging rows were dropped, left a document that was searchable (real ACL), named by no item row, and unknown to `remove`.
@@ -715,3 +716,66 @@ Rejected: a `visible` column read by the chunk search (retrieval would depend on
 Consequences: one extra item write and one extra ACL update per indexed item. Readable-without-etag lasts one call. Nothing schedules `sweep`; until then pending documents are unreadable but still take space. The schema gains `ai_source_items.pending_at` (idempotent `ADD COLUMN IF NOT EXISTS`).
 
 Reverse if: the chunk store and the item rows move into one database (then one transaction replaces the ordering), or the extra writes show up in sync throughput.
+=======
+## Redis or Valkey (Task 8)
+
+Decision: the dependency is "Redis or Valkey". Nothing in aiplane is Redis-specific beyond the RESP protocol, `EVAL` with `redis.call`, sets, `EXPIRE` and `TIME`. The chart defaults are Valkey for the onprem and aws values and Redis for azure (Azure Cache for Redis / Azure Managed Redis is Redis).
+
+- Verified (ran): `tests/services/test_svc_integration.py` against Redis 7.4.12 and Valkey 8.1.13 (`AIPLANE_TEST_REDIS_URL` is the only switch; `test_the_server_flavour_is_reported...` logs `redis` or `valkey` and the version). Job-watch `EVAL` with its three hash-tagged keys ran on single cluster-mode nodes of both, and a two-slot control got "Keys in request don't hash to the same slot". Centrifugo v6.10.6 with `CENTRIFUGO_ENGINE_REDIS_ADDRESS=redis://valkey:6379` passed `tests/deploy/test_compose_stack.py` and logged `server: valkey 8.1.13`.
+- Centrifugo's own docs (https://centrifugal.dev/docs/server/engines) list Valkey as tested by Centrifugal Labs.
+- Not verified: multi-node cluster, failover, replication, TLS, managed services.
+- Compose: `valkey` service (`valkey/valkey:8.1.13-alpine`, host port 6380) beside `redis` (6379). CI runs the Redis-dependent tests against both.
+
+The chart agent must change (this task did not touch `deploy/helm/**`):
+1. `deploy/helm/aiplane/values-onprem.yaml` and `values-aws.yaml`: Redis address/egress/comments say Valkey and the example `AIPLANE_REDIS_URL` secret points at a Valkey service; `values-azure.yaml` keeps Redis.
+2. `values.yaml`: describe the `redis` network target as "Redis or Valkey"; keep the key name `redis` (tests and templates use it) and the `AIPLANE_REDIS_URL` variable name.
+3. Chart NOTES/README text and the example Centrifugo values (`CENTRIFUGO_ENGINE_REDIS_ADDRESS` in `deploy/README.md`) show a Valkey address for onprem and aws.
+4. `tests/deploy/test_deploy.py` assertions that name the redis target stay valid; add none that require the word Redis.
+
+## 2026-12-22 Ids in channel names and bus subjects (T42) - fixed contract change (approved by the user's brief)
+
+Context: `core/events._safe` rejected ids containing `. : * > #` or a space, so a user with an email-style id had no user channel (chat answers and job notifications were lost, and one such user made the bridge skip the rest). Against a real Centrifugo, non-ASCII ids and channel names over 255 characters also publish but cannot be subscribed to.
+
+Decision: every id part of a channel name or NATS subject (tenant, session, job, user, kind, stream, suffix) goes through `_safe`. A part of 1 to 80 printable ASCII characters (`!` to `~`) with none of `. : * > #` that does not start with `~` is unchanged. Any other part becomes `~` plus the first 32 characters of the lowercase, unpadded base32 of the SHA-256 of its UTF-8 bytes. An empty part raises `ValueError` with no id in the message. Names are one-way (no decoder). `tenant_id` stays its own segment. Token `sub` stays the raw user id; the `channel` claim is the string `user_channel`/`channel` returns. Centrifugo also reserves `$` (as a channel prefix), `/` (channel patterns in PRO), `*` and `&`, and requires ASCII; the kept set is safe because names always start with `durable:` or `ephemeral:` and the compose pins OSS v6.10.6. Only the `_safe` body and docstring changed; no signature. `BusToRealtimeBridge.handle` catches `Exception` per user, counts `failed_notifications`, logs the job id and exception type only, and continues; a failing `user_lookup` still propagates.
+
+Rejected: percent-encoding (leaves `%2E` ambiguous against a literal id, grows names past 255, and is reversible so ids leak into logs); hashing every id (breaks every existing channel name and makes names unreadable for the common case).
+
+Consequences: ids that move: ASCII ids longer than 80 characters and ids starting with `~`. Deploy the token issuer and the bridge in the same release, or a client holds a channel the publisher no longer uses. Names are one-way, so support finds a channel by hashing the id. NOT addressed here: the hand-built subject in `connectors/harness.py` (T65) and the overlap of `user_channel(t, X)` with `channel(durable, t, 'user', X)` for a session id `user` (T64).
+
+Reverse if: a deployment needs to read an id back from a name (then add a lookup table, not a decoder), or the 80-character limit moves ids that hosts already use.
+
+## 2026-12-22 worker-parse gets its own database role, aiplane_parse (T53)
+
+Context: `worker-parse` ran as `aiplane_worker`, which can read and write every chunk, connection, audit row, job slot and the activity cache, while it feeds untrusted documents to Docling. Its only database work is the parse step: read a staged row, store a tree, store the outline for the parse step's idempotency check. That check used `ai_activity_cache`, which has no tenant column policy of its own (`tenant_id` is a plain column and the table has no row-level security), so a role that can reach it reaches every tenant's cached model output.
+
+Decision: a new role `aiplane_parse` (LOGIN NOSUPERUSER NOBYPASSRLS), Secret `aiplane-parse-db` key `url`, used only by `worker-parse` as `AIPLANE_PG_URL`. Grants in `services/grants.py`, column lists where possible:
+- `ai_source_staging`: SELECT; UPDATE (tree, reject_reason, status, updated_at). No INSERT or DELETE.
+- `ai_sources`: SELECT (tenant_id, source_id, sync_owner, status). No lock, no update, no `ref`.
+- `ai_document_trees`: SELECT (tenant_id, doc_id, parse_key, parsed_ref); INSERT (tenant_id, doc_id, tree, parse_key, parsed_ref); UPDATE (tree, updated_at, parse_key, parsed_ref). It cannot read a tree back.
+- A restrictive policy, created by `apply_grants` only when the role exists: `parse_sets_tree ON ai_source_staging AS RESTRICTIVE FOR UPDATE TO aiplane_parse USING (status IN ('staged','parsed')) WITH CHECK (status = 'parsed')`. The role can only turn a staged or parsed row into a parsed one.
+- `tenant_isolation` row-level security applies as to every role.
+- `fetch_and_parse` stops using `ActivityCache`. `ai_document_trees` gains `parse_key text NOT NULL DEFAULT ''` and `parsed_ref jsonb` (`ADD COLUMN IF NOT EXISTS`). `TreeStore.put(tenant_id, doc_id, tree, parse_key="", parsed_ref=None)` and `TreeStore.parsed_ref(tenant_id, doc_id, parse_key) -> dict | None` (`genflow/ports.py`, not a fixed contract). The activity's signature and return are unchanged, so no `workflow.patched`.
+- `PostgresStagingStore.set_tree` uses the owner check without `FOR SHARE` (a row lock needs more than column SELECT on `ai_sources`); the check still excludes a source in `removing`.
+- Settled by a grant test: `INSERT ... ON CONFLICT DO UPDATE SET tree = EXCLUDED.tree` needs SELECT on `tree` (permission denied without it). `PostgresTreeStore.put` therefore passes the values again as parameters in the UPDATE branch, and SELECT (tree) is not granted.
+
+Rejected:
+- Copying the worker grants: that includes the cross-tenant, policy-less activity cache.
+- Row-level security on the cache: the cache is shared by every worker pool and keys are content hashes, not per-tenant rows; it would be a larger migration for one pool's needs.
+- Returning results through Temporal: parsed trees are large and were kept out of payloads on purpose.
+- Parsed output in object storage: a second credential on the pod that parses untrusted input.
+
+Consequences:
+- The DBA creates the role and the Secret `aiplane-parse-db` before the upgrade; `apply_grants` skips a missing role with a warning, so the pod would otherwise fail on its first query.
+- Each document is parsed once more after the switch, because the old outline lives in the cache and the new records are empty.
+- Row-level security binds the role against code bugs, not against a process that holds the DSN: it can set any tenant id. Per-tenant credentials or a broker between the parser and the database would be a new decision that needs the user.
+- Not run: the stack test with `worker-parse` as `aiplane_parse` (gated; it also starts that pod without `AIPLANE_CONNECTOR_MANIFEST_DIR`, because the role cannot read approvals).
+
+Chart and runbook changes needed (owned by the chart agent, not made here):
+- `deploy/helm/aiplane/values.yaml`, `worker-parse`: `AIPLANE_PG_URL: {name: aiplane-parse-db, key: url}`, not optional; remove `rateLimits` from `mounts`.
+- `tests/deploy/test_deploy.py` assertions: only `worker-parse` references `aiplane-parse-db`; `worker-parse` never references `aiplane-worker-db`; `worker-parse` has no `rateLimits` mount.
+- `docs/STAGING-RUNBOOK.md`: the role SQL (`CREATE ROLE aiplane_parse LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD ...`), a row for `aiplane-parse-db` in the Secret table, `mk_secret` for it, privilege checks (the role cannot `SELECT tree FROM ai_document_trees` or read `ai_activity_cache`), and remove the note that `worker-parse` uses `aiplane_worker`. `deploy/README.md` lists the Secrets: add `aiplane-parse-db`.
+
+Rollback: point `worker-parse` back at `aiplane-worker-db`. The new columns are additive and unused by older code.
+
+Reverse if: parsing needs another table (then add that one grant, not the worker's), or per-tenant credentials are wanted (a new decision for the user).
+>>>>>>> main

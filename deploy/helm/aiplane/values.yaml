@@ -5,7 +5,12 @@
 
 image:
   repository: ""          # prefix, e.g. registry.example.com/aiplane ; images are <repository>/aiplane-<name>
-  tag: ""                 # defaults to the chart appVersion
+  tag: ""                 # defaults to the chart appVersion; ignored for an image that has a digest
+  # Digest per image name, e.g. {aiplane-job-api: "sha256:<64 hex>"}. With a digest the pod runs
+  # <repository>/<image>@<digest>. components.<name>.digest and migrate.digest override it.
+  # A malformed digest fails the render. deploy/README.md, "Pinning by digest".
+  digests: {}
+  requireDigest: false    # true fails the render when any enabled image (the migrate Job's too) has no digest: set it for production
   pullPolicy: IfNotPresent
   pullSecrets: []
 
@@ -79,6 +84,16 @@ serviceAccount:
   annotations: {}         # on every component's ServiceAccount (workload identity); per component below
 podLabels: {}             # on every pod (for example azure.workload.identity/use)
 
+# Where pods may run. Applied to every pod (migrate Job included); a component's own nodeSelector,
+# tolerations and affinity override it: nodeSelector merges key by key (the component wins),
+# tolerations and affinity are replaced as a whole by the component's when it sets any.
+# worker-parse needs Linux kernel >= 5.13 with Landlock on every node that can schedule it
+# (deploy/README.md, "Node placement").
+scheduling:
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
 # Spread replicas over zones and nodes.
 topologySpread:
   zone: ScheduleAnyway
@@ -98,7 +113,7 @@ network:
   extraEgress: []         # raw NetworkPolicy egress rules added to every component (for example a reranker)
   egress:
     postgres:   {port: 5432, to: [], allowAnyDestination: false}
-    redis:      {port: 6379, to: [], allowAnyDestination: false}
+    redis:      {port: 6379, to: [], allowAnyDestination: false}   # Redis or Valkey (RESP); the name stays redis
     temporal:   {port: 7233, to: [], allowAnyDestination: false}
     nats:       {port: 4222, to: [], allowAnyDestination: false}
     gateway:    {port: 443, to: [], allowAnyDestination: false}
@@ -152,6 +167,10 @@ migrate:
   enabled: true
   image: aiplane-migrate
   embeddingDim: ""        # required when enabled: AIPLANE_EMBEDDING_DIM
+  digest: ""
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
   secretEnv:
     AIPLANE_PG_MIGRATE_URL: {name: aiplane-owner-db, key: url}
   serviceAccountAnnotations: {}
@@ -183,6 +202,10 @@ components:
       AIPLANE_GATEWAY_API_KEY: {name: aiplane-gateway, key: api-key, optional: true}
       AIPLANE_SECRET_HOST_API_TOKEN: {name: aiplane-host-api, key: token}
     serviceAccountAnnotations: {}
+    digest: ""
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
     autoscaling: {minReplicas: 2, maxReplicas: 6, customMetric: {enabled: false, name: "", averageValue: ""}}
   job-api:
     enabled: true
@@ -207,6 +230,10 @@ components:
       AIPLANE_REDIS_URL: {name: aiplane-redis, key: url}
       AIPLANE_SECRET_HOST_API_TOKEN: {name: aiplane-host-api, key: token}
     serviceAccountAnnotations: {}
+    digest: ""
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
     autoscaling: {minReplicas: 2, maxReplicas: 4, customMetric: {enabled: false, name: "", averageValue: ""}}
   chat-api:
     enabled: true
@@ -229,6 +256,10 @@ components:
       AIPLANE_CENTRIFUGO_API_KEY: {name: aiplane-centrifugo, key: api-key, optional: true}
       AIPLANE_SECRET_HOST_API_TOKEN: {name: aiplane-host-api, key: token}
     serviceAccountAnnotations: {}
+    digest: ""
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
     autoscaling: {minReplicas: 2, maxReplicas: 10, customMetric: {enabled: false, name: "", averageValue: ""}}
   worker-interactive:
     enabled: true
@@ -251,6 +282,10 @@ components:
       AIPLANE_GATEWAY_API_KEY: {name: aiplane-gateway, key: api-key, optional: true}
       AIPLANE_SECRET_HOST_API_TOKEN: {name: aiplane-host-api, key: token}
     serviceAccountAnnotations: {}
+    digest: ""
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
     keda: {minReplicaCount: 2, maxReplicaCount: 10, taskQueue: aiplane-interactive, targetQueueSize: 5, activationTargetQueueSize: 0}
   worker-bulk:
     enabled: true
@@ -268,6 +303,10 @@ components:
     egress: [postgres, redis, temporal, nats, gateway, hostApi, connectors]
     secretEnv: *workerSecrets
     serviceAccountAnnotations: {}
+    digest: ""
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
     keda: {minReplicaCount: 0, maxReplicaCount: 10, taskQueue: aiplane-bulk, targetQueueSize: 5, activationTargetQueueSize: 0}
   worker-ingest:
     enabled: true
@@ -288,6 +327,10 @@ components:
       AWS_ACCESS_KEY_ID: {name: aiplane-staging-s3, key: access-key-id, optional: true}
       AWS_SECRET_ACCESS_KEY: {name: aiplane-staging-s3, key: secret-access-key, optional: true}
     serviceAccountAnnotations: {}
+    digest: ""
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
     keda: {minReplicaCount: 1, maxReplicaCount: 8, taskQueue: aiplane-ingest, targetQueueSize: 5, activationTargetQueueSize: 0}
   # parsing only: no model gateway, no connectors and no cloud identity. The chart drops the shared
   # ServiceAccount annotations and the Azure identity label for it and pins its secret store to env.
@@ -303,10 +346,10 @@ components:
     resources:
       requests: {cpu: 2, memory: 4Gi}
       limits: {cpu: 2, memory: 4Gi}
-    mounts: [platformConfig, hostPorts, rateLimits]
+    mounts: [platformConfig, hostPorts]
     egress: [postgres, redis, temporal, nats, hostApi, s3]
     secretEnv:
-      AIPLANE_PG_URL: {name: aiplane-worker-db, key: url}
+      AIPLANE_PG_URL: {name: aiplane-parse-db, key: url}   # role aiplane_parse: parse step only (T53)
       AIPLANE_REDIS_URL: {name: aiplane-redis, key: url}
       AIPLANE_NATS_URL: {name: aiplane-nats, key: url}
       AIPLANE_SECRET_HOST_API_TOKEN: {name: aiplane-host-api, key: token}
@@ -314,6 +357,10 @@ components:
       AWS_ACCESS_KEY_ID: {name: aiplane-staging-s3, key: access-key-id, optional: true}
       AWS_SECRET_ACCESS_KEY: {name: aiplane-staging-s3, key: secret-access-key, optional: true}
     serviceAccountAnnotations: {}
+    digest: ""
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
     keda: {minReplicaCount: 1, maxReplicaCount: 20, taskQueue: aiplane-parse, targetQueueSize: 2, activationTargetQueueSize: 0}
   bridge:
     enabled: true
@@ -335,3 +382,7 @@ components:
       AIPLANE_CENTRIFUGO_API_KEY: {name: aiplane-centrifugo, key: api-key}
       AIPLANE_SECRET_HOST_API_TOKEN: {name: aiplane-host-api, key: token}
     serviceAccountAnnotations: {}
+    digest: ""
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}

@@ -50,7 +50,23 @@ ROLE_GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         # the scheduled MCP drift check blocks an approval; it cannot create or re-pin one
         "ai_manifest_approvals": ("SELECT", "UPDATE (blocked_at)"),
     },
+    # worker-parse runs untrusted-input parsers, so it gets columns, not tables (docs/DECISIONS.md, T53)
+    "aiplane_parse": {
+        "ai_source_staging": ("SELECT", "UPDATE (tree, reject_reason, status, updated_at)"),
+        "ai_sources": ("SELECT (tenant_id, source_id, sync_owner, status)",),
+        "ai_document_trees": (
+            "SELECT (tenant_id, doc_id, parse_key, parsed_ref)",
+            "INSERT (tenant_id, doc_id, tree, parse_key, parsed_ref)",
+            "UPDATE (tree, updated_at, parse_key, parsed_ref)",
+        ),
+    },
 }
+
+# Parsing may only move a staged row to parsed; the other roles keep their own rules.
+PARSE_POLICY = (
+    "CREATE POLICY parse_sets_tree ON ai_source_staging AS RESTRICTIVE FOR UPDATE TO aiplane_parse"
+    " USING (status IN ('staged', 'parsed')) WITH CHECK (status = 'parsed')"
+)
 
 
 async def apply_grants(conninfo: str) -> None:
@@ -72,4 +88,7 @@ async def apply_grants(conninfo: str) -> None:
                     )
                 )
             log.info("granted %s on %d tables", role, len(tables))
+        if "aiplane_parse" in existing:
+            await conn.execute("DROP POLICY IF EXISTS parse_sets_tree ON ai_source_staging")
+            await conn.execute(PARSE_POLICY)
         await conn.commit()
