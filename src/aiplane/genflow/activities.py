@@ -319,13 +319,11 @@ class GenflowActivities:
         if blob.tenant_id != tenant_id:
             raise _non_retryable("document belongs to another tenant", "TenantMismatch")
         key = content_hash("fetch_and_parse", tenant_id, doc_id, content_hash(blob.data.hex()))
-        ref: ParsedRef | None = None
-        hit = await self.deps.cache.get(key)
-        if hit is not None and await self.deps.trees.get(tenant_id, doc_id) is not None:
-            ref = ParsedRef.model_validate(hit["ref"])
-        if ref is None:
+        stored = await self.deps.trees.parsed_ref(tenant_id, doc_id, key)
+        if stored is not None:
+            ref = ParsedRef.model_validate(stored)
+        else:
             tree, outline = await _heartbeating(self.deps.ingestor.parse_and_outline(blob), doc_id)
-            await self.deps.trees.put(tenant_id, doc_id, tree)
             ref = ParsedRef(
                 doc_id=doc_id,
                 title=tree.title,
@@ -333,7 +331,7 @@ class GenflowActivities:
                 section_ids=[s.section_id for s in tree.sections],
                 sizes={s.section_id: len(s.text) for s in tree.sections},
             )
-            await self.deps.cache.put(key, {"tenant_id": tenant_id, "ref": ref.model_dump()})
+            await self.deps.trees.put(tenant_id, doc_id, tree, key, ref.model_dump())
         workflow_id = activity.info().workflow_id
         await self.deps.bus.publish(
             job_subject(tenant_id, event_job_id(workflow_id), "outlined"),

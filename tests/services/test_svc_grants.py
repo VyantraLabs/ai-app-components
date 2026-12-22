@@ -11,8 +11,17 @@ from pydantic import SecretStr
 from support.pg import ensure_login_roles
 
 from aiplane.connectors.pgstores import PostgresApprovalStore
+from aiplane.core.models import Block, DocumentTree, Section
+from aiplane.genflow.pgstore import PostgresTreeStore
+from aiplane.retrieval.sources.pgstore import PostgresStagingStore
+from aiplane.retrieval.sources.staging_blobs import (
+    BlobStagingStore,
+    InMemoryStagingBlobs,
+    staging_key,
+)
 from aiplane.services import grants, migrate
 from aiplane.services.settings import Settings
+from aiplane.wiring import SyncStagingAdapter
 
 pytest_plugins = ["support.pg"]
 pytestmark = pytest.mark.integration
@@ -73,8 +82,8 @@ def test_service_roles_append_and_read_audit_but_cannot_change_it(database, role
 @pytest.mark.parametrize("role", ROLES)
 def test_data_plane_roles_read_approvals_and_cannot_write_them(database, role):
     with connect_as(database, role, tenant=None) as conn:
-        if role == "aiplane_retrieval":
-            assert denied(conn, "SELECT * FROM ai_manifest_approvals")  # it runs no connectors
+        if role in ("aiplane_retrieval", "aiplane_parse"):
+            assert denied(conn, "SELECT * FROM ai_manifest_approvals")  # they run no connectors
             return
         assert conn.execute("SELECT name FROM ai_manifest_approvals").fetchall() == [("m",)]
         for write in (
@@ -195,3 +204,120 @@ def test_job_role_reads_the_transcript_tables_and_cannot_change_them(database):
             assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
             assert denied(conn, f"DELETE FROM {table}")
             assert denied(conn, f"UPDATE {table} SET tenant_id = 't1'")
+
+
+# ---------------------------------------------------------------- aiplane_parse (T53)
+
+PARSE_TABLES = {"ai_source_staging", "ai_sources", "ai_document_trees"}
+OWNER = "run-1"
+STAGING_ROWS = (
+    "INSERT INTO ai_sources (tenant_id, source_id, ref, registered_by, sync_owner) VALUES ('t1', 'src', '{}', 'u', 'run-1')",
+    ("INSERT INTO ai_sources (tenant_id, source_id, ref, registered_by, sync_owner, status)"
+     " VALUES ('t1', 'gone', '{}', 'u', 'run-1', 'removing')"),
+    ("INSERT INTO ai_source_staging (tenant_id, source_id, item_key, action, status, updated_at)"
+     " VALUES ('t1', 'src', 'a', 'index', 'staged', 1), ('t1', 'src', 'b', 'index', 'indexing', 1),"
+     " ('t1', 'src', 'c', 'index', 'staged', 1), ('t1', 'src', 'd', 'index', 'staged', 1),"
+     " ('t1', 'gone', 'a', 'index', 'staged', 1)"),
+)
+
+
+@pytest.fixture(scope="module")
+def parse_world(database):
+    with psycopg.connect(database) as owner, owner.transaction():
+        owner.execute("SELECT set_config('aiplane.tenant_id', 't1', true)")
+        for statement in STAGING_ROWS:
+            owner.execute(statement)
+    return database
+
+
+def parse_tree(tenant: str = "t1", doc_id: str = "d1") -> DocumentTree:
+    return DocumentTree(
+        tenant_id=tenant, doc_id=doc_id, title="T",
+        sections=[Section(section_id="s0", title="S", level=1, blocks=[Block(block_id="b0", text="body")])],
+    )
+
+
+def test_parse_role_reaches_no_table_outside_its_three(parse_world):
+    with connect_as(parse_world, "aiplane_parse") as conn:
+        tables = [r[0] for r in conn.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")]
+        assert PARSE_TABLES < set(tables)
+        for table in set(tables) - PARSE_TABLES:
+            assert denied(conn, f'SELECT * FROM "{table}"'), table
+            assert denied(conn, f'INSERT INTO "{table}" DEFAULT VALUES'), table
+
+
+def test_parse_role_does_what_parsing_needs(parse_world):
+    with connect_as(parse_world, "aiplane_parse") as conn:
+        assert conn.execute("SELECT count(*) FROM ai_source_staging").fetchone()[0] == 5
+        assert conn.execute("SELECT sync_owner FROM ai_sources WHERE source_id = 'src'").fetchone() == ("run-1",)
+        conn.execute(
+            "UPDATE ai_source_staging SET tree = '{}', reject_reason = '', status = 'parsed', updated_at = 2"
+            " WHERE item_key = 'c' AND source_id = 'src'"
+        )
+        conn.execute(
+            "INSERT INTO ai_document_trees (tenant_id, doc_id, tree, parse_key, parsed_ref) VALUES ('t1', 'p', '{}', 'k', '{}')"
+        )
+        conn.execute("SELECT parse_key, parsed_ref FROM ai_document_trees")
+        conn.execute("UPDATE ai_document_trees SET tree = '{}', updated_at = now(), parse_key = 'k2', parsed_ref = '{}'")
+
+
+def test_parse_role_column_limits(parse_world):
+    with connect_as(parse_world, "aiplane_parse") as conn:
+        for statement in (
+            "SELECT tree FROM ai_document_trees",
+            "SELECT * FROM ai_document_trees",
+            "SELECT ref FROM ai_sources",
+            "SELECT source_id FROM ai_sources FOR SHARE",
+            "UPDATE ai_sources SET sync_owner = 'x'",
+            ("INSERT INTO ai_source_staging (tenant_id, source_id, item_key, action, status, updated_at)"
+             " VALUES ('t1', 'src', 'z', 'index', 'staged', 1)"),
+            "DELETE FROM ai_source_staging",
+            "UPDATE ai_source_staging SET doc_id = 'x'",
+            "UPDATE ai_source_staging SET data_key = 'x'",
+            "UPDATE ai_document_trees SET doc_id = 'x'",
+            "DELETE FROM ai_document_trees",
+        ):
+            assert denied(conn, statement), statement
+
+
+def test_parse_role_can_only_set_a_staged_row_to_parsed(parse_world):
+    with connect_as(parse_world, "aiplane_parse") as conn:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("UPDATE ai_source_staging SET status = 'done' WHERE item_key = 'a' AND source_id = 'src'")
+        cur = conn.execute("UPDATE ai_source_staging SET tree = '{}' , status = 'parsed' WHERE item_key = 'b'")
+        assert cur.rowcount == 0  # 'indexing' is past the parse step
+
+
+def test_parse_role_rls_binds(parse_world):
+    for tenant in ("t2", None):
+        with connect_as(parse_world, "aiplane_parse", tenant=tenant) as conn:
+            assert conn.execute("SELECT count(*) FROM ai_source_staging").fetchone()[0] == 0
+            assert conn.execute("SELECT count(*) FROM ai_sources").fetchone()[0] == 0
+            assert conn.execute("UPDATE ai_source_staging SET status = 'parsed'").rowcount == 0
+    with connect_as(parse_world, "aiplane_parse", tenant="t2") as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):
+        conn.execute("INSERT INTO ai_document_trees (tenant_id, doc_id, tree) VALUES ('t1', 'x', '{}')")
+
+
+async def test_store_level_parse_as_the_parse_role(parse_world):
+    url = make_conninfo(parse_world, user="aiplane_parse")
+    store = PostgresStagingStore(url)
+    assert await store.set_tree("t1", "src", OWNER, "a", {"title": "x"}, "") is True
+    assert await store.set_tree("t1", "src", "someone-else", "a", {}, "") is False
+    assert await store.set_tree("t1", "gone", OWNER, "a", {}, "") is False  # source is being removed
+    blobs = InMemoryStagingBlobs()
+    adapter = SyncStagingAdapter(BlobStagingStore(store, blobs))
+    with psycopg.connect(parse_world) as owner, owner.transaction():  # the owner stages bytes for item 'd'
+        owner.execute("SELECT set_config('aiplane.tenant_id', 't1', true)")
+        owner.execute("UPDATE ai_source_staging SET data_key = %s, filename = 'f.txt' WHERE item_key = 'd'",
+                      (staging_key("t1", "src", OWNER, "d"),))
+    blobs.objects[staging_key("t1", "src", OWNER, "d")] = b"hello"
+    blob = await adapter.blob("t1", "src", "d", OWNER)
+    assert blob is not None and blob.data == b"hello"
+
+    trees = PostgresTreeStore(url)
+    tree = parse_tree()
+    await trees.put("t1", "d9", tree, parse_key="k1", parsed_ref={"doc_id": "d9"})
+    assert await trees.parsed_ref("t1", "d9", "k1") == {"doc_id": "d9"}
+    assert await trees.parsed_ref("t1", "d9", "other") is None
+    await trees.put("t1", "d9", tree, parse_key="k2", parsed_ref={"doc_id": "d9", "v": 2})  # the upsert
+    assert await trees.parsed_ref("t1", "d9", "k2") == {"doc_id": "d9", "v": 2}

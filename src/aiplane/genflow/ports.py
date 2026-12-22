@@ -119,9 +119,15 @@ class JobSlotStore(Protocol):
 class TreeStore(Protocol):
     """Parsed document trees live here, not in Temporal payloads."""
 
-    async def put(self, tenant_id: str, doc_id: str, tree: DocumentTree) -> None: ...
+    async def put(
+        self, tenant_id: str, doc_id: str, tree: DocumentTree, parse_key: str = "", parsed_ref: dict | None = None
+    ) -> None: ...
 
     async def get(self, tenant_id: str, doc_id: str) -> DocumentTree | None: ...
+
+    async def parsed_ref(self, tenant_id: str, doc_id: str, parse_key: str) -> dict | None:
+        """The outline stored with the tree when it was parsed from bytes hashing to `parse_key`, else None."""
+        ...
 
 
 @runtime_checkable

@@ -58,15 +58,29 @@ class PostgresTreeStore(_Postgres):
     def __init__(self, conninfo: str | None = None, *, connection_factory: Callable[[], Any] | None = None):
         super().__init__(conninfo, connection_factory)
 
-    async def put(self, tenant_id: str, doc_id: str, tree: DocumentTree) -> None:
+    async def put(
+        self, tenant_id: str, doc_id: str, tree: DocumentTree, parse_key: str = "", parsed_ref: dict | None = None
+    ) -> None:
         from psycopg.types.json import Jsonb
 
         async with self._tx(tenant_id) as conn:
+            # The update repeats the values as parameters: EXCLUDED.tree would need SELECT on the tree column.
             await conn.execute(
-                "INSERT INTO ai_document_trees (tenant_id, doc_id, tree) VALUES (%s, %s, %s)"
-                " ON CONFLICT (tenant_id, doc_id) DO UPDATE SET tree = EXCLUDED.tree, updated_at = now()",
-                (tenant_id, doc_id, Jsonb(tree.model_dump(mode="json"))),
+                "INSERT INTO ai_document_trees (tenant_id, doc_id, tree, parse_key, parsed_ref) VALUES (%(t)s, %(d)s, %(tree)s, %(k)s, %(ref)s)"
+                " ON CONFLICT (tenant_id, doc_id) DO UPDATE SET tree = %(tree)s, updated_at = now(),"
+                " parse_key = %(k)s, parsed_ref = %(ref)s",
+                {"t": tenant_id, "d": doc_id, "tree": Jsonb(tree.model_dump(mode="json")), "k": parse_key,
+                 "ref": None if parsed_ref is None else Jsonb(parsed_ref)},
             )
+
+    async def parsed_ref(self, tenant_id: str, doc_id: str, parse_key: str) -> dict | None:
+        async with self._tx(tenant_id) as conn:
+            cur = await conn.execute(
+                "SELECT parsed_ref FROM ai_document_trees WHERE tenant_id = %s AND doc_id = %s AND parse_key = %s",
+                (tenant_id, doc_id, parse_key),
+            )
+            row = await cur.fetchone()
+        return None if row is None else row[0]
 
     async def get(self, tenant_id: str, doc_id: str) -> DocumentTree | None:
         async with self._tx(tenant_id) as conn:
