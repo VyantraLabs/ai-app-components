@@ -54,13 +54,18 @@ class SourceStore(Protocol):
         commit it. False when the row changed since."""
         ...
     async def get_item(self, tenant_id: str, source_id: str, item_key: str) -> ItemState | None:
-        """Committed items only, here and in `list_items` and `find_by_doc`."""
+        """Committed items only, here and in `list_items` (`find_by_doc` also returns a pending row: the
+        live access check must see that a source still governs the document)."""
         ...
     async def list_items(self, tenant_id: str, source_id: str) -> list[ItemState]: ...
     async def list_pending(self, tenant_id: str, source_id: str | None = None) -> list[tuple[str, ItemState]]:
         """(source_id, state) of the pending rows, of one source or of the tenant."""
         ...
-    async def delete_item(self, tenant_id: str, source_id: str, item_key: str) -> None: ...
+    async def delete_item(
+        self, tenant_id: str, source_id: str, item_key: str, pending_at: float | None = None
+    ) -> bool:
+        """With `pending_at`: only a row still pending with that stamp. Returns whether a row was deleted."""
+        ...
     async def find_by_doc(
         self, tenant_id: str, doc_id: str
     ) -> tuple[RegisteredSource, ItemState] | None: ...
@@ -146,8 +151,15 @@ class InMemorySourceStore:
             if t == tenant_id and source_id in (None, sid) for s in items.values() if s.pending_at is not None
         ]
 
-    async def delete_item(self, tenant_id: str, source_id: str, item_key: str) -> None:
-        self._items.get((tenant_id, source_id), {}).pop(item_key, None)
+    async def delete_item(
+        self, tenant_id: str, source_id: str, item_key: str, pending_at: float | None = None
+    ) -> bool:
+        items = self._items.get((tenant_id, source_id), {})
+        current = items.get(item_key)
+        if current is None or (pending_at is not None and current.pending_at != pending_at):
+            return False
+        del items[item_key]
+        return True
 
     async def find_by_doc(
         self, tenant_id: str, doc_id: str
@@ -156,6 +168,6 @@ class InMemorySourceStore:
             if t != tenant_id:
                 continue
             for state in items.values():
-                if state.doc_id == doc_id and state.pending_at is None and (t, sid) in self._sources:
+                if state.doc_id == doc_id and (t, sid) in self._sources:
                     return self._sources[(t, sid)].model_copy(deep=True), state.model_copy(deep=True)
         return None

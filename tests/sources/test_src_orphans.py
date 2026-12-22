@@ -199,3 +199,111 @@ async def test_a_crash_at_any_step_of_the_commit_never_serves_an_unrecorded_docu
         assert not await world.has(ALICE, "revenue")
     report = await world.service.sync(src.source_id, ALICE)
     assert report.count("ingested") == 2 and await world.has(ALICE, "revenue")
+
+
+# ------------------------------------------------------------ review fixes
+
+@pytest.mark.parametrize("mode", ["mirror", "verify_at_query"])
+async def test_reindexing_an_existing_item_hides_its_old_document_for_the_whole_window(world, monkeypatch, mode):
+    src = await world.service.register(
+        SourceRef(kind="link", uri=FOLDER_URL, connection_id="c-m365", access_mode=mode), ALICE)
+    await world.service.ingest(src.source_id, ALICE)
+    assert await world.has(ALICE, "revenue")
+    world.harness.update("f1", b"# Notes\n\nRevenue grew in cloud, v2.\n", "e-f1-2")
+
+    async def embed_dies(*a, **k):
+        raise Crash
+
+    monkeypatch.setattr(world.retrieval._embedder, "embed_chunks", embed_dies)
+    with pytest.raises(Crash):
+        await world.service.sync(src.source_id, ALICE, full=True)
+    assert not await world.has(ALICE, "revenue")  # the old version is not served from a pending item
+    pending = await world.store.list_pending("t1", src.source_id)
+    assert len(pending) == 1
+    found = await world.store.find_by_doc("t1", pending[0][1].doc_id)
+    assert found is not None and found[0].ref.access_mode == mode  # the verifier still sees a row
+
+
+async def test_a_rejected_items_document_is_hidden_before_anything_else_is_written(world, monkeypatch):
+    src = await register(world)
+    await world.service.ingest(src.source_id, ALICE)
+    world.harness.update("f1", LOCKED_PDF, "e-f1-2")
+    real = world.store.put_item
+
+    async def die(*args, **kw):
+        assert not await world.has(ALICE, "revenue")  # already hidden when the pending row is written
+        raise Crash
+
+    monkeypatch.setattr(world.store, "put_item", die)
+    with pytest.raises(Crash):
+        await world.service.sync(src.source_id, ALICE, full=True)
+    monkeypatch.setattr(world.store, "put_item", real)
+    assert not await world.has(ALICE, "revenue")
+
+
+async def test_a_sweep_that_loses_the_race_to_a_live_run_leaves_its_document_and_row(world, monkeypatch):
+    src = await crashed(world, monkeypatch)
+    ((_, stale),) = [p for p in await world.store.list_pending("t1", src.source_id)][:1]
+    world.now += STALE_AFTER + 1
+    real = world.store.delete_item
+
+    async def live_run_commits_first(*args, **kw):  # after the sweep's claim, before its delete
+        monkeypatch.setattr(world.store, "delete_item", real)
+        again = stale.model_copy(update={"pending_at": world.now + 1})
+        assert await world.store.put_item("t1", src.source_id, again)
+        await world.store.commit_item("t1", src.source_id, again.model_copy(update={"pending_at": None, "etag": "e"}),
+                                      None, world.now + 1)
+        await world.chunks.set_document_acl("t1", stale.doc_id, ["g:finance"])
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(world.store, "delete_item", live_run_commits_first)
+    await world.service.sweep(ALICE)
+    assert ("t1", stale.doc_id) in world.chunks._doc_acl
+    assert [i.doc_id for i in await world.store.list_items("t1", src.source_id)] == [stale.doc_id]
+
+
+async def test_a_run_whose_pending_row_was_swept_takes_its_own_document_out(world, monkeypatch):
+    src = await register(world)
+    real = world.retrieval.index_tree
+
+    async def sweep_then_index(*args, **kw):  # the run stalls before indexing; the lease runs out
+        world.now += STALE_AFTER + 1
+        await world.service.sweep(ALICE)
+        monkeypatch.setattr(world.retrieval, "index_tree", real)
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(world.retrieval, "index_tree", sweep_then_index)
+    report = await world.service.ingest(src.source_id, ALICE)
+    assert report.count("ingested") == 1  # the other item
+    assert await world.store.list_pending("t1", src.source_id) == []
+    recorded = {i.doc_id for i in await world.store.list_items("t1", src.source_id)}
+    assert {d for (_, d) in world.chunks._doc_acl} == recorded  # no document without an item
+
+
+async def test_delete_item_with_a_stamp_only_deletes_that_pending_row(world):
+    from aiplane.retrieval.sources.models import SourceItem
+    from aiplane.retrieval.sources.registry import ItemState
+
+    src = await register(world)
+    item = SourceItem(source_id=src.source_id, item_key="k", name="k.md")
+    assert await world.store.put_item("t1", src.source_id, ItemState(item_key="k", doc_id="d", item=item, pending_at=5.0))
+    assert not await world.store.delete_item("t1", src.source_id, "k", pending_at=4.0)
+    assert await world.store.list_pending("t1", src.source_id)
+    assert await world.store.delete_item("t1", src.source_id, "k", pending_at=5.0)
+    assert await world.store.list_pending("t1", src.source_id) == []
+
+
+@pytest.mark.integration
+async def test_pending_at_column_migration_is_idempotent_and_keeps_rows(pg_app_conninfo):
+    from aiplane.retrieval.sources.models import RegisteredSource, SourceItem
+    from aiplane.retrieval.sources.registry import ItemState
+
+    store = PostgresStagingStore(pg_app_conninfo)
+    await store.create_schema()
+    await store.put_source(RegisteredSource(
+        source_id="s-mig", tenant_id="t1", ref=SourceRef(kind="upload", uri="d"), registered_by="u"))
+    item = SourceItem(source_id="s-mig", item_key="k", name="k.md")
+    await store.put_item("t1", "s-mig", ItemState(item_key="k", doc_id="d", item=item, pending_at=5.0))
+    await store.create_schema()
+    await store.create_schema()
+    assert [s.pending_at for _, s in await store.list_pending("t1", "s-mig")] == [5.0]

@@ -172,7 +172,8 @@ class SourceService:
         """Take out what a crash or a failed delete left behind, for the tenant: finish removals, and delete
         the documents of pending items older than STALE_AFTER (the lease of a run). Safe to repeat and to
         run during a sync: a pending row is first restamped, so the run that wrote it can no longer commit
-        it and takes its own document out instead."""
+        it; the row is then deleted only if that stamp is still on it, and the document only if the row
+        went. A run that restamped it in between keeps both."""
         tenant, now = identity.tenant_id, self._clock()
         for source in await self._store.list_sources(tenant):
             if source.status == "removing":
@@ -181,9 +182,15 @@ class SourceService:
             assert state.pending_at is not None
             if state.pending_at > now - STALE_AFTER:
                 continue
-            if await self._store.claim_pending(tenant, source_id, state.item_key, state.pending_at, now):
-                await self._retrieval.delete_document(tenant, state.doc_id)
-                await self._store.delete_item(tenant, source_id, state.item_key)
+            if not await self._store.claim_pending(tenant, source_id, state.item_key, state.pending_at, now):
+                continue
+            if await self._store.delete_item(tenant, source_id, state.item_key, pending_at=now):
+                try:
+                    await self._retrieval.delete_document(tenant, state.doc_id)
+                except Exception:
+                    # the row was the only record of the document: put it back for the next sweep
+                    await self._store.put_item(tenant, source_id, state.model_copy(update={"pending_at": now}))
+                    raise
 
     # ------------------------------------------------------------ access
 
@@ -248,10 +255,10 @@ class SourceService:
             # shortcut: a takeover between this check and the delete still deletes; PostgreSQL has no
             # transaction spanning the index and the store. Close it with a "rejecting" row state.
             # do not keep serving content that no longer passes
-            # Pending and hidden before the delete: a delete that fails must not leave it served or untracked.
+            # Hidden first, then pending, then deleted: whatever fails, the document is not served and a row names it.
+            await self._retrieval.set_document_acl(source.tenant_id, row.doc_id, [NOBODY])
             retired = prior.model_copy(update={"etag": None, "principals": [], "pending_at": self._clock()})
             if await self._store.put_item(source.tenant_id, source.source_id, retired, owner):
-                await self._retrieval.set_document_acl(source.tenant_id, row.doc_id, [NOBODY])
                 await self._retrieval.delete_document(source.tenant_id, row.doc_id)
                 await self._store.delete_item(source.tenant_id, source.source_id, item.item_key)
         return ItemResult(item_key=item.item_key, name=item.name, status="rejected", detail=reason)
@@ -262,9 +269,15 @@ class SourceService:
             await self._retrieval.delete_document(source.tenant_id, row.doc_id)
         elif why == "frozen":
             await self._drop_orphans(source.tenant_id, [StagedDoc(source_id=source.source_id, item_key=row.item_key, doc_id=row.doc_id)])
-        # "superseded": the new owner's plan stages this item again and overwrites the same doc_id; a delete
-        # here would also take chunks the new owner indexed and has not recorded yet (its commit_item would
-        # then succeed with no document). The new owner's pending row names the document, so a sweep finds it.
+        elif not await self._tracked(source.tenant_id, source.source_id, row.item_key):
+            # Nobody's row names it (a sweep took ours): it is this run's alone. When another run's row (pending
+            # or committed) exists, that run overwrites the same doc_id and a delete here would take its chunks.
+            await self._retrieval.delete_document(source.tenant_id, row.doc_id)
+
+    async def _tracked(self, tenant_id: str, source_id: str, item_key: str) -> bool:
+        if await self._store.get_item(tenant_id, source_id, item_key) is not None:
+            return True
+        return any(s.item_key == item_key for _, s in await self._store.list_pending(tenant_id, source_id))
 
     async def _drop_orphans(self, tenant_id: str, docs: list[StagedDoc]) -> None:
         """Delete documents that were indexed but never recorded: nothing else refers to them."""
@@ -501,6 +514,8 @@ class SourceService:
                 return await self._settle(
                     source, owner, row, self._held(item_key, await self._stopped(source) or "superseded", item.name)
                 )
+            # An existing item's old document is replaced below: unreadable from now, not only once rewritten.
+            await self._retrieval.set_document_acl(source.tenant_id, row.doc_id, [NOBODY])
             await self._retrieval.index_tree(
                 DocumentTree.model_validate(row.tree), collection_id=row.collection_id, acl_principals=[NOBODY]
             )

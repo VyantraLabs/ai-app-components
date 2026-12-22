@@ -192,12 +192,16 @@ class PostgresSourceStore:
             rows = await cur.fetchall()
         return [(r[0], _item(r[1:])) for r in rows]
 
-    async def delete_item(self, tenant_id: str, source_id: str, item_key: str) -> None:
+    async def delete_item(
+        self, tenant_id: str, source_id: str, item_key: str, pending_at: float | None = None
+    ) -> bool:
         async with self._tx(tenant_id) as conn:
-            await conn.execute(
-                "DELETE FROM ai_source_items WHERE tenant_id = %s AND source_id = %s AND item_key = %s",
-                (tenant_id, source_id, item_key),
+            cur = await conn.execute(
+                "DELETE FROM ai_source_items WHERE tenant_id = %s AND source_id = %s AND item_key = %s"
+                " AND (%s::double precision IS NULL OR pending_at = %s)",
+                (tenant_id, source_id, item_key, pending_at, pending_at),
             )
+        return cur.rowcount > 0
 
     async def find_by_doc(self, tenant_id: str, doc_id: str) -> tuple[RegisteredSource, ItemState] | None:
         async with self._tx(tenant_id) as conn:
@@ -206,7 +210,7 @@ class PostgresSourceStore:
                 " s.schedule_assigned, s.status, i.item_key, i.doc_id, i.etag, i.principals, i.item,"
                 " i.pending_at FROM ai_source_items i JOIN ai_sources s"
                 " ON s.tenant_id = i.tenant_id AND s.source_id = i.source_id"
-                " WHERE i.tenant_id = %s AND i.doc_id = %s AND i.pending_at IS NULL ORDER BY i.source_id, i.item_key LIMIT 1",
+                " WHERE i.tenant_id = %s AND i.doc_id = %s ORDER BY i.source_id, i.item_key LIMIT 1",
                 (tenant_id, doc_id),
             )
             row = await cur.fetchone()

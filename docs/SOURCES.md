@@ -103,10 +103,16 @@ PDF is rejected.
   committed item; a missing etag makes the next sync index the item again. A rejected item's old document is
   made pending and unreadable before it is deleted. `SourceService.sweep(identity)` (tenant-scoped, idempotent)
   finishes removals and deletes the document and row of every pending item older than `STALE_AFTER` (7 days, the
-  lease of a run). It first restamps the row, so a run still alive past the lease cannot commit it. Limits:
-  the sweep is not scheduled by any workflow yet (call it from an operator job); a document is readable for
-  one store call between setting the ACL and recording the etag, and with a crash exactly there until the
-  next sync; an old version is not served while its replacement is being indexed.
+  lease of a run). It first restamps the row, so a run still alive past the lease cannot commit it, deletes the
+  row only while the stamp is unchanged and the document only if the row went. Limits:
+  - **Nothing schedules `sweep` yet (T66).** Until something does, orphaned documents are unreadable but stay in
+    the index. It needs a tenant listing, an `Identity` per tenant, and a Temporal schedule or activity, or a
+    worker-start loop beside `mcp.sweep` in `services/worker.py`. It takes any `Identity` and checks no role.
+  - A document is readable for one store call between setting the ACL and recording the etag; a crash exactly
+    there leaves it readable (backed by a committed row) until the next sync.
+  - An item's old version is not served while its replacement is being indexed, and a re-index that fails leaves
+    the item pending; on a frozen source nothing syncs again, so that item stays unreadable (and is swept after
+    7 days) until the source is thawed. Freezing is permanent in this code, so such an item is lost.
 - Every method checks the tenant and raises `KeyError` for another tenant's source id, same as not found.
 
 ## Not verified / not done
