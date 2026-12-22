@@ -700,7 +700,6 @@ Consequences: a deployment without the bucket behaves as before, with bytes in P
 
 Reverse if: the host wants one storage port for reads and writes (then extend `ObjectStore` with an `architect` decision), or backups of staging bytes are acceptable after all.
 
-<<<<<<< HEAD
 ## 2026-12-22 Documents without a committed item are unreadable, and a sweep removes them (T44)
 
 Context: a process that died between `index_tree` and `put_item`, or a clean-up delete that failed after a run's staging rows were dropped, left a document that was searchable (real ACL), named by no item row, and unknown to `remove`.
@@ -716,7 +715,7 @@ Rejected: a `visible` column read by the chunk search (retrieval would depend on
 Consequences: one extra item write and one extra ACL update per indexed item. Readable-without-etag lasts one call. Nothing schedules `sweep`; until then pending documents are unreadable but still take space. The schema gains `ai_source_items.pending_at` (idempotent `ADD COLUMN IF NOT EXISTS`).
 
 Reverse if: the chunk store and the item rows move into one database (then one transaction replaces the ordering), or the extra writes show up in sync throughput.
-=======
+
 ## Redis or Valkey (Task 8)
 
 Decision: the dependency is "Redis or Valkey". Nothing in aiplane is Redis-specific beyond the RESP protocol, `EVAL` with `redis.call`, sets, `EXPIRE` and `TIME`. The chart defaults are Valkey for the onprem and aws values and Redis for azure (Azure Cache for Redis / Azure Managed Redis is Redis).
@@ -778,4 +777,3 @@ Chart and runbook changes needed (owned by the chart agent, not made here):
 Rollback: point `worker-parse` back at `aiplane-worker-db`. The new columns are additive and unused by older code.
 
 Reverse if: parsing needs another table (then add that one grant, not the worker's), or per-tenant credentials are wanted (a new decision for the user).
->>>>>>> main
