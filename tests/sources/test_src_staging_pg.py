@@ -127,3 +127,29 @@ async def test_a_plan_sweeps_only_whole_stale_runs_of_other_sources(store):
     await store.begin(tenant, "s1", "r1", "c1", [], week + 100.0)
     assert [p.item_key for p in await store.page(tenant, "s2", "r2", None, 10)] == ["n", "o"]
     assert await store.summary(tenant, "s3", "r3") is None  # swept, owner released
+
+
+async def test_with_blobs_the_row_holds_the_key_and_no_bytes_and_an_old_inline_row_still_reads(store, pg_app_conninfo):
+    import psycopg
+
+    from aiplane.retrieval.sources.staging_blobs import (
+        BlobStagingStore,
+        InMemoryStagingBlobs,
+    )
+
+    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    await source(store, tenant)
+    blobs = InMemoryStagingBlobs()
+    wrapped = BlobStagingStore(store, blobs)
+    await wrapped.begin(tenant, "s1", "a", None, [row("k1"), row("old", status="staged", data=b"inline")], 100.0)
+    assert await wrapped.put(tenant, "s1", "a", row("k1", status="staged", data=b"payload"))
+    async with await psycopg.AsyncConnection.connect(pg_app_conninfo) as conn, conn.transaction():
+        await conn.execute("SELECT set_config('aiplane.tenant_id', %s, true)", (tenant,))
+        cur = await conn.execute("SELECT item_key, data, data_key FROM ai_source_staging ORDER BY item_key")
+        rows = {r[0]: (r[1], r[2]) for r in await cur.fetchall()}
+    assert rows["k1"][0] is None and rows["k1"][1] in blobs.objects
+    assert rows["old"] == (b"inline", "")
+    assert (await wrapped.get(tenant, "s1", "a", "k1")).data == b"payload"
+    assert (await wrapped.get(tenant, "s1", "a", "old")).data == b"inline"
+    assert await wrapped.put(tenant, "s1", "a", row("k1", status="done"))
+    assert blobs.objects == {}

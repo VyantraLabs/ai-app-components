@@ -615,7 +615,10 @@ async def build_genflow_deps(res: Resources) -> GenflowDeps:
         trees = PostgresTreeStore(connection_factory=pool.connection)
         slots = PostgresJobSlotStore(connection_factory=pool.connection)
         segments = PostgresSegmentStore(connection_factory=pool.connection)
-    res.staging = PostgresStagingStore(connection_factory=pool.connection) if pool else InMemoryStagingStore()
+    res.staging = (
+        with_staged_bytes_in_s3(res, PostgresStagingStore(connection_factory=pool.connection))
+        if pool else InMemoryStagingStore()
+    )
     _tool_provider(ports, res.connectors)  # only for its "both configured" refusal; host tools are chat only
     tools = None
     if res.connectors is not None:  # artifacts are shared: never the interactive harness here
@@ -632,6 +635,20 @@ async def build_genflow_deps(res: Resources) -> GenflowDeps:
         extractors=packs.extractors, item_sources=packs.item_sources,
         session_context=ports.session_context, principals=ports.principal_resolver,
     )
+
+
+def with_staged_bytes_in_s3(res: Resources, store: SyncStagingStore) -> SyncStagingStore:
+    """`store` with document bytes kept in the staging bucket; unchanged when none is configured."""
+    bucket = res.settings.staging_s3_bucket
+    if bucket is None:
+        return store
+    import boto3
+
+    from ..retrieval.sources.staging_blobs import BlobStagingStore
+    from ..retrieval.sources.staging_s3 import S3StagingBlobs
+
+    client = boto3.client("s3", endpoint_url=res.settings.staging_s3_endpoint)
+    return BlobStagingStore(store, S3StagingBlobs(client, bucket))
 
 
 def build_agent_runtime(

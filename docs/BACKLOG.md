@@ -103,7 +103,7 @@ Ordered. Each task names the subagent that owns the main work and what "done" me
 - [x] **T59 Member removed while a job runs** (implementer). The result is not stored for, or delivered to, a removed member. Done: failing tests first.
 - [ ] **T60 Revoke open channel subscriptions of a removed member** (architect first). A removed member keeps a session channel subscription they already hold (live insights, transcript) until the token expires (900 s). Done: a revoke through Centrifugo's unsubscribe or disconnect API that the host can call, tested against the real server.
 - [ ] **T61 Transcript endpoint paging and OpenAPI** (implementer). The transcript endpoint returns the whole live transcript with no paging, and `app.openapi()` fails on the job_api app with an unresolved `JSONResponse` reference.
-- [ ] **T62 Document bytes staged in PostgreSQL** (needs user). Source sync stages raw bytes (up to 50 MB each) in `ai_source_staging` until commit, so they reach WAL and backups. Options: accept, or object storage behind the same port.
+- [x] **T62 Document bytes staged in PostgreSQL**. Source sync stages raw bytes (up to 50 MB each) in `ai_source_staging` until commit, so they reach WAL and backups. Done: bytes go to an S3-compatible bucket behind `StagingBlobStore` (`docs/SOURCES.md`, `docs/DECISIONS.md` 2026-12-22); the row keeps the key; deleted on commit, reject, retry, replan, finish and drop; bucket lifecycle expiry is the orphan backstop. Offline tests pass; real bucket and PostgreSQL tests not run.
 
 ## Open decisions that need the user
 

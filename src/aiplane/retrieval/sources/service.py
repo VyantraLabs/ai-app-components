@@ -215,7 +215,7 @@ class SourceService:
         # shortcut: a crash between this write and the deletion leaves the old version served until
         # the next sync changes that item; closing it needs a "rejecting" row state.
         if not await self._write(
-            source, owner, row, status="rejected", result="rejected", data=None, tree=None, reject_reason=reason
+            source, owner, row, status="rejected", result="rejected", data=None, data_key="", tree=None, reject_reason=reason
         ):
             return self._held(item.item_key, "superseded", item.name)
         if prior is not None and await self._staging.owns(source.tenant_id, source.source_id, owner):
@@ -387,7 +387,7 @@ class SourceService:
         """Record how an item ended (the result is also what a retry gets back) and drop its bytes."""
         status = {"rejected": "rejected", "unchanged": "held" if result.detail else "done"}.get(result.status, "done")
         shown = result.detail if status == "held" else result.status
-        await self._write(source, owner, row, status=status, result=shown, data=None, tree=None, **changes)
+        await self._write(source, owner, row, status=status, result=shown, data=None, data_key="", tree=None, **changes)
         return result
 
     async def stage(

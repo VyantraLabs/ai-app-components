@@ -217,7 +217,7 @@ _OWNS = (
 )
 _ROW = (
     "item_key, action, status, item, doc_id, acl, filename, collection_id, data, tree, reject_reason, result,"
-    " warnings, updated_at"
+    " warnings, updated_at, data_key"
 )
 _ROW_COLUMNS = _ROW.split(", ")
 _UNFINISHED_SQL = "status IN ('planned', 'staged', 'parsed', 'indexing')"
@@ -292,12 +292,13 @@ class PostgresStagingStore(PostgresSourceStore):
                 "UPDATE ai_source_staging t SET status = %(status)s, doc_id = %(doc_id)s, acl = %(acl)s,"
                 " filename = %(filename)s, collection_id = %(collection_id)s, data = %(data)s, tree = %(tree)s,"
                 " reject_reason = %(reject)s, result = %(result)s, warnings = %(warnings)s,"
-                " updated_at = %(updated_at)s FROM " + _OWNS
+                " updated_at = %(updated_at)s, data_key = %(data_key)s FROM " + _OWNS
                 + " WHERE t.tenant_id = %(t)s AND t.source_id = %(s)s AND t.item_key = %(key)s",
                 {
                     "t": tenant_id, "s": source_id, "owner": owner, "key": row.item_key, "status": v[2],
                     "doc_id": v[4], "acl": v[5], "filename": v[6], "collection_id": v[7], "data": v[8],
                     "tree": v[9], "reject": v[10], "result": v[11], "warnings": v[12], "updated_at": v[13],
+                    "data_key": v[14],
                 },
             )
         return cur.rowcount > 0
@@ -400,7 +401,7 @@ def _values(row: StagingRow) -> tuple[Any, ...]:
         row.item_key, row.action, row.status,
         Jsonb(row.item.model_dump(mode="json")) if row.item is not None else None, row.doc_id, row.acl,
         row.filename, row.collection_id, row.data, Jsonb(row.tree) if row.tree is not None else None,
-        row.reject_reason, row.result, row.warnings, row.updated_at,
+        row.reject_reason, row.result, row.warnings, row.updated_at, row.data_key,
     )
 
 
@@ -409,5 +410,5 @@ def _staging_row(r: Any) -> StagingRow:
         item_key=r[0], action=r[1], status=r[2], item=SourceItem.model_validate(r[3]) if r[3] is not None else None,
         doc_id=r[4], acl=list(r[5]) if r[5] is not None else None, filename=r[6], collection_id=r[7],
         data=bytes(r[8]) if r[8] is not None else None, tree=r[9], reject_reason=r[10], result=r[11],
-        warnings=list(r[12]), updated_at=r[13],
+        warnings=list(r[12]), updated_at=r[13], data_key=r[14],
     )

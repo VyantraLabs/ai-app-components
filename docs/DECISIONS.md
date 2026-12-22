@@ -684,3 +684,18 @@ Rejected: a uid per child (CAP_SETUID gives a non-root container no effective ca
 Consequences: the parse image must contain `libseccomp.so.2`. A parse pod with a token file, `/var/run/secrets` or `parseSlots` above 1 needs a kernel 5.13 or later with Landlock enabled and a RuntimeDefault profile that allows `landlock_*`, or it refuses to start. Without Landlock a hostile parse can still read pod files readable by uid 10001 (config without secrets) and modify existing files of 10001 in /tmp. Kernel exploits and side channels are not covered. The Landlock layer, the x86_64 filter and Docling OCR under the filter are unverified (T63).
 
 Reverse if: Docling needs fork, exec or sockets at runtime (then allow process creation but keep `setsid`/`setpgid` denied and rely on the group kill); target nodes lack Landlock while `parse_slots` > 1 or an identity is needed on a parsing pod (then a parse sidecar, or a uid per child when Kubernetes supports ambient capabilities); kernel exploits become a realistic threat (gVisor or Kata through `runtimeClassName` on `worker-parse`).
+
+## 2026-12-22 Staged document bytes move to object storage behind a new `StagingBlobStore` (T62)
+
+Context: per-item source sync (T51) staged raw bytes (up to 50 MB each) in `ai_source_staging.data`, so they reached WAL and backups. The brief was to use the existing storage port, but `ObjectStore` (`retrieval/sources/storage.py`) is read-only (`list`, `get`, `head`) and is the host's view of a source's files, not a place to write.
+
+Decision: a new Protocol `StagingBlobStore` (`put`, `get`, `delete`, `delete_prefix`) in `retrieval/sources/staging.py`. It is not one of the fixed contracts (`core/models.py`, `ports.py`, `events.py`, `connectors/contracts.py` are untouched, `ObjectStore` is unchanged). `BlobStagingStore` wraps any `SyncStagingStore`: bytes go to `staging/{tenant}/{source}/{owner}/{sha256(item key)}`, the row keeps only `data_key`. `S3StagingBlobs` uses a boto3 client (S3 or MinIO) and refuses keys outside `staging/`. Compose and the job API wrap the PostgreSQL staging store when `AIPLANE_STAGING_S3_BUCKET` is set. The object is deleted when a row is written without its key (commit, reject, hold), and on `begin`, `clear` and `drop`. The owner is in the key so a superseded run deletes only its own object. A read of a row whose key is outside its source's prefix is refused.
+- Migration: `data_key text NOT NULL DEFAULT ''` is added; `data` stays. Old rows with inline bytes are read as before. Once every deployment sets the bucket and a release has passed, drop `data` and the fallback.
+- Orphans (crash or cancelled run that never reaches `finish`, stale runs of other sources swept by a plan): no sweeper; a bucket lifecycle rule expires `staging/` after 2 days.
+- boto3 was already an extra (`vaults`); it is added to `retrieval` too, so the pods that run source sync have it.
+
+Rejected: adding `put`/`delete` to `ObjectStore` (a contract every host store would have to meet, for a different purpose); a sweeper job (the lifecycle rule does the same with no code); keeping the bytes in PostgreSQL (the T62 problem).
+
+Consequences: a deployment without the bucket behaves as before, with bytes in PostgreSQL. Staged bytes need an S3-compatible bucket and credentials on the ingest and parse pods. The real-bucket test (`AIPLANE_TEST_S3_ENDPOINT`, `AIPLANE_TEST_S3_BUCKET`) and the PostgreSQL staging test have not run.
+
+Reverse if: the host wants one storage port for reads and writes (then extend `ObjectStore` with an `architect` decision), or backups of staging bytes are acceptable after all.

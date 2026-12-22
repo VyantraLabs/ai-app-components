@@ -324,7 +324,7 @@ async def _build_sources(
     # the worker, so this process needs no gateway and no access to the chunk tables.
     service = build_source_service(
         connectors.harness, store, None, ports.document_source, NamespacedIdentityMap(),  # type: ignore[arg-type]
-        staging=store if pool else None,
+        staging=compose.with_staged_bytes_in_s3(res, store) if pool else None,
     )
     return (service, opening_check(connectors.harness)), connectors.harness
 

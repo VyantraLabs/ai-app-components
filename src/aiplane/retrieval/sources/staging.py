@@ -36,12 +36,23 @@ class StagingRow(BaseModel):
     filename: str = ""
     collection_id: str | None = None
     data: bytes | None = None
+    data_key: str = ""  # object key of the staged bytes; "" for rows without one (inline `data`, written before T62)
     tree: dict[str, Any] | None = None
     reject_reason: str = ""
     # done: the ItemResult status; held: "frozen" or "removed"; failed: an error class name
     result: str = ""
     warnings: list[str] = Field(default_factory=list)
     updated_at: float = 0.0
+
+
+class StagingBlobStore(Protocol):
+    """Object storage for staged document bytes (a new port: `ObjectStore` is read-only).
+    Keys come from `staging_blobs.staging_key`; the store may refuse any key outside `staging/`."""
+
+    async def put(self, key: str, data: bytes) -> None: ...
+    async def get(self, key: str) -> bytes: ...
+    async def delete(self, key: str) -> None: ...
+    async def delete_prefix(self, prefix: str) -> None: ...
 
 
 class StagedDoc(BaseModel):

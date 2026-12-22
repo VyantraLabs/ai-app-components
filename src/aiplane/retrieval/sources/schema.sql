@@ -61,6 +61,10 @@ CREATE TABLE IF NOT EXISTS ai_source_staging (
     PRIMARY KEY (tenant_id, source_id, item_key)
 );
 
+-- Staged bytes live in object storage; the row keeps the key. `data` stays for rows written before
+-- that and is dropped in a later release (docs/SOURCES.md).
+ALTER TABLE ai_source_staging ADD COLUMN IF NOT EXISTS data_key text NOT NULL DEFAULT '';
+
 -- After a transaction-local set_config PostgreSQL leaves the setting as '' (not NULL) for the
 -- rest of the session. The policy maps '' to NULL, which matches no row, and the CHECK refuses
 -- a stored empty tenant id, so a pooled connection that sets no tenant sees and writes nothing.

@@ -122,4 +122,22 @@ PDF is rejected.
   in memory otherwise (dev). Periodic sync has a scheduler (Temporal Schedules, `docs/GENFLOW.md`). There is no
   transactional guarantee between the index and the source state (a crash between indexing and saving state
   re-ingests the item next time, which is idempotent).
+- **Staged bytes (T62).** With `AIPLANE_STAGING_S3_BUCKET` set (and `AIPLANE_STAGING_S3_ENDPOINT` for MinIO; credentials
+  from the standard `AWS_*` variables), per-item sync keeps document bytes in that bucket under
+  `staging/{tenant}/{source}/{owner}/{hash of item key}`, not in `ai_source_staging`. The row keeps metadata and the key
+  (`data_key`); `data` stays NULL. The object is deleted when the item commits, is rejected or held, is overwritten by a
+  retry (same key), when a new plan replaces the run, when `finish` ends it and when the source is dropped. A write by a
+  run that lost the source deletes its own object at once. `BlobStagingStore` (`staging_blobs.py`) wraps any staging
+  store; `S3StagingBlobs` (`staging_s3.py`) is the boto3 implementation, confined to `staging/`; bytes are never in
+  workflow payloads or logs. The port is `StagingBlobStore` (`staging.py`), not `ObjectStore`, which is read-only.
+  - **Orphans.** A run that crashes or is cancelled before `finish` leaves objects until its source is planned or
+    dropped again; objects of other sources swept by a plan are not listed. There is no sweeper: put a lifecycle rule
+    on the bucket that expires `staging/` after 2 days (longer than the longest item, shorter than any retention
+    concern). Example: `aws s3api put-bucket-lifecycle-configuration` with `Filter.Prefix = staging/`, `Expiration.Days = 2`
+    (MinIO: `mc ilm rule add --prefix staging/ --expire-days 2`). The Helm chart does not yet pass the two settings or
+    create the rule; set them in the pod environment.
+  - **Migration.** `data_key` is a new column (`schema.sql`, idempotent). Rows written before it, or with no bucket
+    configured, keep inline `data` and are read as before; settling such a row just clears it. Rows live at most one run
+    (7 days at the outside, the staging sweep), so once every deployment has the bucket set and one release has passed,
+    drop `data` in a later release (`ALTER TABLE ai_source_staging DROP COLUMN data`) and the fallback in `staging_blobs.py`.
 - Not in the parsers' reach yet, so rejected as `unsupported_type`: legacy doc/ppt/xls, images.
