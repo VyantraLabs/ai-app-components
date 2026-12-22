@@ -149,6 +149,23 @@ async def test_bridge_keeps_notifying_when_one_user_fails(caplog):
     assert "bad.user" not in text and "secret" not in text and "RuntimeError" in text
 
 
+async def test_bridge_lets_cancellation_propagate():
+    import asyncio
+
+    class Cancelling(InMemoryPublisher):
+        async def notify_user(self, tenant_id, user_id, type, payload):
+            raise asyncio.CancelledError
+
+    async def lookup(tenant, job):
+        return ["u1", "u2"]
+
+    bridge = BusToRealtimeBridge(InMemoryBus().subscribe, Cancelling(), lookup)
+    ev = JobEvent(tenant_id="t1", job_id="j1", kind="progress", percent=1, detail={})
+    with pytest.raises(asyncio.CancelledError):
+        await bridge.handle("ai.t1.job.j1.progress", ev.model_dump())
+    assert bridge.failed_notifications == 0
+
+
 async def test_bridge_lookup_failure_propagates():
     async def lookup(tenant, job):
         raise RuntimeError("db down")

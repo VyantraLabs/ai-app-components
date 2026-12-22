@@ -47,6 +47,17 @@ def test_every_name_builder_encodes_every_part():
     assert job_subject(bad, bad, bad).count(".") == 4
     assert channel("durable", bad, bad, bad).count(".") == 2
     assert user_channel(bad, bad).count(".") == 2
+    assert session_subject(bad, bad, bad).count(".") == 4
+
+
+def test_a_part_starting_with_tilde_is_always_rehashed():
+    enc = _part("a.b")
+    assert _part(enc) != enc  # without the `~` check an encoded part would pass through unchanged
+
+
+def test_length_limit_is_80():
+    assert _part("x" * 80) == "x" * 80
+    assert _part("x" * 81).startswith("~")
 
 
 def test_worst_case_names_fit_255():

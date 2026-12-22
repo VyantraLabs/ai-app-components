@@ -84,7 +84,7 @@ class RealtimeTokenIssuer:
     def _own_channels(self, identity: Identity) -> list[str]:
         try:
             return [user_channel(identity.tenant_id, identity.user_id)]
-        except ValueError:  # only an empty user id: it must not cost the session channels
+        except ValueError:  # only an empty tenant or user id: it must not cost the session channels
             return []
 
     async def subscription_token(

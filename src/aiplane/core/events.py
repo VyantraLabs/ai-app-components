@@ -24,6 +24,7 @@ def _safe(part: str) -> str:
     with `~` is kept. Any other part becomes `~` plus the first 32 characters of the lowercase,
     unpadded base32 of the SHA-256 of its UTF-8 bytes. An empty part raises ValueError.
     Hosts and clients never build names by hand; they ask this module.
+    Centrifugo also reserves `$` (as a channel prefix), `/` (channel patterns in PRO), `*` and `&`, and requires ASCII; the kept set is safe because names always start with `durable:` or `ephemeral:` and the compose pins OSS v6.10.6.
     """
     if not part:
         raise ValueError("an empty id cannot name a subject or channel")
