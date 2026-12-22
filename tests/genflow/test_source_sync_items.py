@@ -247,6 +247,39 @@ async def test_a_file_over_a_parse_limit_is_recorded_not_raised_and_commit_rejec
     assert res.outcome.counts == {"rejected": 2} and res.outcome.cursor_stored
 
 
+async def failing_blob(monkeypatch, rig, exc):
+    async def blob(tenant_id, source_id, item_key, owner):
+        if item_key.endswith("f0000"):
+            raise exc
+        return await real(tenant_id, source_id, item_key, owner)
+
+    real = rig.stack.deps.staging.blob
+    monkeypatch.setattr(rig.stack.deps.staging, "blob", blob)
+    res, _ = await rig.run()
+    return res
+
+
+async def test_a_staged_object_that_cannot_be_read_ends_its_item_failed_after_the_retries(monkeypatch, stack):
+    class NoSuchKey(Exception):
+        pass
+
+    rig = await make_rig(monkeypatch, stack, 2)
+    res = await failing_blob(monkeypatch, rig, NoSuchKey(f"missing {SECRET}"))
+    assert rig.shim.attempts["parse_sync_item"] == 5 + 1  # the lost object five times, the other item once
+    assert [i.item_id for i in rig.wf.status().items] == ["d1:f0000"]
+    assert res.state == "completed_with_gaps" and res.outcome.counts.get("ingested") == 1 and not res.outcome.cursor_stored
+    assert SECRET not in json.dumps(rig.wf.status().items[0].error or "")
+
+
+async def test_a_refused_staging_key_is_not_retried(monkeypatch, stack):
+    from aiplane.retrieval.sources.staging_blobs import StagingKeyRefused
+
+    rig = await make_rig(monkeypatch, stack, 2)
+    res = await failing_blob(monkeypatch, rig, StagingKeyRefused("outside"))
+    assert rig.shim.attempts["parse_sync_item"] == 2  # one try each
+    assert [i.item_id for i in rig.wf.status().items] == ["d1:f0000"] and res.state == "completed_with_gaps"
+
+
 # ------------------------------------------------------------------ freeze and remove
 
 async def test_freeze_mid_run_stops_new_items_and_leaves_no_rows_or_orphans(monkeypatch, stack):

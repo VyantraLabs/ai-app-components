@@ -19,6 +19,7 @@ network:
     redis:      {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]}
     nats:       {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]}
     temporal:   {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: temporal}}}]}
+    s3:         {to: [{ipBlock: {cidr: 10.0.0.0/16}}]}   # placeholder: your bucket's endpoint (VPC endpoint or private link); port 443, MinIO 9000
     gateway:    {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ai}}}]}
     hostApi:    {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: host}}}]}
     centrifugo: {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: realtime}}}]}

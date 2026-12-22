@@ -132,10 +132,14 @@ PDF is rejected.
   workflow payloads or logs. The port is `StagingBlobStore` (`staging.py`), not `ObjectStore`, which is read-only.
   - **Orphans.** A run that crashes or is cancelled before `finish` leaves objects until its source is planned or
     dropped again; objects of other sources swept by a plan are not listed. There is no sweeper: put a lifecycle rule
-    on the bucket that expires `staging/` after 2 days (longer than the longest item, shorter than any retention
-    concern). Example: `aws s3api put-bucket-lifecycle-configuration` with `Filter.Prefix = staging/`, `Expiration.Days = 2`
-    (MinIO: `mc ilm rule add --prefix staging/ --expire-days 2`). The Helm chart does not yet pass the two settings or
-    create the rule; set them in the pod environment.
+    on the bucket that expires `staging/` after 8 days (longer than the 7 days `STALE_AFTER` after which a run is swept, shorter than any retention
+    concern). Example: `aws s3api put-bucket-lifecycle-configuration` with `Filter.Prefix = staging/`, `Expiration.Days = 8`
+    (MinIO: `mc ilm rule add --prefix staging/ --expire-days 8`). The Helm chart passes both settings (`config.stagingS3Bucket`, `config.stagingS3Endpoint`; `deploy/README.md`) to `job-api`, `worker-ingest` and `worker-parse`, opens their `s3` egress and takes the keys from
+    Secret `aiplane-staging-s3`; it does not create the lifecycle rule.
+  - **Rollout.** Set the bucket on every pod at once and only after every pod runs T62 code: a pod that does not know the
+    setting keeps writing inline bytes, and a pod that does read rows written either way, but a T62 pod
+    that stages to the bucket while an older parse pod is still running leaves that parse pod unable to read the
+    bytes (it sees `data_key` and no `data`). Deploy the code, then set the bucket in one release.
   - **Migration.** `data_key` is a new column (`schema.sql`, idempotent). Rows written before it, or with no bucket
     configured, keep inline `data` and are read as before; settling such a row just clears it. Rows live at most one run
     (7 days at the outside, the staging sweep), so once every deployment has the bucket set and one release has passed,

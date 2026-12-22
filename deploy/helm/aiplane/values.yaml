@@ -41,6 +41,12 @@ config:
   parseSlots: 1
   parseThreads: 2         # model threads; keep equal to the CPU request of worker-parse
   sourceAdminRoles: ""    # comma-separated roles that may schedule sources with assigned access (job API)
+  # Bucket for the bytes of source sync (AIPLANE_STAGING_S3_BUCKET; the keys live under staging/, expire them
+  # with a lifecycle rule, deploy/README.md). Empty keeps the bytes in PostgreSQL. stagingS3Endpoint is for
+  # MinIO or another S3-compatible server. Credentials are never values: workload identity, or AWS_ACCESS_KEY_ID
+  # and AWS_SECRET_ACCESS_KEY from a Secret in secretEnv of job-api, worker-ingest and worker-parse (no identity).
+  stagingS3Bucket: ""
+  stagingS3Endpoint: ""
   # Connector secrets. Empty means `env`: add AIPLANE_SECRET_<REF> entries to a component's secretEnv.
   # Any other store also needs the `vaults` extra in that image. A public vault endpoint is covered by
   # the `connectors` egress rule; a private or in-cluster one needs a network.extraEgress rule.
@@ -96,6 +102,7 @@ network:
     temporal:   {port: 7233, to: [], allowAnyDestination: false}
     nats:       {port: 4222, to: [], allowAnyDestination: false}
     gateway:    {port: 443, to: [], allowAnyDestination: false}
+    s3:         {port: 443, to: [], allowAnyDestination: false}   # staging bucket; used only while config.stagingS3Bucket is set (MinIO: its port)
     hostApi:    {port: 8080, to: [], allowAnyDestination: false}
     centrifugo: {port: 8000, to: [], allowAnyDestination: false}
     # Connector hosts (Microsoft, Google, SharePoint): HTTPS to the internet but not to private ranges.
@@ -191,8 +198,10 @@ components:
       limits: {memory: 512Mi}
     # The source routes need the connector manifests, the platform config and postgres.
     mounts: [platformConfig, hostPorts, connectors]
-    egress: [temporal, redis, hostApi, postgres, connectors]
+    egress: [temporal, redis, hostApi, postgres, connectors, s3]
     secretEnv:
+      AWS_ACCESS_KEY_ID: {name: aiplane-staging-s3, key: access-key-id, optional: true}   # unused with workload identity
+      AWS_SECRET_ACCESS_KEY: {name: aiplane-staging-s3, key: secret-access-key, optional: true}
       # optional: unused while files.connectorManifests is empty; with connectors on, start-up refuses its absence
       AIPLANE_PG_URL: {name: aiplane-job-db, key: url, optional: true}
       AIPLANE_REDIS_URL: {name: aiplane-redis, key: url}
@@ -273,8 +282,11 @@ components:
       requests: {cpu: 500m, memory: 1536Mi}   # parses nothing since T51: no Docling, no models
       limits: {cpu: 1, memory: 1536Mi}
     mounts: [platformConfig, hostPorts, rateLimits, connectors]
-    egress: [postgres, redis, temporal, nats, gateway, hostApi, connectors]
-    secretEnv: *workerSecrets
+    egress: [postgres, redis, temporal, nats, gateway, hostApi, connectors, s3]
+    secretEnv:
+      <<: *workerSecrets
+      AWS_ACCESS_KEY_ID: {name: aiplane-staging-s3, key: access-key-id, optional: true}
+      AWS_SECRET_ACCESS_KEY: {name: aiplane-staging-s3, key: secret-access-key, optional: true}
     serviceAccountAnnotations: {}
     keda: {minReplicaCount: 1, maxReplicaCount: 8, taskQueue: aiplane-ingest, targetQueueSize: 5, activationTargetQueueSize: 0}
   # parsing only: no model gateway, no connectors and no cloud identity. The chart drops the shared
@@ -292,12 +304,15 @@ components:
       requests: {cpu: 2, memory: 4Gi}
       limits: {cpu: 2, memory: 4Gi}
     mounts: [platformConfig, hostPorts, rateLimits]
-    egress: [postgres, redis, temporal, nats, hostApi]
+    egress: [postgres, redis, temporal, nats, hostApi, s3]
     secretEnv:
       AIPLANE_PG_URL: {name: aiplane-worker-db, key: url}
       AIPLANE_REDIS_URL: {name: aiplane-redis, key: url}
       AIPLANE_NATS_URL: {name: aiplane-nats, key: url}
       AIPLANE_SECRET_HOST_API_TOKEN: {name: aiplane-host-api, key: token}
+      # no cloud identity on this pod, so the bucket needs static keys (a scoped IAM user or MinIO user)
+      AWS_ACCESS_KEY_ID: {name: aiplane-staging-s3, key: access-key-id, optional: true}
+      AWS_SECRET_ACCESS_KEY: {name: aiplane-staging-s3, key: secret-access-key, optional: true}
     serviceAccountAnnotations: {}
     keda: {minReplicaCount: 1, maxReplicaCount: 20, taskQueue: aiplane-parse, targetQueueSize: 2, activationTargetQueueSize: 0}
   bridge:

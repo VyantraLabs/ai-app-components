@@ -640,7 +640,7 @@ async def build_genflow_deps(res: Resources) -> GenflowDeps:
 def with_staged_bytes_in_s3(res: Resources, store: SyncStagingStore) -> SyncStagingStore:
     """`store` with document bytes kept in the staging bucket; unchanged when none is configured."""
     bucket = res.settings.staging_s3_bucket
-    if bucket is None:
+    if not bucket:
         return store
     import boto3
 

@@ -63,6 +63,12 @@ data:
   {{- with .Values.config.sourceAdminRoles }}
   AIPLANE_SOURCE_ADMIN_ROLES: {{ . | quote }}
   {{- end }}
+  {{- with .Values.config.stagingS3Bucket }}
+  AIPLANE_STAGING_S3_BUCKET: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.stagingS3Endpoint }}
+  AIPLANE_STAGING_S3_ENDPOINT: {{ . | quote }}
+  {{- end }}
   {{- with .Values.config.secretStore }}
   AIPLANE_SECRET_STORE: {{ . | quote }}
   {{- end }}

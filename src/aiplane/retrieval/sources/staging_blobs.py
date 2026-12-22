@@ -26,12 +26,24 @@ from .staging import (
 PREFIX = "staging/"
 
 
+class StagingKeyRefused(ValueError):
+    """A key outside the staging prefix or outside its source's. Retrying cannot change that."""
+
+
+def _segment(value: str) -> str:
+    return quote(value, safe="").replace(".", "%2E")  # so "." and ".." stay names, not path steps
+
+
 def source_prefix(tenant_id: str, source_id: str) -> str:
-    return f"{PREFIX}{quote(tenant_id, safe='')}/{quote(source_id, safe='')}/"
+    return f"{PREFIX}{_segment(tenant_id)}/{_segment(source_id)}/"
+
+
+def owner_prefix(tenant_id: str, source_id: str, owner: str) -> str:
+    return f"{source_prefix(tenant_id, source_id)}{_segment(owner)}/"
 
 
 def staging_key(tenant_id: str, source_id: str, owner: str, item_key: str) -> str:
-    return f"{source_prefix(tenant_id, source_id)}{quote(owner, safe='')}/{hashlib.sha256(item_key.encode()).hexdigest()}"
+    return f"{owner_prefix(tenant_id, source_id, owner)}{hashlib.sha256(item_key.encode()).hexdigest()}"
 
 
 class InMemoryStagingBlobs:
@@ -80,7 +92,7 @@ class BlobStagingStore:
         # only the parse step reads bytes; later steps get the row without a 50 MB download
         if row is not None and row.data_key and row.status == "staged":
             if not row.data_key.startswith(source_prefix(tenant_id, source_id)):
-                raise ValueError("staged object key is outside the source's prefix")
+                raise StagingKeyRefused("staged object key is outside the source's prefix")
             row.data = await self._blobs.get(row.data_key)
         return row
 
@@ -96,7 +108,7 @@ class BlobStagingStore:
         stored = row.model_copy(update={"data": None}) if row.data_key else row  # keep the key, never re-store bytes
         if not await self._inner.put(tenant_id, source_id, owner, stored):
             return False
-        if old is not None and old.data_key:
+        if old is not None and old.data_key and old.data_key.startswith(source_prefix(tenant_id, source_id)):
             await self._blobs.delete(old.data_key)
         return True
 
@@ -111,8 +123,7 @@ class BlobStagingStore:
 
     async def clear(self, tenant_id: str, source_id: str, owner: str) -> None:
         await self._inner.clear(tenant_id, source_id, owner)
-        if await self._inner.owns(tenant_id, source_id, owner):  # a takeover's objects are not ours to delete
-            await self._blobs.delete_prefix(source_prefix(tenant_id, source_id))
+        await self._blobs.delete_prefix(owner_prefix(tenant_id, source_id, owner))  # a takeover's objects are not ours
 
     async def doc_ids(self, tenant_id: str, source_id: str) -> list[str]:
         return await self._inner.doc_ids(tenant_id, source_id)

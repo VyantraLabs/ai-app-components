@@ -356,7 +356,10 @@ class GenflowActivities:
         if staging is None:
             raise _non_retryable("source sync staging is not configured on this worker", "NonRetryable")
         owner = activity.info().workflow_id
-        blob = await staging.blob(tenant_id, source_id, item_key, owner)
+        try:
+            blob = await staging.blob(tenant_id, source_id, item_key, owner)
+        except Exception as exc:  # noqa: BLE001 - the storage error may name a key or endpoint: class name only
+            raise ApplicationError(type(exc).__name__, type=type(exc).__name__) from None
         if blob is None:  # parsed by an earlier attempt, or the run was taken over
             return
         try:

@@ -27,6 +27,7 @@ NON_RETRYABLE_ERROR_TYPES = [
     "UnknownConfiguration",
     "TenantMismatch",
     "ParseLimitExceeded",  # the same file breaks the same limit again
+    "StagingKeyRefused",  # a staged object key outside its source: asking again reads the same row
 ]
 
 MODEL_MAX_ATTEMPTS = 6

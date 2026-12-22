@@ -48,7 +48,8 @@ spec:
     {{- /* Rules that serve only connectors stay closed while they are off; a vault secret store shares the connector rule. */}}
     {{- $forConnectors := or (eq . "connectors") (and (eq $name "job-api") (eq . "postgres")) }}
     {{- $inUse := or $.Values.files.connectorManifests (and (eq . "connectors") $.Values.config.secretStore) }}
-    {{- if or (not $forConnectors) $inUse }}
+    {{- $forBucket := eq . "s3" }}
+    {{- if or (and (not $forConnectors) (not $forBucket)) $inUse (and $forBucket $.Values.config.stagingS3Bucket) }}
     {{- $target := index $.Values.network.egress . }}
     {{- include "aiplane.requireDestination" (dict "name" . "target" $target) }}
     - ports:

@@ -292,14 +292,14 @@ def test_connector_only_egress_is_skipped_while_connectors_are_off():
     assert 'or (eq . "connectors") (and (eq $name "job-api") (eq . "postgres"))' in policies
     # A vault secret store is reached through the connector rule, so it keeps that one open.
     assert 'or $.Values.files.connectorManifests (and (eq . "connectors") $.Values.config.secretStore)' in policies
-    assert "if or (not $forConnectors) $inUse" in policies
+    assert "if or (and (not $forConnectors) (not $forBucket)) $inUse (and $forBucket $.Values.config.stagingS3Bucket)" in policies
 
 
 def test_secrets_are_references_never_values():
     refs = [c["secretEnv"] for c in VALUES["components"].values()] + [VALUES["migrate"]["secretEnv"]]
     for secret_env in refs:
         for variable, ref in secret_env.items():
-            assert variable.startswith("AIPLANE_"), variable
+            assert variable.startswith(("AIPLANE_", "AWS_")), variable
             assert set(ref) <= {"name", "key", "optional"} and {"name", "key"} <= set(ref), variable
     literal_env = re.findall(r"- name: (\S+)\n\s+value:", (CHART / "templates" / "deployments.yaml").read_text())
     secret_names = {v for c in VALUES["components"].values() for v in c["secretEnv"]}
@@ -473,13 +473,14 @@ def mib(quantity: str) -> int:
 def test_the_parse_worker_holds_only_what_parsing_needs():
     parse = VALUES["components"]["worker-parse"]
     assert parse["args"] == ["parse"]
-    assert parse["egress"] == ["postgres", "redis", "temporal", "nats", "hostApi"]
+    assert parse["egress"] == ["postgres", "redis", "temporal", "nats", "hostApi", "s3"]  # it reads the staged bytes
     assert parse["mounts"] == ["platformConfig", "hostPorts", "rateLimits"]
     bridge = VALUES["components"]["bridge"]
     assert "hostPorts" in bridge["mounts"] and "hostApi" in bridge["egress"]
     assert bridge["secretEnv"]["AIPLANE_SECRET_HOST_API_TOKEN"] == {"name": "aiplane-host-api", "key": "token"}
     assert set(parse["secretEnv"]) == {
         "AIPLANE_PG_URL", "AIPLANE_REDIS_URL", "AIPLANE_NATS_URL", "AIPLANE_SECRET_HOST_API_TOKEN",
+        "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
     }
     assert parse["resources"]["requests"] == {"cpu": 2, "memory": "4Gi"}
     assert parse["resources"]["limits"] == {"cpu": 2, "memory": "4Gi"}
@@ -695,3 +696,49 @@ def test_the_chart_refuses_an_identity_for_the_parse_worker():
     refused = helm("template", "aiplane", str(CHART), "-f", str(CHART / "values-aws.yaml"), *HELM_SETS,
                    "--set", r"components.worker-parse.serviceAccountAnnotations.eks\.amazonaws\.com/role-arn=x")
     assert refused.returncode != 0 and "worker-parse gets no cloud identity" in refused.stderr
+
+
+STAGING = ["--set", "config.stagingS3Bucket=stage-bucket", "--set", "config.stagingS3Endpoint=http://minio.test:9000"]
+S3_USERS = {"aiplane-job-api", "aiplane-worker-ingest", "aiplane-worker-parse"}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+@pytest.mark.parametrize("values_file", PLATFORM_FILES)
+def test_the_staging_bucket_reaches_the_pods_that_sync_sources_and_only_they_get_its_egress(values_file):
+    s3_peers = yaml.safe_load((CHART / values_file).read_text())["network"]["egress"]["s3"]["to"]
+
+    def render(*extra: str) -> list[dict]:
+        rendered = helm("template", "aiplane", str(CHART), "-f", str(CHART / values_file), *HELM_SETS, *extra)
+        assert rendered.returncode == 0, rendered.stderr
+        return [d for d in yaml.safe_load_all(rendered.stdout) if d]
+
+    def s3_users(docs: list[dict]) -> set[str]:
+        return {d["metadata"]["name"] for d in docs if d["kind"] == "NetworkPolicy"
+                and any(rule.get("to") == s3_peers for rule in d["spec"].get("egress", []))}
+
+    docs = render(*STAGING)
+    [env] = [d["data"] for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "aiplane-env"]
+    assert (env["AIPLANE_STAGING_S3_BUCKET"], env["AIPLANE_STAGING_S3_ENDPOINT"]) == (
+        "stage-bucket", "http://minio.test:9000")
+    assert s3_users(docs) == S3_USERS
+    pods = {d["metadata"]["name"]: d["spec"]["template"]["spec"]["containers"][0]
+            for d in docs if d["kind"] == "Deployment"}
+    for name in S3_USERS:
+        variables = {e["name"]: e for e in pods[name]["env"]}
+        for variable in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):  # references, never values
+            assert "value" not in variables[variable] and variables[variable]["valueFrom"]["secretKeyRef"]["optional"]
+    assert "AWS_ACCESS_KEY_ID" not in {e["name"] for e in pods["aiplane-chat-api"]["env"]}
+
+    off = render()
+    [env] = [d["data"] for d in off if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "aiplane-env"]
+    assert "AIPLANE_STAGING_S3_BUCKET" not in env and not s3_users(off)
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_the_chart_refuses_the_staging_bucket_without_an_s3_destination():
+    open_elsewhere = [a for t in ("postgres", "redis", "temporal", "nats", "gateway", "hostApi", "centrifugo")
+                      for a in ("--set", f"network.egress.{t}.allowAnyDestination=true")]
+    args = [str(CHART), *HELM_SETS, "--set", "network.allowAnyIngress=true", *open_elsewhere]
+    assert helm("template", "aiplane", *args).returncode == 0
+    refused = helm("template", "aiplane", *args, *STAGING)
+    assert refused.returncode != 0 and "network.egress.s3.to is empty" in refused.stderr

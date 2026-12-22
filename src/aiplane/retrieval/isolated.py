@@ -67,7 +67,7 @@ _MAX_NAME, _MAX_MESSAGE = 64, 200
 # genflow's list, which this component cannot import; a test keeps them in step)
 _RESERVED_NAMES = frozenset({
     "NonRetryable", "SchemaValidationFailed", "ContextOverflow", "UnknownConfiguration",
-    "TenantMismatch", "ParseLimitExceeded", "ParseSandboxUnavailable",
+    "TenantMismatch", "ParseLimitExceeded", "StagingKeyRefused", "ParseSandboxUnavailable",
 })
 # what the child needs to find Python, the locale and cached models; no tokens, URLs or proxies.
 # HOME and TMPDIR are not passed on: each child gets its own.

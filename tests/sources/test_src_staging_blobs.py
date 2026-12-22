@@ -11,6 +11,7 @@ from aiplane.retrieval.sources.staging_blobs import (
     BlobStagingStore,
     InMemoryStagingBlobs,
     source_prefix,
+    staging_key,
 )
 from aiplane.retrieval.sources.staging_s3 import S3StagingBlobs
 
@@ -165,6 +166,7 @@ class FakeS3:
     def delete_objects(self, *, Bucket, Delete):
         for o in Delete["Objects"]:
             self.objects.pop(Bucket + "/" + o["Key"], None)
+        return {"Deleted": Delete["Objects"]}
 
 
 async def test_the_s3_blobs_put_get_delete_and_delete_a_prefix_inside_the_bucket():
@@ -200,3 +202,93 @@ async def test_the_s3_blobs_against_a_real_bucket():
     with pytest.raises(blobs._client.exceptions.NoSuchKey):
         await blobs.get(prefix + "a")
 
+
+
+# ---- review findings
+
+async def test_a_run_that_lost_the_source_clears_only_its_own_folder():
+    class Racing(InMemoryStagingStore):
+        async def owns(self, *args):  # the answer a concurrent takeover can make stale
+            return True
+
+    inner, blobs = Racing(), InMemoryStagingBlobs()
+    store = BlobStagingStore(inner, blobs)
+    await store.begin("t1", "s1", "a", None, [row()], 1.0)
+    await store.begin("t1", "s1", "b", None, [row()], 2.0)  # b takes the source over
+    await store.put("t1", "s1", "b", row(status="staged", data=b"b's"))
+    await store.clear("t1", "s1", "a")
+    assert list(blobs.objects.values()) == [b"b's"]
+
+
+async def test_settling_a_row_never_deletes_a_key_outside_its_source():
+    inner, blobs = InMemoryStagingStore(), InMemoryStagingBlobs()
+    store = BlobStagingStore(inner, blobs)
+    other = staging_key("tb", "s1", "run", "k1")
+    await blobs.put(other, b"theirs")
+    await store.begin("ta", "s1", "run", None, [row()], 1.0)
+    await inner.put("ta", "s1", "run", row(status="staged", data_key=other))
+    assert await store.put("ta", "s1", "run", row(status="done"))
+    assert blobs.objects == {other: b"theirs"}
+
+
+@pytest.mark.parametrize("dotted", [".", ".."])
+async def test_ids_that_are_dots_stay_one_path_segment(dotted):
+    prefix = source_prefix(dotted, dotted)
+    assert ".." not in prefix.split("/") and "." not in prefix.split("/")
+    key = staging_key(dotted, dotted, dotted, "k")
+    blobs = S3StagingBlobs(FakeS3(), "bkt")
+    await blobs.put(key, b"1")
+    assert await blobs.get(key) == b"1"
+
+
+async def test_delete_prefix_follows_every_page():
+    class Paged(FakeS3):
+        def list_objects_v2(self, *, Bucket, Prefix, ContinuationToken=None, **_):
+            page = self.pages[ContinuationToken or ""]
+            return page
+
+    client = Paged()
+    client.pages = {
+        "": {"Contents": [{"Key": "staging/t/s/a"}], "IsTruncated": True, "NextContinuationToken": "n1"},
+        "n1": {"Contents": [{"Key": "staging/t/s/b"}], "IsTruncated": False},
+    }
+    client.objects = {"bkt/staging/t/s/a": b"1", "bkt/staging/t/s/b": b"2", "bkt/staging/t/x/c": b"3"}
+    await S3StagingBlobs(client, "bkt").delete_prefix("staging/t/s/")
+    assert list(client.objects) == ["bkt/staging/t/x/c"]
+
+
+async def test_a_refused_delete_is_an_error_without_the_key_in_it():
+    class Refusing(FakeS3):
+        def delete_objects(self, *, Bucket, Delete):
+            return {"Errors": [{"Key": "staging/t/s/secret-name", "Code": "AccessDenied"}]}
+
+    client = Refusing()
+    client.objects = {"bkt/staging/t/s/a": b"1"}
+    with pytest.raises(RuntimeError) as err:
+        await S3StagingBlobs(client, "bkt").delete_prefix("staging/t/s/")
+    assert "secret-name" not in str(err.value) and "AccessDenied" in str(err.value)
+
+
+def test_an_empty_bucket_setting_means_unset():
+    from aiplane.services.compose import Resources, with_staged_bytes_in_s3
+    from aiplane.services.settings import Settings, load_settings
+
+    assert load_settings({"AIPLANE_MODE": "dev", "AIPLANE_STAGING_S3_BUCKET": ""}).staging_s3_bucket is None
+    store = InMemoryStagingStore()
+    assert with_staged_bytes_in_s3(Resources(Settings(mode="dev", staging_s3_bucket="")), store) is store
+    assert with_staged_bytes_in_s3(Resources(Settings(mode="dev")), store) is store
+
+
+def test_a_configured_bucket_wraps_the_store(monkeypatch):
+    import boto3
+
+    from aiplane.services.compose import Resources, with_staged_bytes_in_s3
+    from aiplane.services.settings import Settings
+
+    made = {}
+    monkeypatch.setattr(boto3, "client", lambda name, **kw: made.update(name=name, **kw) or object())
+    store = InMemoryStagingStore()
+    wrapped = with_staged_bytes_in_s3(
+        Resources(Settings(mode="dev", staging_s3_bucket="b", staging_s3_endpoint="http://minio:9000")), store)
+    assert isinstance(wrapped, BlobStagingStore) and wrapped._inner is store
+    assert made == {"name": "s3", "endpoint_url": "http://minio:9000"}

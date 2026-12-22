@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from .staging_blobs import PREFIX
+from .staging_blobs import PREFIX, StagingKeyRefused
 
 
 class S3StagingBlobs:
@@ -18,7 +18,7 @@ class S3StagingBlobs:
     @staticmethod
     def _checked(key: str) -> str:
         if not key.startswith(PREFIX) or ".." in key.split("/"):
-            raise ValueError("staging keys live under staging/")
+            raise StagingKeyRefused("staging keys live under staging/")
         return key
 
     async def put(self, key: str, data: bytes) -> None:
@@ -42,7 +42,9 @@ class S3StagingBlobs:
                     kw["ContinuationToken"] = token
                 page = self._client.list_objects_v2(**kw)
                 if keys := [{"Key": o["Key"]} for o in page.get("Contents", [])]:
-                    self._client.delete_objects(Bucket=self._bucket, Delete={"Objects": keys})
+                    done = self._client.delete_objects(Bucket=self._bucket, Delete={"Objects": keys})
+                    if errors := done.get("Errors"):  # codes only: a key name can carry a document title
+                        raise RuntimeError("staging delete refused: " + ", ".join(sorted({e.get("Code", "?") for e in errors})))
                 if not page.get("IsTruncated"):
                     return
                 token = page["NextContinuationToken"]
