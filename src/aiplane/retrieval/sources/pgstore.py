@@ -135,6 +135,22 @@ class PostgresSourceStore:
             )
         return cur.rowcount > 0
 
+    async def put_item_if_absent(self, tenant_id: str, source_id: str, state: ItemState) -> bool:
+        from psycopg.types.json import Jsonb
+
+        async with self._tx(tenant_id) as conn:
+            cur = await conn.execute(
+                "INSERT INTO ai_source_items (tenant_id, source_id, item_key, doc_id, etag, principals, item,"
+                " pending_at) SELECT %s,%s,%s,%s,%s,%s,%s,%s FROM ai_sources"
+                " WHERE tenant_id = %s AND source_id = %s AND status <> 'removing' FOR SHARE"
+                " ON CONFLICT (tenant_id, source_id, item_key) DO NOTHING",
+                (
+                    tenant_id, source_id, state.item_key, state.doc_id, state.etag, state.principals,
+                    Jsonb(state.item.model_dump(mode="json")), state.pending_at, tenant_id, source_id,
+                ),
+            )
+        return cur.rowcount > 0
+
     async def commit_item(
         self, tenant_id: str, source_id: str, state: ItemState, owner: str | None, pending_at: float
     ) -> bool:

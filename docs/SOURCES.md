@@ -100,7 +100,7 @@ PDF is rejected.
   document id, no etag; `get_item`, `list_items` and `find_by_doc` skip such rows), then indexes the document
   readable by nobody, then commits the row without its etag, then sets the real ACL, then records the etag. A
   crash or a failed call between any two steps leaves the document unreadable, or readable and backed by a
-  committed item; a missing etag makes the next sync index the item again. A rejected item's old document is
+  committed item; a missing etag makes the next sync index the item again. Every sync, delta or full, plans an index for each pending row and each committed item without an etag, whatever the change feed says (a pending item gone from the source is deleted instead). A rejected item's old document is
   made pending and unreadable before it is deleted. `SourceService.sweep(identity)` (tenant-scoped, idempotent)
   finishes removals and deletes the document and row of every pending item older than `STALE_AFTER` (7 days, the
   lease of a run). It first restamps the row, so a run still alive past the lease cannot commit it, deletes the

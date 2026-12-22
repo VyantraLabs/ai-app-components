@@ -307,3 +307,120 @@ async def test_pending_at_column_migration_is_idempotent_and_keeps_rows(pg_app_c
     await store.create_schema()
     await store.create_schema()
     assert [s.pending_at for _, s in await store.list_pending("t1", "s-mig")] == [5.0]
+
+
+# ------------------------------------------------------------ abandoned runs under incremental syncs
+
+async def delta_world(world):
+    """A source that has synced once, so the next sync reads the adapter's change feed (nothing changed)."""
+    src = await register(world)
+    await world.service.ingest(src.source_id, ALICE)
+    assert (await world.store.get_source("t1", src.source_id)).cursor is not None
+    return src
+
+
+def feed_reports_f1(world):
+    from aiplane.connectors.contracts import OperationResult
+
+    world.harness.delta_script = [OperationResult(
+        connector="m365", operation="delta", files=[world.harness.files["m365"]["f1"]], next_cursor="c2")]
+
+
+async def test_an_access_commit_that_died_before_the_acl_is_set_is_repaired_by_a_delta_sync(world, monkeypatch):
+    from aiplane.connectors.contracts import AccessEntry
+
+    src = await delta_world(world)
+    world.harness.perms["f1"] = [AccessEntry(principal_type="user", principal_id="alice@x.com")]
+    real, calls = world.retrieval.set_document_acl, []
+
+    async def die_on_second(*args, **kw):  # the first call hides the old document, the second sets the new ACL
+        calls.append(1)
+        if len(calls) == 2:
+            raise Crash
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(world.retrieval, "set_document_acl", die_on_second)
+    with pytest.raises(Crash):
+        await world.service.sync(src.source_id, ALICE)
+    monkeypatch.setattr(world.retrieval, "set_document_acl", real)
+    assert not await world.has(ALICE, "revenue")
+    await world.service.sync(src.source_id, ALICE)  # a delta: the feed reports nothing for f1
+    assert await world.has(ALICE, "revenue")
+
+
+async def test_a_delta_sync_indexes_again_an_item_whose_run_died_before_its_commit(world, monkeypatch):
+    src = await delta_world(world)
+    world.harness.update("f1", b"# Notes\n\nRevenue grew in cloud, v2.\n", "e-f1-2")
+    feed_reports_f1(world)
+    crash_after_index(world, monkeypatch)
+    with pytest.raises(Crash):
+        await world.service.sync(src.source_id, ALICE)
+    assert not await world.has(ALICE, "revenue")
+    assert await world.store.list_pending("t1", src.source_id)
+    await world.service.sync(src.source_id, ALICE)  # the feed has nothing new: the pending row is planned again
+    assert await world.has(ALICE, "revenue grew in cloud, v2")
+    assert await world.store.list_pending("t1", src.source_id) == []
+
+
+async def test_a_pending_item_gone_from_the_source_is_deleted_by_the_next_sync(world, monkeypatch):
+    src = await register(world)
+    crash_after_index(world, monkeypatch)
+    with pytest.raises(Crash):
+        await world.service.ingest(src.source_id, ALICE)
+    world.harness.remove("m365", "f1")
+    report = await world.service.sync(src.source_id, ALICE, full=True)
+    assert report.count("failed") == 0
+    assert {i.item_key for _, i in await world.store.list_pending("t1", src.source_id)} == set()
+    assert len(world.chunks._doc_acl) == 1 and await world.has(ALICE, "cyber risk")
+
+
+async def test_the_sweep_does_not_delete_a_pending_row_of_a_live_run(world, monkeypatch):
+    src = await delta_world(world)
+    world.harness.update("f1", b"# Notes\n\nRevenue grew in cloud, v2.\n", "e-f1-2")
+    seen = []
+    real = world.retrieval.index_tree
+
+    async def sweep_during_the_run(*args, **kw):
+        await world.service.sweep(ALICE)  # inside the lease
+        seen.append(len(await world.store.list_pending("t1", src.source_id)))
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(world.retrieval, "index_tree", sweep_during_the_run)
+    feed_reports_f1(world)
+    await world.service.sync(src.source_id, ALICE)
+    assert seen == [1] and await world.has(ALICE, "cloud, v2")
+
+
+async def test_a_failed_delete_in_the_sweep_does_not_overwrite_a_row_a_live_run_committed(world, monkeypatch):
+    src = await crashed(world, monkeypatch)
+    ((_, stale),) = (await world.store.list_pending("t1", src.source_id))[:1]
+    world.now += STALE_AFTER + 1
+    real = world.retrieval.delete_document
+
+    async def live_run_commits_then_delete_fails(tenant_id, doc_id):
+        again = stale.model_copy(update={"pending_at": world.now + 1})
+        assert await world.store.put_item("t1", src.source_id, again)
+        done = again.model_copy(update={"pending_at": None, "etag": "e"})
+        assert await world.store.commit_item("t1", src.source_id, done, None, world.now + 1)
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(world.retrieval, "delete_document", live_run_commits_then_delete_fails)
+    with pytest.raises(RuntimeError):
+        await world.service.sweep(ALICE)
+    monkeypatch.setattr(world.retrieval, "delete_document", real)
+    committed = await world.store.get_item("t1", src.source_id, stale.item_key)
+    assert committed is not None and committed.etag == "e"
+    assert await world.store.list_pending("t1", src.source_id) == []
+
+
+async def test_put_item_if_absent_never_overwrites(world):
+    from aiplane.retrieval.sources.models import SourceItem
+    from aiplane.retrieval.sources.registry import ItemState
+
+    src = await register(world)
+    item = SourceItem(source_id=src.source_id, item_key="k", name="k.md")
+    committed = ItemState(item_key="k", doc_id="d", etag="e", item=item)
+    assert await world.store.put_item_if_absent("t1", src.source_id, committed)
+    assert not await world.store.put_item_if_absent("t1", src.source_id, committed.model_copy(update={"etag": "x"}))
+    assert (await world.store.get_item("t1", src.source_id, "k")).etag == "e"
+    assert not await world.store.put_item_if_absent("t2", src.source_id, committed)  # another tenant: no source

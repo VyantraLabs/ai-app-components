@@ -184,12 +184,16 @@ class SourceService:
                 continue
             if not await self._store.claim_pending(tenant, source_id, state.item_key, state.pending_at, now):
                 continue
+            # shortcut: a run that stalled past the lease and retries its commit after this delete can still
+            # index a document that nothing names (its own cleanup covers only a commit that fails); close it
+            # with a per-item lock shared with `commit`, or a lease far longer than any activity.
             if await self._store.delete_item(tenant, source_id, state.item_key, pending_at=now):
                 try:
                     await self._retrieval.delete_document(tenant, state.doc_id)
                 except Exception:
-                    # the row was the only record of the document: put it back for the next sweep
-                    await self._store.put_item(tenant, source_id, state.model_copy(update={"pending_at": now}))
+                    # The row was the only record of the document: put it back for the next sweep, unless a run
+                    # wrote a row of its own meanwhile (that row names the document now).
+                    await self._store.put_item_if_absent(tenant, source_id, state.model_copy(update={"pending_at": now}))
                     raise
 
     # ------------------------------------------------------------ access
@@ -245,16 +249,18 @@ class SourceService:
         if why := await self._stopped(source):
             return await self._settle(source, owner, row, self._held(item.item_key, why, item.name))
         # Settle first: a write that fails means another run owns the source and its version stays.
-        # shortcut: a crash between this write and the deletion leaves the old version served until
-        # the next sync changes that item; closing it needs a "rejecting" row state.
+        # A crash between this write and the hide below leaves the old version served until a sync plans the item
+        # again (nothing re-plans a committed item whose etag is unchanged). shortcut: closing it needs a "rejecting"
+        # row state written before the settle.
         if not await self._write(
             source, owner, row, status="rejected", result="rejected", data=None, data_key="", tree=None, reject_reason=reason
         ):
             return self._held(item.item_key, "superseded", item.name)
         if prior is not None and await self._staging.owns(source.tenant_id, source.source_id, owner):
-            # shortcut: a takeover between this check and the delete still deletes; PostgreSQL has no
-            # transaction spanning the index and the store. Close it with a "rejecting" row state.
             # do not keep serving content that no longer passes
+            # shortcut: a takeover between this check and the hide or delete still hides and deletes (the new owner
+            # indexes the item again); PostgreSQL has no transaction spanning the index and the store. Close it with
+            # a "rejecting" row state.
             # Hidden first, then pending, then deleted: whatever fails, the document is not served and a row names it.
             await self._retrieval.set_document_acl(source.tenant_id, row.doc_id, [NOBODY])
             retired = prior.model_copy(update={"etag": None, "principals": [], "pending_at": self._clock()})
@@ -272,6 +278,9 @@ class SourceService:
         elif not await self._tracked(source.tenant_id, source.source_id, row.item_key):
             # Nobody's row names it (a sweep took ours): it is this run's alone. When another run's row (pending
             # or committed) exists, that run overwrites the same doc_id and a delete here would take its chunks.
+            # shortcut: a run can write its row between the check and the delete, and then loses its document
+            # (its commit_item succeeds with nothing indexed; the next sync repairs it only if the etag differs).
+            # Close it with a per-item lock shared with `commit`.
             await self._retrieval.delete_document(source.tenant_id, row.doc_id)
 
     async def _tracked(self, tenant_id: str, source_id: str, item_key: str) -> bool:
@@ -342,6 +351,7 @@ class SourceService:
         ref, sid = source.ref, source.source_id
         adapter = self._adapter(ref)
         known = {s.item_key: s for s in await self._store.list_items(source.tenant_id, sid)}
+        pending = {s.item_key: s for _, s in await self._store.list_pending(source.tenant_id, sid)}
         refresh = reconcile and ref.access_mode != "assigned"
         rows: dict[str, StagingRow] = {}
         touched: set[str] = set()
@@ -362,7 +372,7 @@ class SourceService:
 
         def delete(key: str) -> None:
             touched.add(key)
-            state = known.get(key)
+            state = known.get(key) or pending.get(key)
             rows[key] = StagingRow(
                 item_key=key, action="delete", item=state.item if state else None, doc_id=state.doc_id if state else "",
             )
@@ -390,13 +400,18 @@ class SourceService:
                     warnings.append("enumeration_truncated:deletions_skipped")
                 else:
                     seen = {i.item_key for i in items}
-                    for key in known:
+                    for key in {*known, *pending}:
                         if key not in seen:
                             delete(key)
         if refresh:
             for key, state in known.items():
                 if key not in touched:
                     rows[key] = StagingRow(item_key=key, action="access", item=state.item, doc_id=state.doc_id)
+        # An item a run abandoned half way (a pending row, or a committed one that never got its etag) is not in the
+        # change feed and its etag cannot match: index it again whatever the feed says.
+        for key, state in [*pending.items(), *((k, s) for k, s in known.items() if s.etag is None)]:
+            if rows.get(key) is None or rows[key].action == "access":
+                rows[key] = StagingRow(item_key=key, action="index", item=state.item, doc_id=state.doc_id)
         if reconcile and cursor is None:
             cursor = source.cursor
         return rows, warnings, cursor
@@ -521,7 +536,8 @@ class SourceService:
             )
             state = ItemState(item_key=item_key, doc_id=row.doc_id, etag=item.etag, principals=acl, item=item)
             # Committed without its etag first, readable second, etag last: a crash between any two leaves
-            # the document unreadable or backed by an item, and the missing etag makes the next sync index it again.
+            # the document unreadable or backed by an item, and `_rows` plans every item without an etag
+            # again, so the next sync, delta or full, repairs it.
             written = await self._staging.owns(source.tenant_id, source_id, owner) and await self._store.commit_item(
                 source.tenant_id, source_id, state.model_copy(update={"etag": None}), owner, pending_at
             )
@@ -543,7 +559,9 @@ class SourceService:
         key = row.item_key
         if why := await self._stopped(source):
             return await self._settle(source, owner, row, self._held(key, why))
-        state = await self._store.get_item(source.tenant_id, source.source_id, key)
+        state = await self._store.get_item(source.tenant_id, source.source_id, key) or next(
+            (s for _, s in await self._store.list_pending(source.tenant_id, source.source_id) if s.item_key == key), None
+        )  # a pending row names a document too
         if state is not None:
             await self._retrieval.delete_document(source.tenant_id, state.doc_id)
             await self._store.delete_item(source.tenant_id, source.source_id, key)

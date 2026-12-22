@@ -41,6 +41,10 @@ class SourceStore(Protocol):
         """Write only if the source exists and is not being removed, and, with `owner` (a sync run),
         only while that run owns it; returns whether written."""
         ...
+    async def put_item_if_absent(self, tenant_id: str, source_id: str, state: ItemState) -> bool:
+        """Insert only when no row (pending or committed) has this key; never overwrites. False when a row
+        exists, or as for `put_item`."""
+        ...
     async def commit_item(
         self, tenant_id: str, source_id: str, state: ItemState, owner: str | None, pending_at: float
     ) -> bool:
@@ -117,6 +121,11 @@ class InMemorySourceStore:
             return False
         self._items.setdefault((tenant_id, source_id), {})[state.item_key] = state.model_copy(deep=True)
         return True
+
+    async def put_item_if_absent(self, tenant_id: str, source_id: str, state: ItemState) -> bool:
+        if state.item_key in self._items.get((tenant_id, source_id), {}):
+            return False
+        return await self.put_item(tenant_id, source_id, state)
 
     async def commit_item(
         self, tenant_id: str, source_id: str, state: ItemState, owner: str | None, pending_at: float
