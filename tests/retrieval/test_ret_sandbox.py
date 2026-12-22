@@ -1,6 +1,7 @@
 """The parse child gives up what a hostile parser would use before it reads the document."""
 import asyncio
 import json
+import mimetypes
 import os
 import pathlib
 import shutil
@@ -112,6 +113,12 @@ def test_landlock_reads_only_named_etc_files_and_the_hub_cache(monkeypatch):
     assert "/etc" not in roots and "/etc/passwd" in roots
     assert "/cache/hf/hub" in roots and "/cache/xdg/huggingface/hub" in roots
     assert "/cache/hf" not in roots and "/cache/xdg" not in roots
+
+
+def test_landlock_reads_every_mime_types_file_python_reads():
+    # mimetypes.init() opens each existing one without catching the error: docling failed with
+    # PermissionError on the CI runner, which has /etc/mime.types, under Landlock
+    assert set(mimetypes.knownfiles) <= set(sandbox._read_roots())
 
 
 @linux

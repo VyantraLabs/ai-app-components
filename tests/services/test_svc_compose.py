@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from retrieval import parse_doubles
 from aiplane.core.adapters import http as http_adapters
 from aiplane.core.models import DocumentBlob, Identity
 from aiplane.core.ports import Tool
-from aiplane.retrieval import ParseLimitExceeded, ParseLimits
+from aiplane.retrieval import ParseLimitExceeded, ParseLimits, sandbox
 from aiplane.retrieval.parsing import MarkdownParser
 from aiplane.services import chat_api, compose, job_api, retrieval_api, worker
 from aiplane.services.compose import Resources
@@ -456,6 +457,10 @@ async def test_a_publisher_url_without_its_key_is_a_startup_error_naming_the_key
         compose.build_publisher(Resources(settings))
 
 
+@pytest.mark.skipif(
+    sys.platform == "linux" and sandbox._landlock_abi() == 0,
+    reason="two parse slots require Landlock and this kernel has none",
+)
 async def test_the_composed_retrieval_service_parses_under_the_configured_limits(dev_settings):
     res = Resources(dev_settings(parse_timeout_s=1, parse_memory_mib=512, parse_slots=2))
     service = (await compose.build_genflow_deps(res)).ingestor._service

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import glob
+import mimetypes
 import os
 import sys
 from dataclasses import dataclass
@@ -177,6 +178,7 @@ def _landlock_abi() -> int:
 def _read_roots() -> list[str]:
     etc = ("ld.so.cache", "localtime", "ssl", "passwd", "group", "nsswitch.conf")
     roots = ["/usr", *glob.glob("/lib*"), "/opt", *(f"/etc/{n}" for n in etc), f"/proc/{os.getpid()}", "/dev/urandom"]
+    roots += mimetypes.knownfiles  # init() opens each that exists and does not catch the error (docling)
     roots += [sys.prefix, sys.base_prefix, sys.exec_prefix, *(p for p in sys.path if p)]
     roots += [os.environ[name] for name in _CACHE_ENV if name in os.environ and name not in ("HF_HOME", "XDG_CACHE_HOME")]
     if "HF_HOME" in os.environ:  # the hub cache only, not the token beside it
