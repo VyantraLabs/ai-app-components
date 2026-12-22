@@ -1,0 +1,8 @@
+title = "aiplane"
+
+[extend]
+useDefault = true
+
+# A scan of the full history and the working tree (gitleaks 8.30.1) reports no
+# findings, so nothing is allowlisted. If a test placeholder is ever flagged,
+# add a [[rules.allowlists]] entry for that rule with both `paths` and `regexes`.

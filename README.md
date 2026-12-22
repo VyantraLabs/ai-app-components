@@ -62,6 +62,12 @@ docker compose -p aiplane -f deploy/compose/docker-compose.yml up -d --wait
 
 See `docs/HOST-INTEGRATION.md`. Implement or configure six ports: `TokenVerifier`, `PrincipalResolver`, `DocumentSource`, `ResultSink`, `NotificationSink`, `ToolProvider`. Application outputs are artifact types in a pack, loaded with `AIPLANE_PACKS`; see `docs/PACKS.md`.
 
+## Checks
+
+`.github/workflows/ci.yml` runs on every push and pull request: a gitleaks scan of the full history (pinned binary, checksum verified, config in `.gitleaks.toml`) and, offline, `ruff check src tests` plus `pytest tests -q` (integration tests skip without services).
+Locally, `pre-commit install` adds the same gitleaks scan as a commit hook.
+CI has never run on GitHub yet; see the verification list for what the offline suite does not cover.
+
 ## Verification status
 
 Verified here by automated tests: all component logic with fakes, the PostgreSQL store including row-level security against a real PostgreSQL 16 with pgvector (build workspace, and the developer-machine run of 2026-12-19 in BACKLOG T1), the Redis limiter script under fakeredis, an end-to-end path from ingested documents to an agenda extracted by the meetings pack and access-filtered search, and a path from a SharePoint folder link through the connector harness to indexed content whose access follows the source's permissions, including revocation on sync.
