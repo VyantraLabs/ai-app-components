@@ -1,6 +1,6 @@
 # Realtime: Centrifugo plus `aiplane.realtime`
 
-We adopt Centrifugo (Redis engine) instead of writing a WebSocket gateway. Clients connect to
+We adopt Centrifugo (Redis engine; it works with Redis or Valkey) instead of writing a WebSocket gateway. Clients connect to
 Centrifugo. Our services publish through its server HTTP API. Clients never publish.
 
 ## Channels and delivery classes
@@ -38,7 +38,7 @@ Two types take back excluded speech (see `docs/SPEECH.md`), and clients must hon
   `X-API-Key` header and a per-call `idempotency_key` reused on retries. Retries (3 attempts, 0.2s then 0.4s backoff,
   injectable `sleep`) on HTTP 5xx, transport errors and Centrifugo "temporary" errors. Centrifugo answers API errors
   with HTTP 200 and an `error` object, which the client checks. Other failures raise `PublishError`.
-  Note: Centrifugo's idempotency window is 5 minutes and is ignored by its NATS broker (we use Redis).
+  Note: Centrifugo's idempotency window is 5 minutes and is ignored by its NATS broker (we use Redis or Valkey).
 - `BusToRealtimeBridge(bus_subscribe, publisher, user_lookup)`: subscribes to bus subjects, turns `JobEvent`s on
   `ai.{tenant}.job.{id}.{kind}` into `job.{kind}` messages on each user's channel. genflow only publishes to the bus.
 - `InMemoryPublisher`: records `Envelope`s in `.messages` for tests.
@@ -120,7 +120,7 @@ outage you want recovery to cover.
   A durable channel recovers what was published while a client was disconnected.
 - Only the Centrifugo server was exercised. Browser and other client SDKs were not run.
 - `force_positioning` is set with history on; confirm it suits your clients.
-- Compose: Redis, Temporal, Centrifugo and NATS are pinned by tag, MinIO by Chainguard digest, PostgreSQL stays on
+- Compose: Redis, Valkey, Temporal, Centrifugo and NATS are pinned by tag, MinIO by Chainguard digest, PostgreSQL stays on
   `pgvector/pgvector:pg16`. The NATS `-js`/`-m` flags come from general knowledge, not a doc page read here; the
   stack run exercises them.
 - `history_remove`: the HTTP path `/api/history_remove` was inferred from the API pattern of `/api/publish`, not

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import shutil
 import socket
@@ -163,6 +164,22 @@ async def test_redis_is_checked_for_readiness_and_backs_the_limiter_and_job_watc
     await remember(Identity(tenant_id="t1", user_id="u2", session_id="s1"), "t1:agenda:k2", "start-2")
     assert await jobwatch.lookup(client, Members())("t1", "t1:agenda:k2") == ["u1"]  # u2 filtered out
     assert await jobwatch.lookup(client, None)("t1", "t1:agenda:k2") == []
+    await res.aclose()
+
+
+async def test_the_server_flavour_is_reported_and_the_job_watch_keys_share_one_slot(dev_settings, redis_url, caplog):
+    from redis.crc import key_slot
+
+    res = Resources(dev_settings(redis_url=SecretStr(redis_url)))
+    client = compose.open_redis(res)
+    info = await client.info("server")
+    flavour = "valkey" if "valkey_version" in info else "redis"
+    version = info["valkey_version"] if flavour == "valkey" else info["redis_version"]
+    with caplog.at_level("INFO"):
+        logging.getLogger(__name__).info("redis-compatible server under test: %s %s", flavour, version)
+    assert f"server under test: {flavour} {version}" in caplog.text
+    key = jobwatch._key("t1", "t1:agenda:k1")
+    assert key_slot(key.encode()) == key_slot(f"{key}:start".encode()) == key_slot(f"{key}:session".encode())
     await res.aclose()
 
 
