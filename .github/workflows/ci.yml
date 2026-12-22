@@ -41,8 +41,17 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: pyproject.toml
+      # The runner disk is too small for docling's torch with its CUDA wheels.
+      - name: Free disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
+      # CPU torch first, so pip sees torch satisfied and pulls no nvidia-* wheels (docling-ibm-models needs torchvision too).
       - name: Install
-        run: pip install -e ".[ctxbuild,limiter,retrieval,genflow,agents,realtime,speech,connectors,bus,vaults,parsing,dev]"
+        run: |
+          pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install --no-cache-dir -e ".[ctxbuild,limiter,retrieval,genflow,agents,realtime,speech,connectors,bus,vaults,parsing,dev]"
       - run: ruff check src tests
       # No services: integration tests skip themselves.
       - run: pytest tests -q -p no:cacheprovider
@@ -74,6 +83,15 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: pyproject.toml
+      # The runner disk is too small for docling's torch with its CUDA wheels.
+      - name: Free disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
+      # CPU torch first, so pip sees torch satisfied and pulls no nvidia-* wheels (docling-ibm-models needs torchvision too).
       - name: Install
-        run: pip install -e ".[ctxbuild,limiter,retrieval,genflow,agents,realtime,speech,connectors,bus,vaults,parsing,dev]"
+        run: |
+          pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install --no-cache-dir -e ".[ctxbuild,limiter,retrieval,genflow,agents,realtime,speech,connectors,bus,vaults,parsing,dev]"
       - run: pytest tests/services/test_svc_integration.py -q -p no:cacheprovider -k "redis or flavour" -o log_cli=true -o log_cli_level=INFO
