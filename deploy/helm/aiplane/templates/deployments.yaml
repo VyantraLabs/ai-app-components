@@ -48,6 +48,9 @@ spec:
         runAsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
+      {{- with include "aiplane.scheduling" (dict "root" $ "c" $c) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: topology.kubernetes.io/zone
@@ -61,7 +64,7 @@ spec:
             matchLabels: {{- include "aiplane.selector" $selector | nindent 14 }}
       containers:
         - name: {{ $name }}
-          image: {{ printf "%s/%s:%s" (required "image.repository is required" $.Values.image.repository) $c.image (default $.Chart.AppVersion $.Values.image.tag) }}
+          image: {{ include "aiplane.image" (dict "root" $ "image" $c.image "digest" $c.digest "owner" (printf "components.%s" $name)) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           command: ["python", "-m", {{ $c.module | quote }}{{ range $c.args }}, {{ . | quote }}{{ end }}]
           ports:

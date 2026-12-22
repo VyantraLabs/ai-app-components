@@ -9,6 +9,7 @@ externalSecrets:
   enabled: true
   storeKind: ClusterSecretStore
   storeName: azure-key-vault
+# Redis (Azure Cache for Redis or Azure Managed Redis); secret aiplane-redis key url, e.g. rediss://<name>.redis.cache.windows.net:6380.
 # NetworkPolicy placeholders: every peer below is an example. Replace each with the real
 # destination (an ipBlock for managed services outside the cluster) before production.
 network:
@@ -16,7 +17,7 @@ network:
     - {namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: app-routing-system}}}
   egress:
     postgres:   {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]}
-    redis:      {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]}
+    redis:      {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]}   # Redis destination (target name stays redis; AIPLANE_REDIS_URL)
     nats:       {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]}
     temporal:   {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: temporal}}}]}
     s3:         {to: [{ipBlock: {cidr: 10.0.0.0/16}}]}   # placeholder: your bucket's endpoint (VPC endpoint or private link); port 443, MinIO 9000

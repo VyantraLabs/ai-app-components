@@ -474,7 +474,7 @@ def test_the_parse_worker_holds_only_what_parsing_needs():
     parse = VALUES["components"]["worker-parse"]
     assert parse["args"] == ["parse"]
     assert parse["egress"] == ["postgres", "redis", "temporal", "nats", "hostApi", "s3"]  # it reads the staged bytes
-    assert parse["mounts"] == ["platformConfig", "hostPorts", "rateLimits"]
+    assert parse["mounts"] == ["platformConfig", "hostPorts"]  # no rateLimits (T53)
     bridge = VALUES["components"]["bridge"]
     assert "hostPorts" in bridge["mounts"] and "hostApi" in bridge["egress"]
     assert bridge["secretEnv"]["AIPLANE_SECRET_HOST_API_TOKEN"] == {"name": "aiplane-host-api", "key": "token"}
@@ -742,3 +742,253 @@ def test_the_chart_refuses_the_staging_bucket_without_an_s3_destination():
     assert helm("template", "aiplane", *args).returncode == 0
     refused = helm("template", "aiplane", *args, *STAGING)
     assert refused.returncode != 0 and "network.egress.s3.to is empty" in refused.stderr
+
+
+# ---- T53 database role of the parse worker
+
+def rendered_docs(*extra: str, values_file: str = "values-onprem.yaml") -> list[dict]:
+    rendered = helm("template", "aiplane", str(CHART), "-f", str(CHART / values_file), *HELM_SETS, *extra)
+    assert rendered.returncode == 0, rendered.stderr
+    return [d for d in yaml.safe_load_all(rendered.stdout) if d]
+
+
+def deployments(docs: list[dict]) -> dict[str, dict]:
+    return {d["metadata"]["name"].removeprefix("aiplane-"): d["spec"]["template"]["spec"] for d in docs if d["kind"] == "Deployment"}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_only_the_parse_worker_uses_the_parse_database_role():
+    pods = deployments(rendered_docs())
+    secrets = {name: {e["valueFrom"]["secretKeyRef"]["name"]: e["valueFrom"]["secretKeyRef"] for e in pod["containers"][0]["env"]
+                      if "valueFrom" in e and "secretKeyRef" in e["valueFrom"]} for name, pod in pods.items()}
+    assert [n for n, s in secrets.items() if "aiplane-parse-db" in s] == ["worker-parse"]
+    assert "aiplane-worker-db" not in secrets["worker-parse"]
+    pg = secrets["worker-parse"]["aiplane-parse-db"]
+    assert pg["key"] == "url" and not pg.get("optional")
+    env = {e["name"]: e for e in pods["worker-parse"]["containers"][0]["env"]}
+    assert env["AIPLANE_PG_URL"]["valueFrom"]["secretKeyRef"]["name"] == "aiplane-parse-db"
+    assert "AIPLANE_RATE_LIMITS_PATH" not in env
+    items = [i["key"] for v in pods["worker-parse"]["volumes"] if "configMap" in v for i in v["configMap"].get("items", [])]
+    assert "rate-limits.yaml" not in items
+    assert "AIPLANE_RATE_LIMITS_PATH" in {e["name"] for e in pods["worker-ingest"]["containers"][0]["env"]}
+
+
+# ---- Redis or Valkey wording (the key names stay)
+
+def test_overlays_name_valkey_for_onprem_and_aws_and_redis_for_azure():
+    text = {f: (CHART / f).read_text() for f in PLATFORM_FILES}
+    assert "Valkey" in text["values-onprem.yaml"] and "Valkey" in text["values-aws.yaml"]
+    assert "Valkey" not in text["values-azure.yaml"] and "Redis" in text["values-azure.yaml"]
+    assert "Redis or Valkey" in (CHART / "values.yaml").read_text()
+    assert "redis" in VALUES["network"]["egress"]
+    readme = (ROOT / "deploy" / "README.md").read_text()
+    assert "redis://valkey.data.svc:6379" in readme and "redis://redis.data.svc" not in readme
+
+
+# ---- image digests
+
+DIGEST = "sha256:" + "ab" * 32
+OTHER = "sha256:" + "cd" * 32
+
+
+def images(docs: list[dict]) -> dict[str, str]:
+    out = {n: p["containers"][0]["image"] for n, p in deployments(docs).items()}
+    [job] = [d for d in docs if d["kind"] == "Job"]
+    out["migrate"] = job["spec"]["template"]["spec"]["containers"][0]["image"]
+    return out
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_images_fall_back_to_the_tag_without_a_digest():
+    found = images(rendered_docs("--set", "image.tag=1.2.3"))
+    assert found["job-api"] == "registry.test/aiplane/aiplane-job-api:1.2.3"
+    assert found["migrate"] == "registry.test/aiplane/aiplane-migrate:1.2.3"
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_a_digest_replaces_the_tag_per_image_and_a_component_digest_wins():
+    found = images(rendered_docs(
+        "--set", "image.tag=1.2.3",
+        "--set", f"image.digests.aiplane-worker={DIGEST}",
+        "--set", f"image.digests.aiplane-migrate={DIGEST}",
+        "--set", f"components.worker-bulk.digest={OTHER}",
+        "--set", f"migrate.digest={OTHER}"))
+    assert found["worker-interactive"] == f"registry.test/aiplane/aiplane-worker@{DIGEST}"
+    assert found["worker-ingest"] == f"registry.test/aiplane/aiplane-worker@{DIGEST}"
+    assert found["worker-bulk"] == f"registry.test/aiplane/aiplane-worker@{OTHER}"
+    assert found["migrate"] == f"registry.test/aiplane/aiplane-migrate@{OTHER}"
+    assert found["job-api"].endswith("aiplane-job-api:1.2.3")  # other images keep the tag
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+@pytest.mark.parametrize("bad", ["sha256:abc", "sha1:" + "ab" * 32, "sha256:" + "AB" * 32, "ab" * 32, "sha256:" + "ab" * 32 + "0"])
+@pytest.mark.parametrize("where", ["image.digests.aiplane-job-api", "components.job-api.digest", "migrate.digest"])
+def test_a_malformed_digest_fails_the_render(where, bad):
+    refused = helm("template", "aiplane", str(CHART), "-f", str(CHART / "values-onprem.yaml"), *HELM_SETS, "--set", f"{where}={bad}")
+    assert refused.returncode != 0 and "is not of the form sha256" in refused.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_require_digest_refuses_any_image_without_one():
+    base = [str(CHART), "-f", str(CHART / "values-onprem.yaml"), *HELM_SETS, "--set", "image.requireDigest=true"]
+    refused = helm("template", "aiplane", *base)
+    assert refused.returncode != 0 and "image.requireDigest is true" in refused.stderr
+    digests = [a for n in ("retrieval-api", "job-api", "chat-api", "worker", "worker-parse", "bridge", "migrate")
+               for a in ("--set", f"image.digests.aiplane-{n}={DIGEST}")]
+    ok = helm("template", "aiplane", *base, *digests)
+    assert ok.returncode == 0, ok.stderr
+    assert all("@sha256:" in i for i in images([d for d in yaml.safe_load_all(ok.stdout) if d]).values())
+    # the migrate Job counts, and so does a component that is the only one lacking a digest
+    one_short = helm("template", "aiplane", *base, *digests[:-2])
+    assert one_short.returncode != 0 and "aiplane-migrate has no digest" in one_short.stderr
+    # a disabled component needs none
+    off = helm("template", "aiplane", *base, *digests[:-4], "--set", "components.bridge.enabled=false", "--set", f"image.digests.aiplane-migrate={DIGEST}")
+    assert off.returncode == 0, off.stderr
+
+
+def test_require_digest_defaults_to_false_and_values_name_no_digest():
+    assert VALUES["image"]["requireDigest"] is False and VALUES["image"]["digests"] == {}
+
+
+# ---- node placement
+
+SELECTOR = {"aiplane/landlock": "true"}
+TOLERATION = {"key": "dedicated", "operator": "Equal", "value": "parse", "effect": "NoSchedule"}
+AFFINITY = {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+    {"matchExpressions": [{"key": "aiplane/landlock", "operator": "In", "values": ["true"]}]}]}}}
+
+
+def pod_specs(docs: list[dict]) -> dict[str, dict]:
+    specs = deployments(docs)
+    [job] = [d for d in docs if d["kind"] == "Job"]
+    specs["migrate"] = job["spec"]["template"]["spec"]
+    return specs
+
+
+def placement(spec: dict) -> tuple:
+    return spec.get("nodeSelector"), spec.get("tolerations"), spec.get("affinity")
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_placement_is_absent_by_default():
+    for name, spec in pod_specs(rendered_docs()).items():
+        assert placement(spec) == (None, None, None), name
+
+
+def test_the_chart_renders_every_workload_through_one_placement_helper():
+    assert not (CHART / "templates" / "cronjob.yaml").exists()
+    for template in ("deployments.yaml", "migrate.yaml"):
+        assert 'include "aiplane.scheduling"' in (CHART / "templates" / template).read_text(), template
+    for template in TEMPLATES:
+        assert not re.search(r"^kind: CronJob", template.read_text(), re.MULTILINE), "a CronJob needs the placement helper too"
+    for component in [*VALUES["components"].values(), VALUES["migrate"]]:
+        assert (component["nodeSelector"], component["tolerations"], component["affinity"]) == ({}, [], {})
+    assert VALUES["scheduling"] == {"nodeSelector": {}, "tolerations": [], "affinity": {}}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_the_global_placement_reaches_every_pod_including_the_migrate_job():
+    specs = pod_specs(rendered_docs(
+        "--set", "scheduling.nodeSelector.pool=aiplane", "--set", "scheduling.tolerations[0].key=dedicated",
+        "--set", "scheduling.tolerations[0].operator=Exists",
+        "--set", "scheduling.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].weight=1"))
+    assert len(specs) == 9
+    for name, spec in specs.items():
+        assert spec["nodeSelector"] == {"pool": "aiplane"}, name
+        assert spec["tolerations"] == [{"key": "dedicated", "operator": "Exists"}], name
+        assert spec["affinity"]["podAntiAffinity"], name
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_a_component_placement_applies_to_that_pod_only_and_overrides_the_global_one():
+    values = yaml.safe_dump({
+        "scheduling": {"nodeSelector": {"pool": "general", "tier": "x"}, "tolerations": [{"key": "global", "operator": "Exists"}]},
+        "components": {"worker-parse": {"nodeSelector": SELECTOR | {"pool": "parse"}, "tolerations": [TOLERATION], "affinity": AFFINITY}},
+        "migrate": {"nodeSelector": {"pool": "migrate"}},
+    })
+    specs = pod_specs(rendered_with_values(values))
+    parse = specs["worker-parse"]
+    assert parse["nodeSelector"] == {"aiplane/landlock": "true", "pool": "parse", "tier": "x"}  # merged, component wins
+    assert parse["tolerations"] == [TOLERATION]                                                    # replaced
+    assert parse["affinity"] == AFFINITY
+    assert specs["migrate"]["nodeSelector"] == {"pool": "migrate", "tier": "x"}
+    assert specs["migrate"]["tolerations"] == [{"key": "global", "operator": "Exists"}]
+    for name in set(specs) - {"worker-parse", "migrate"}:
+        assert placement(specs[name]) == ({"pool": "general", "tier": "x"}, [{"key": "global", "operator": "Exists"}], None), name
+
+
+def rendered_with_values(text: str) -> list[dict]:
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as handle:
+        handle.write(text)
+        handle.flush()
+        return rendered_docs("-f", handle.name)
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+@pytest.mark.parametrize("component", [*VALUES["components"], "migrate"])
+def test_each_component_can_be_placed_alone(component):
+    path = "migrate" if component == "migrate" else f"components.{component}"
+    specs = pod_specs(rendered_docs("--set", f"{path}.nodeSelector.only=me"))
+    assert {n for n, s in specs.items() if s.get("nodeSelector")} == {component}
+
+
+def test_the_docs_show_the_landlock_placement_for_the_parse_worker():
+    for doc in ("deploy/README.md", "docs/STAGING-RUNBOOK.md"):
+        text = (ROOT / doc).read_text()
+        assert "aiplane/landlock" in text and "5.13" in text, doc
+    assert 'nodeSelector: {aiplane/landlock: "true"}' in (ROOT / "docs" / "STAGING-RUNBOOK.md").read_text()
+
+
+# ---- upgrade order
+
+def upgrade_section() -> str:
+    return (ROOT / "deploy" / "README.md").read_text().split("### Upgrade order", 1)[1].split("\n### ", 1)[0]
+
+
+def test_the_documented_upgrade_sequence_names_the_charts_components_in_a_safe_order():
+    section = upgrade_section()
+    rolled = re.findall(r"rollout status deployment/\"\$RELEASE\"-([a-z-]+)", section)
+    components = VALUES["components"]
+    assert sorted(rolled) == sorted(components), "the documented sequence must cover every component exactly once"
+    kinds = {name: c["kind"] for name, c in components.items()}
+    # worker-parse, then the other workers, then the APIs and the bridge
+    assert rolled[0] == "worker-parse"
+    assert {kinds[n] for n in rolled[1:4]} == {"worker"} and {kinds[n] for n in rolled[4:]} == {"api", "bridge"}
+    # every name in a hold list or a --set is a real component
+    for names in re.findall(r"^hold ([a-z -]+) >", section, re.MULTILINE):
+        assert set(names.split()) <= set(components), names
+    first, second = (set(n.split()) for n in re.findall(r"^hold ([a-z -]+) >", section, re.MULTILINE))
+    assert first == set(components) - {"worker-parse"}                       # step 1 moves only worker-parse
+    assert second == {n for n, c in components.items() if c["kind"] in ("api", "bridge")}  # step 2 moves the workers
+    assert "aiplane_parse" in section and "aiplane-parse-db" in section      # the DBA prerequisite
+    assert "rollback" in section.lower()
+
+
+def test_hold_files_are_values_the_chart_accepts():
+    # `hold` writes {components: {<name>: {digest: ...}}}: the keys must exist in values.yaml
+    assert all("digest" in c for c in VALUES["components"].values())
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_a_staged_upgrade_step_renders_old_digests_for_held_components():
+    held = {"components": {n: {"digest": OTHER} for n in ("worker-ingest", "worker-bulk", "worker-interactive", "retrieval-api", "chat-api", "job-api", "bridge")}}
+    docs = rendered_with_values(yaml.safe_dump({"image": {"digests": {f"aiplane-{n}": DIGEST for n in ("retrieval-api", "job-api", "chat-api", "worker", "worker-parse", "bridge", "migrate")}}, **held}))
+    found = images(docs)
+    assert found["worker-parse"].endswith(f"@{DIGEST}") and found["migrate"].endswith(f"@{DIGEST}")
+    assert all(found[n].endswith(f"@{OTHER}") for n in held["components"])
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed")
+def test_the_migrate_job_is_a_pre_hook_that_runs_before_everything_else():
+    docs = rendered_docs()
+    hooked = [d for d in docs if "helm.sh/hook" in d["metadata"].get("annotations", {})]
+    assert {d["kind"] for d in hooked} == {"ServiceAccount", "NetworkPolicy", "Job"}
+    for d in hooked:
+        assert set(d["metadata"]["annotations"]["helm.sh/hook"].split(",")) == {"pre-install", "pre-upgrade"}, d["kind"]
+    weights = {d["kind"]: int(d["metadata"]["annotations"]["helm.sh/hook-weight"]) for d in hooked}
+    assert weights["Job"] > weights["ServiceAccount"] and weights["Job"] > weights["NetworkPolicy"]  # its account and policy exist first
+    # nothing else is a hook, so every Deployment waits until the Job has succeeded
+    rest = [d for d in docs if d not in hooked]
+    assert not [d for d in rest if "helm.sh/hook" in d["metadata"].get("annotations", {})]
+    assert "hook-succeeded" in next(d for d in hooked if d["kind"] == "Job")["metadata"]["annotations"]["helm.sh/hook-delete-policy"]

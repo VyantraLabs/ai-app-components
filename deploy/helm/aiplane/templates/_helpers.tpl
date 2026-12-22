@@ -18,3 +18,40 @@ app.kubernetes.io/component: {{ .name }}
 {{- fail (printf "%s: secretEnv must not contain AIPLANE_MODE; the templates pin it to production." .owner) -}}
 {{- end -}}
 {{- end -}}
+
+{{/* The image reference: repository/image@digest when a digest is known (the tag is then ignored), else repository/image:tag.
+     A component digest wins over image.digests[<image name>]. Fails on a malformed digest, and on a missing one under image.requireDigest. */}}
+{{- define "aiplane.image" -}}
+{{- $repo := required "image.repository is required" .root.Values.image.repository -}}
+{{- $digest := default (get (default (dict) .root.Values.image.digests) .image) .digest -}}
+{{- if $digest -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" (toString $digest)) -}}
+{{- fail (printf "%s: digest %q is not of the form sha256:<64 lowercase hex characters>" .owner (toString $digest)) -}}
+{{- end -}}
+{{- printf "%s/%s@%s" $repo .image $digest -}}
+{{- else -}}
+{{- if .root.Values.image.requireDigest -}}
+{{- fail (printf "%s: image.requireDigest is true and %s has no digest. Set image.digests.%s or %s.digest." .owner .image .image .owner) -}}
+{{- end -}}
+{{- printf "%s/%s:%s" $repo .image (default .root.Chart.AppVersion .root.Values.image.tag) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* nodeSelector, tolerations and affinity of one pod: the global `scheduling` default, overridden by the component.
+     nodeSelector merges key by key (the component wins); tolerations and affinity are replaced by the component's when it sets any.
+     Renders nothing when all are empty. Call with (dict "root" $ "c" <component or migrate values>). */}}
+{{- define "aiplane.scheduling" -}}
+{{- $g := .root.Values.scheduling -}}
+{{- $nodeSelector := merge (deepCopy (default (dict) .c.nodeSelector)) (default (dict) $g.nodeSelector) -}}
+{{- $tolerations := default $g.tolerations .c.tolerations -}}
+{{- $affinity := default $g.affinity .c.affinity -}}
+{{- with $nodeSelector }}
+nodeSelector: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with $tolerations }}
+tolerations: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with $affinity }}
+affinity: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
