@@ -46,3 +46,34 @@ jobs:
       - run: ruff check src tests
       # No services: integration tests skip themselves.
       - run: pytest tests -q -p no:cacheprovider
+
+  # The Redis-dependent integration tests against each server flavour. The test logs which one answered.
+  redis-compat:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {flavour: redis, image: "redis:7.4.12-alpine", cli: redis-cli}
+          - {flavour: valkey, image: "valkey/valkey:8.1.13-alpine", cli: valkey-cli}
+    services:
+      server:
+        image: ${{ matrix.image }}
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "${{ matrix.cli }} ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      AIPLANE_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: pip install -e ".[ctxbuild,limiter,retrieval,genflow,agents,realtime,speech,connectors,bus,vaults,parsing,dev]"
+      - run: pytest tests/services/test_svc_integration.py -q -p no:cacheprovider -k "redis or flavour" -o log_cli=true -o log_cli_level=INFO

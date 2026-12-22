@@ -5,7 +5,7 @@ Append one entry per decision: date, context, decision, consequences. Written by
 ## 2026-12-17 Portable core on Kubernetes
 
 Context: Azure first, must also run on AWS and on-premises; one code base.
-Decision: Temporal, PostgreSQL with pgvector, Redis, NATS JetStream, S3-compatible storage; adopt Centrifugo, Docling, LiveKit, WhisperLiveKit and WhisperX instead of building equivalents.
+Decision: Temporal, PostgreSQL with pgvector, Redis or Valkey, NATS JetStream, S3-compatible storage; adopt Centrifugo, Docling, LiveKit, WhisperLiveKit and WhisperX instead of building equivalents.
 Consequences: the team operates Temporal and Centrifugo; no cloud-specific service is required.
 
 ## 2026-12-18 First connectors and bindings
@@ -699,3 +699,18 @@ Rejected: adding `put`/`delete` to `ObjectStore` (a contract every host store wo
 Consequences: a deployment without the bucket behaves as before, with bytes in PostgreSQL. Staged bytes need an S3-compatible bucket and credentials on the ingest and parse pods. The real-bucket test (`AIPLANE_TEST_S3_ENDPOINT`, `AIPLANE_TEST_S3_BUCKET`) and the PostgreSQL staging test have not run.
 
 Reverse if: the host wants one storage port for reads and writes (then extend `ObjectStore` with an `architect` decision), or backups of staging bytes are acceptable after all.
+
+## Redis or Valkey (Task 8)
+
+Decision: the dependency is "Redis or Valkey". Nothing in aiplane is Redis-specific beyond the RESP protocol, `EVAL` with `redis.call`, sets, `EXPIRE` and `TIME`. The chart defaults are Valkey for the onprem and aws values and Redis for azure (Azure Cache for Redis / Azure Managed Redis is Redis).
+
+- Verified (ran): `tests/services/test_svc_integration.py` against Redis 7.4.12 and Valkey 8.1.13 (`AIPLANE_TEST_REDIS_URL` is the only switch; `test_the_server_flavour_is_reported...` logs `redis` or `valkey` and the version). Job-watch `EVAL` with its three hash-tagged keys ran on single cluster-mode nodes of both, and a two-slot control got "Keys in request don't hash to the same slot". Centrifugo v6.10.6 with `CENTRIFUGO_ENGINE_REDIS_ADDRESS=redis://valkey:6379` passed `tests/deploy/test_compose_stack.py` and logged `server: valkey 8.1.13`.
+- Centrifugo's own docs (https://centrifugal.dev/docs/server/engines) list Valkey as tested by Centrifugal Labs.
+- Not verified: multi-node cluster, failover, replication, TLS, managed services.
+- Compose: `valkey` service (`valkey/valkey:8.1.13-alpine`, host port 6380) beside `redis` (6379). CI runs the Redis-dependent tests against both.
+
+The chart agent must change (this task did not touch `deploy/helm/**`):
+1. `deploy/helm/aiplane/values-onprem.yaml` and `values-aws.yaml`: Redis address/egress/comments say Valkey and the example `AIPLANE_REDIS_URL` secret points at a Valkey service; `values-azure.yaml` keeps Redis.
+2. `values.yaml`: describe the `redis` network target as "Redis or Valkey"; keep the key name `redis` (tests and templates use it) and the `AIPLANE_REDIS_URL` variable name.
+3. Chart NOTES/README text and the example Centrifugo values (`CENTRIFUGO_ENGINE_REDIS_ADDRESS` in `deploy/README.md`) show a Valkey address for onprem and aws.
+4. `tests/deploy/test_deploy.py` assertions that name the redis target stay valid; add none that require the word Redis.
