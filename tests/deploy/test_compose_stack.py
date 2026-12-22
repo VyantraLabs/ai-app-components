@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 from aiplane.agents.runtime import realtime_publish
+from aiplane.core.events import user_channel
 from aiplane.core.models import Identity
 from aiplane.realtime import (
     ChannelPolicy,
@@ -223,15 +224,21 @@ async def test_durable_channel_recovers_what_was_published_while_disconnected(pu
 
 
 @pytest.mark.integration
-async def test_a_user_id_with_no_user_channel_still_gets_the_session_channels(publisher):
+@pytest.mark.parametrize("odd", ["{}@example.com", "{}-é-ü", "{}" + "x" * 300])
+async def test_email_style_non_ascii_and_long_user_ids_get_session_and_user_channels(publisher, odd):
     base = someone(["member"])
-    identity = base.model_copy(update={"user_id": f"{base.user_id}@example.com"})
+    identity = base.model_copy(update={"user_id": odd.format(base.user_id)})
+    Members.by_session[identity.session_id].append(identity.user_id)
     channels = await issuer().allowed_channels(identity, identity.session_id)
-    assert channels and not any(".user." in c for c in channels)
+    own = user_channel(identity.tenant_id, identity.user_id)
+    assert own in channels and len(channels) > 1
     async with connected(identity) as client:
-        await subscribe(client, identity, channels[0])
+        for name in (channels[0], own):
+            await subscribe(client, identity, name)
         await publisher.publish(channels[0], "smoke", {})
         assert (await client.publication())["channel"] == channels[0]
+        await publisher.notify_user(identity.tenant_id, identity.user_id, "job.done", {})
+        assert (await client.publication())["channel"] == own
 
 
 @pytest.mark.integration

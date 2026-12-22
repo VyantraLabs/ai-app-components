@@ -714,3 +714,15 @@ The chart agent must change (this task did not touch `deploy/helm/**`):
 2. `values.yaml`: describe the `redis` network target as "Redis or Valkey"; keep the key name `redis` (tests and templates use it) and the `AIPLANE_REDIS_URL` variable name.
 3. Chart NOTES/README text and the example Centrifugo values (`CENTRIFUGO_ENGINE_REDIS_ADDRESS` in `deploy/README.md`) show a Valkey address for onprem and aws.
 4. `tests/deploy/test_deploy.py` assertions that name the redis target stay valid; add none that require the word Redis.
+
+## 2026-12-22 Ids in channel names and bus subjects (T42) - fixed contract change (approved by the user's brief)
+
+Context: `core/events._safe` rejected ids containing `. : * > #` or a space, so a user with an email-style id had no user channel (chat answers and job notifications were lost, and one such user made the bridge skip the rest). Against a real Centrifugo, non-ASCII ids and channel names over 255 characters also publish but cannot be subscribed to.
+
+Decision: every id part of a channel name or NATS subject (tenant, session, job, user, kind, stream, suffix) goes through `_safe`. A part of 1 to 80 printable ASCII characters (`!` to `~`) with none of `. : * > #` that does not start with `~` is unchanged. Any other part becomes `~` plus the first 32 characters of the lowercase, unpadded base32 of the SHA-256 of its UTF-8 bytes. An empty part raises `ValueError` with no id in the message. Names are one-way (no decoder). `tenant_id` stays its own segment. Token `sub` stays the raw user id; the `channel` claim is the string `user_channel`/`channel` returns. Centrifugo also reserves `$` (as a channel prefix), `/` (channel patterns in PRO), `*` and `&`, and requires ASCII; the kept set is safe because names always start with `durable:` or `ephemeral:` and the compose pins OSS v6.10.6. Only the `_safe` body and docstring changed; no signature. `BusToRealtimeBridge.handle` catches `Exception` per user, counts `failed_notifications`, logs the job id and exception type only, and continues; a failing `user_lookup` still propagates.
+
+Rejected: percent-encoding (leaves `%2E` ambiguous against a literal id, grows names past 255, and is reversible so ids leak into logs); hashing every id (breaks every existing channel name and makes names unreadable for the common case).
+
+Consequences: ids that move: ASCII ids longer than 80 characters and ids starting with `~`. Deploy the token issuer and the bridge in the same release, or a client holds a channel the publisher no longer uses. Names are one-way, so support finds a channel by hashing the id. NOT addressed here: the hand-built subject in `connectors/harness.py` (T65) and the overlap of `user_channel(t, X)` with `channel(durable, t, 'user', X)` for a session id `user` (T64).
+
+Reverse if: a deployment needs to read an id back from a name (then add a lookup table, not a decoder), or the 80-character limit moves ids that hosts already use.

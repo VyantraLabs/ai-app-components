@@ -124,6 +124,58 @@ async def test_bridge_maps_job_events_to_user_notifications():
     assert first.payload == {"job_id": "j1", "kind": "progress", "percent": 40, "detail": {"x": 1}}
 
 
+async def test_bridge_keeps_notifying_when_one_user_fails(caplog):
+    import logging
+
+    class Flaky(InMemoryPublisher):
+        async def notify_user(self, tenant_id, user_id, type, payload):
+            if user_id == "bad.user@secret":
+                raise RuntimeError("boom bad.user@secret")
+            await super().notify_user(tenant_id, user_id, type, payload)
+
+    bus, pub = InMemoryBus(), Flaky()
+
+    async def lookup(tenant, job):
+        return ["ok1", "bad.user@secret", "ok2"]
+
+    bridge = BusToRealtimeBridge(bus.subscribe, pub, lookup)
+    await bridge.start()
+    ev = JobEvent(tenant_id="t1", job_id="j1", kind="progress", percent=1, detail={})
+    with caplog.at_level(logging.DEBUG):
+        await bus.publish("ai.t1.job.j1.progress", ev.model_dump())
+    assert [m.channel for m in pub.messages] == ["durable:t1.user.ok1", "durable:t1.user.ok2"]
+    assert bridge.failed_notifications == 1
+    text = "\n".join(r.getMessage() + str(r.exc_info) for r in caplog.records)
+    assert "bad.user" not in text and "secret" not in text and "RuntimeError" in text
+
+
+async def test_bridge_lets_cancellation_propagate():
+    import asyncio
+
+    class Cancelling(InMemoryPublisher):
+        async def notify_user(self, tenant_id, user_id, type, payload):
+            raise asyncio.CancelledError
+
+    async def lookup(tenant, job):
+        return ["u1", "u2"]
+
+    bridge = BusToRealtimeBridge(InMemoryBus().subscribe, Cancelling(), lookup)
+    ev = JobEvent(tenant_id="t1", job_id="j1", kind="progress", percent=1, detail={})
+    with pytest.raises(asyncio.CancelledError):
+        await bridge.handle("ai.t1.job.j1.progress", ev.model_dump())
+    assert bridge.failed_notifications == 0
+
+
+async def test_bridge_lookup_failure_propagates():
+    async def lookup(tenant, job):
+        raise RuntimeError("db down")
+
+    bridge = BusToRealtimeBridge(InMemoryBus().subscribe, InMemoryPublisher(), lookup)
+    ev = JobEvent(tenant_id="t1", job_id="j1", kind="progress", percent=1, detail={})
+    with pytest.raises(RuntimeError):
+        await bridge.handle("ai.t1.job.j1.progress", ev.model_dump())
+
+
 async def test_history_remove_body_header_and_fake():
     seen = []
 
