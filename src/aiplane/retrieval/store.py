@@ -33,6 +33,9 @@ class ChunkStore(Protocol):
 
     async def delete_document(self, tenant_id: str, doc_id: str) -> None: ...
 
+    async def set_document_acl(self, tenant_id: str, doc_id: str, acl_principals: list[str]) -> None:
+        """Replace the ACL of a stored document and its chunks, without touching its content."""
+
     async def hybrid_search(
         self,
         tenant_id: str,
@@ -145,6 +148,12 @@ class InMemoryChunkStore:
     async def delete_document(self, tenant_id: str, doc_id: str) -> None:
         for table in (self._chunks, self._trees, self._doc_acl):
             table.pop((tenant_id, doc_id), None)
+
+    async def set_document_acl(self, tenant_id: str, doc_id: str, acl_principals: list[str]) -> None:
+        key = (tenant_id, doc_id)
+        if key in self._doc_acl:
+            self._doc_acl[key] = list(acl_principals)
+            self._chunks[key] = [c.model_copy(update={"acl_principals": list(acl_principals)}) for c in self._chunks[key]]
 
     async def hybrid_search(
         self,

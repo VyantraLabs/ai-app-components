@@ -180,3 +180,6 @@ class RetrievalService:
 
     async def delete_document(self, tenant_id: str, doc_id: str) -> None:
         await self._store.delete_document(tenant_id, doc_id)
+
+    async def set_document_acl(self, tenant_id: str, doc_id: str, acl_principals: list[str]) -> None:
+        await self._store.set_document_acl(tenant_id, doc_id, acl_principals)

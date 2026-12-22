@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS ai_source_items (
     PRIMARY KEY (tenant_id, source_id, item_key)
 );
 
+-- Set while the item's document may exist without the item being committed (see docs/SOURCES.md).
+ALTER TABLE ai_source_items ADD COLUMN IF NOT EXISTS pending_at double precision;
+
 CREATE INDEX IF NOT EXISTS ai_source_items_doc_idx ON ai_source_items (tenant_id, doc_id);
 
 -- One sync run: the plan, and per item the fetched bytes and parsed tree until commit.

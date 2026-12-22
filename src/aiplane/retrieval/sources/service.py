@@ -43,6 +43,7 @@ from .models import (
 )
 from .registry import ItemState, SourceStore
 from .staging import (
+    STALE_AFTER,
     InMemoryStagingStore,
     StagedDoc,
     StagingRow,
@@ -152,12 +153,44 @@ class SourceService:
         source = await self.get(source_id, identity)
         # First, so no running sync writes anything back; it stays retryable if a delete fails.
         await self._store.mark_removing(source.tenant_id, source.source_id)
-        for state in await self._store.list_items(source.tenant_id, source.source_id):
-            await self._retrieval.delete_document(source.tenant_id, state.doc_id)
-        for doc_id in await self._staging.doc_ids(source.tenant_id, source.source_id):
-            await self._retrieval.delete_document(source.tenant_id, doc_id)  # a run's half-indexed item
-        await self._staging.drop(source.tenant_id, source.source_id)
-        await self._store.delete_source(source.tenant_id, source.source_id)
+        await self._purge(source)
+
+    async def _purge(self, source: RegisteredSource) -> None:
+        """Finish a removal: every document the source may have produced (committed, pending or named by a
+        run's rows), hidden first so that a delete failing partway leaves none of them searchable."""
+        tenant, sid = source.tenant_id, source.source_id
+        items = await self._store.list_items(tenant, sid) + [s for _, s in await self._store.list_pending(tenant, sid)]
+        docs = list(dict.fromkeys([i.doc_id for i in items] + await self._staging.doc_ids(tenant, sid)))
+        for doc_id in docs:
+            await self._retrieval.set_document_acl(tenant, doc_id, [NOBODY])
+        for doc_id in docs:
+            await self._retrieval.delete_document(tenant, doc_id)
+        await self._staging.drop(tenant, sid)
+        await self._store.delete_source(tenant, sid)
+
+    async def sweep(self, identity: Identity) -> None:
+        """Take out what a crash or a failed delete left behind, for the tenant: finish removals, and delete
+        the documents of pending items older than STALE_AFTER (the lease of a run). Safe to repeat and to
+        run during a sync: a pending row is first restamped, so the run that wrote it can no longer commit
+        it; the row is then deleted only if that stamp is still on it, and the document only if the row
+        went. A run that restamped it in between keeps both."""
+        tenant, now = identity.tenant_id, self._clock()
+        for source in await self._store.list_sources(tenant):
+            if source.status == "removing":
+                await self._purge(source)
+        for source_id, state in await self._store.list_pending(tenant):
+            assert state.pending_at is not None
+            if state.pending_at > now - STALE_AFTER:
+                continue
+            if not await self._store.claim_pending(tenant, source_id, state.item_key, state.pending_at, now):
+                continue
+            if await self._store.delete_item(tenant, source_id, state.item_key, pending_at=now):
+                try:
+                    await self._retrieval.delete_document(tenant, state.doc_id)
+                except Exception:
+                    # the row was the only record of the document: put it back for the next sweep
+                    await self._store.put_item(tenant, source_id, state.model_copy(update={"pending_at": now}))
+                    raise
 
     # ------------------------------------------------------------ access
 
@@ -222,8 +255,12 @@ class SourceService:
             # shortcut: a takeover between this check and the delete still deletes; PostgreSQL has no
             # transaction spanning the index and the store. Close it with a "rejecting" row state.
             # do not keep serving content that no longer passes
-            await self._retrieval.delete_document(source.tenant_id, row.doc_id)
-            await self._store.delete_item(source.tenant_id, source.source_id, item.item_key)
+            # Hidden first, then pending, then deleted: whatever fails, the document is not served and a row names it.
+            await self._retrieval.set_document_acl(source.tenant_id, row.doc_id, [NOBODY])
+            retired = prior.model_copy(update={"etag": None, "principals": [], "pending_at": self._clock()})
+            if await self._store.put_item(source.tenant_id, source.source_id, retired, owner):
+                await self._retrieval.delete_document(source.tenant_id, row.doc_id)
+                await self._store.delete_item(source.tenant_id, source.source_id, item.item_key)
         return ItemResult(item_key=item.item_key, name=item.name, status="rejected", detail=reason)
 
     async def _discard(self, source: RegisteredSource, row: StagingRow, why: str) -> None:
@@ -232,16 +269,22 @@ class SourceService:
             await self._retrieval.delete_document(source.tenant_id, row.doc_id)
         elif why == "frozen":
             await self._drop_orphans(source.tenant_id, [StagedDoc(source_id=source.source_id, item_key=row.item_key, doc_id=row.doc_id)])
-        # "superseded": the new owner's plan stages this item again and overwrites the same doc_id; a delete
-        # here would also take chunks the new owner indexed and has not recorded yet (its put_item would
-        # then succeed with no document). shortcut: the only cost is an orphan if the new run is frozen
-        # before it records the item; closing it needs a sweep of documents without an item row.
+        elif not await self._tracked(source.tenant_id, source.source_id, row.item_key):
+            # Nobody's row names it (a sweep took ours): it is this run's alone. When another run's row (pending
+            # or committed) exists, that run overwrites the same doc_id and a delete here would take its chunks.
+            await self._retrieval.delete_document(source.tenant_id, row.doc_id)
+
+    async def _tracked(self, tenant_id: str, source_id: str, item_key: str) -> bool:
+        if await self._store.get_item(tenant_id, source_id, item_key) is not None:
+            return True
+        return any(s.item_key == item_key for _, s in await self._store.list_pending(tenant_id, source_id))
 
     async def _drop_orphans(self, tenant_id: str, docs: list[StagedDoc]) -> None:
         """Delete documents that were indexed but never recorded: nothing else refers to them."""
         for doc in docs:
             if await self._store.get_item(tenant_id, doc.source_id, doc.item_key) is None:
                 await self._retrieval.delete_document(tenant_id, doc.doc_id)
+                await self._store.delete_item(tenant_id, doc.source_id, doc.item_key)  # its pending row, if any
 
     def _fill(self, source_id: str, items: list[SourceItem]) -> list[SourceItem]:
         return [i.model_copy(update={"source_id": source_id}) for i in items]
@@ -459,14 +502,32 @@ class SourceService:
         acl = row.acl
         if not await self._write(source, owner, row, status="indexing"):
             return self._held(item_key, "superseded", item.name)
+        # The document is written unreadable (NOBODY) after a pending row names it, and gets its ACL only
+        # once the item is committed: whatever dies in between leaves nothing searchable.
+        pending_at = self._clock()
+        pending = ItemState(item_key=item_key, doc_id=row.doc_id, item=item, pending_at=pending_at)
         try:
+            if not (
+                await self._staging.owns(source.tenant_id, source_id, owner)
+                and await self._store.put_item(source.tenant_id, source_id, pending, owner)
+            ):
+                return await self._settle(
+                    source, owner, row, self._held(item_key, await self._stopped(source) or "superseded", item.name)
+                )
+            # An existing item's old document is replaced below: unreadable from now, not only once rewritten.
+            await self._retrieval.set_document_acl(source.tenant_id, row.doc_id, [NOBODY])
             await self._retrieval.index_tree(
-                DocumentTree.model_validate(row.tree), collection_id=row.collection_id, acl_principals=acl
+                DocumentTree.model_validate(row.tree), collection_id=row.collection_id, acl_principals=[NOBODY]
             )
             state = ItemState(item_key=item_key, doc_id=row.doc_id, etag=item.etag, principals=acl, item=item)
-            written = await self._staging.owns(source.tenant_id, source_id, owner) and await self._store.put_item(
-                source.tenant_id, source_id, state, owner
+            # Committed without its etag first, readable second, etag last: a crash between any two leaves
+            # the document unreadable or backed by an item, and the missing etag makes the next sync index it again.
+            written = await self._staging.owns(source.tenant_id, source_id, owner) and await self._store.commit_item(
+                source.tenant_id, source_id, state.model_copy(update={"etag": None}), owner, pending_at
             )
+            if written:
+                await self._retrieval.set_document_acl(source.tenant_id, row.doc_id, acl)
+                written = await self._store.put_item(source.tenant_id, source_id, state, owner)
             if not written:  # removed, or taken over, while indexing: take the document out again
                 why = await self._stopped(source) or "superseded"
                 await self._discard(source, row, why)

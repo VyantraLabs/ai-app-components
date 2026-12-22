@@ -109,6 +109,18 @@ async def test_upsert_replaces_delete_removes_and_hashes():
     assert await store.get_outline("t1", "d1") is None
 
 
+async def test_set_document_acl_changes_who_sees_the_document_and_nothing_else():
+    store = InMemoryChunkStore()
+    await add(store, "# A\nquarterly llamas\n", "d1", acl=["__nobody__"])
+    await add(store, "# B\nquarterly llamas\n", "d2")
+    assert ids(await search(store, "quarterly llamas", ["g:x"])) == {"d2:s0:0"}
+    await store.set_document_acl("t1", "d1", ["g:x"])
+    await store.set_document_acl("t2", "d2", ["g:y"])  # other tenant: no effect
+    assert set(ids(await search(store, "quarterly llamas", ["g:x"]))) == {"d1:s0:0", "d2:s0:0"}
+    assert await store.get_outline("t1", "d1", {"g:x"}) is not None
+    await store.set_document_acl("t1", "gone", ["g:x"])  # unknown document: nothing happens
+
+
 async def test_sections_and_outline_access():
     store = InMemoryChunkStore()
     await add(store, "# A\nsecret para\n\n## B\nmore\n", "d1", acl=["g:a"])

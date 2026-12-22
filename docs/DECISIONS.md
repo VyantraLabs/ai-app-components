@@ -700,6 +700,22 @@ Consequences: a deployment without the bucket behaves as before, with bytes in P
 
 Reverse if: the host wants one storage port for reads and writes (then extend `ObjectStore` with an `architect` decision), or backups of staging bytes are acceptable after all.
 
+## 2026-12-22 Documents without a committed item are unreadable, and a sweep removes them (T44)
+
+Context: a process that died between `index_tree` and `put_item`, or a clean-up delete that failed after a run's staging rows were dropped, left a document that was searchable (real ACL), named by no item row, and unknown to `remove`.
+
+Decision (no fixed contract touched; `ChunkStore` and `SourceStore` are not among them):
+- `ChunkStore.set_document_acl(tenant_id, doc_id, acl)` (memory and PostgreSQL) changes who can read a stored document without reindexing. The access rule stays inside the search query: a document written with `["__nobody__"]` matches no principal.
+- `ItemState.pending_at`: a row with it set means "a document with this id may exist" and is invisible to `get_item`, `list_items` and `find_by_doc`. `find_by_doc` does return pending rows, so the live access check fails closed. `commit` writes the row, hides any existing document of the item (`__nobody__`), indexes with `__nobody__`, commits the row without its etag (`commit_item`, only while the row still carries that `pending_at`), sets the real ACL, then records the etag with `put_item`. Visibility never precedes a committed row; a hidden committed row has no etag, so the next sync indexes it again.
+- `SourceService.sweep(identity)`: finishes `removing` sources, and for each pending row older than `STALE_AFTER` restamps it (`claim_pending`, compare and set on `pending_at`), deletes the row only while that stamp is on it (`delete_item(..., pending_at=)`, compare and set), then the document only if the row went; if the document delete fails the row is put back. A run that restamped the row in between keeps both. A slow run past the lease fails `commit_item` and, when no row of any run names its document, deletes it itself. Idempotent; tenant-scoped.
+- `remove` hides every document (committed, pending, staged) before deleting any, so a failure partway leaves none searchable; `_reject` hides the document, then demotes the item to pending, then deletes it.
+
+Rejected: a `visible` column read by the chunk search (retrieval would depend on the source tables); indexing twice (hidden, then real: doubles the write for what `set_document_acl` does in one UPDATE); writing the committed row last with the real ACL (readable orphan on a crash).
+
+Consequences: one extra item write and one extra ACL update per indexed item. Readable-without-etag lasts one call. Nothing schedules `sweep`; until then pending documents are unreadable but still take space. The schema gains `ai_source_items.pending_at` (idempotent `ADD COLUMN IF NOT EXISTS`).
+
+Reverse if: the chunk store and the item rows move into one database (then one transaction replaces the ordering), or the extra writes show up in sync throughput.
+
 ## Redis or Valkey (Task 8)
 
 Decision: the dependency is "Redis or Valkey". Nothing in aiplane is Redis-specific beyond the RESP protocol, `EVAL` with `redis.call`, sets, `EXPIRE` and `TIME`. The chart defaults are Valkey for the onprem and aws values and Redis for azure (Azure Cache for Redis / Azure Managed Redis is Redis).

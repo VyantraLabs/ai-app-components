@@ -93,9 +93,26 @@ PDF is rejected.
   (its remaining items report `unchanged` with detail `frozen`), except that an item being indexed or
   deleted at the moment of the freeze is still completed.
 - `remove`: marks the source `removing` first, so a running sync cannot write it back or leave documents
-  indexed. If a deletion fails the source stays `removing` (sync and ingest do nothing); call `remove` again.
-  A process that dies between indexing an item and recording it, or a clean-up deletion that fails, can
-  leave that document indexed with no source.
+  indexed. It then makes every document of the source unreadable (ACL `__nobody__`: committed, pending and
+  those named by a run's rows) and deletes them. If a deletion fails the source stays `removing` (sync and
+  ingest do nothing) and nothing of it is searchable; call `remove` again, or `sweep`.
+- **Orphans (T44).** Committing an item writes a *pending* item row first (`ai_source_items.pending_at`, the
+  document id, no etag; `get_item`, `list_items` and `find_by_doc` skip such rows), then indexes the document
+  readable by nobody, then commits the row without its etag, then sets the real ACL, then records the etag. A
+  crash or a failed call between any two steps leaves the document unreadable, or readable and backed by a
+  committed item; a missing etag makes the next sync index the item again. A rejected item's old document is
+  made pending and unreadable before it is deleted. `SourceService.sweep(identity)` (tenant-scoped, idempotent)
+  finishes removals and deletes the document and row of every pending item older than `STALE_AFTER` (7 days, the
+  lease of a run). It first restamps the row, so a run still alive past the lease cannot commit it, deletes the
+  row only while the stamp is unchanged and the document only if the row went. Limits:
+  - **Nothing schedules `sweep` yet (T66).** Until something does, orphaned documents are unreadable but stay in
+    the index. It needs a tenant listing, an `Identity` per tenant, and a Temporal schedule or activity, or a
+    worker-start loop beside `mcp.sweep` in `services/worker.py`. It takes any `Identity` and checks no role.
+  - A document is readable for one store call between setting the ACL and recording the etag; a crash exactly
+    there leaves it readable (backed by a committed row) until the next sync.
+  - An item's old version is not served while its replacement is being indexed, and a re-index that fails leaves
+    the item pending; on a frozen source nothing syncs again, so that item stays unreadable (and is swept after
+    7 days) until the source is thawed. Freezing is permanent in this code, so such an item is lost.
 - Every method checks the tenant and raises `KeyError` for another tenant's source id, same as not found.
 
 ## Not verified / not done
