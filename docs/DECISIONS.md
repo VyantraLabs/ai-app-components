@@ -699,3 +699,15 @@ Rejected: adding `put`/`delete` to `ObjectStore` (a contract every host store wo
 Consequences: a deployment without the bucket behaves as before, with bytes in PostgreSQL. Staged bytes need an S3-compatible bucket and credentials on the ingest and parse pods. The real-bucket test (`AIPLANE_TEST_S3_ENDPOINT`, `AIPLANE_TEST_S3_BUCKET`) and the PostgreSQL staging test have not run.
 
 Reverse if: the host wants one storage port for reads and writes (then extend `ObjectStore` with an `architect` decision), or backups of staging bytes are acceptable after all.
+
+## 2026-12-22 Ids in channel names and bus subjects (T42) - fixed contract change (approved by the user's brief)
+
+Context: `core/events._safe` rejected ids containing `. : * > #` or a space, so a user with an email-style id had no user channel (chat answers and job notifications were lost, and one such user made the bridge skip the rest). Against a real Centrifugo, non-ASCII ids and channel names over 255 characters also publish but cannot be subscribed to.
+
+Decision: every id part of a channel name or NATS subject (tenant, session, job, user, kind, stream, suffix) goes through `_safe`. A part of 1 to 80 printable ASCII characters (`!` to `~`) with none of `. : * > #` that does not start with `~` is unchanged. Any other part becomes `~` plus the first 32 characters of the lowercase, unpadded base32 of the SHA-256 of its UTF-8 bytes. An empty part raises `ValueError` with no id in the message. Names are one-way (no decoder). `tenant_id` stays its own segment. Token `sub` stays the raw user id; the `channel` claim is the string `user_channel`/`channel` returns. Only the `_safe` body and docstring changed; no signature. `BusToRealtimeBridge.handle` catches `Exception` per user, counts `failed_notifications`, logs the job id and exception type only, and continues; a failing `user_lookup` still propagates.
+
+Rejected: percent-encoding (leaves `%2E` ambiguous against a literal id, grows names past 255, and is reversible so ids leak into logs); hashing every id (breaks every existing channel name and makes names unreadable for the common case).
+
+Consequences: ids that move: ASCII ids longer than 80 characters and ids starting with `~`. Deploy the token issuer and the bridge in the same release, or a client holds a channel the publisher no longer uses. Names are one-way, so support finds a channel by hashing the id. NOT addressed here: the hand-built subject in `connectors/harness.py` (T65) and the overlap of `user_channel(t, X)` with `channel(durable, t, 'user', X)` for a session id `user` (T64).
+
+Reverse if: a deployment needs to read an id back from a name (then add a lookup table, not a decoder), or the 80-character limit moves ids that hosts already use.

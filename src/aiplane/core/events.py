@@ -10,14 +10,31 @@ Namespaces and their delivery class:
 """
 from __future__ import annotations
 
+import base64
+import hashlib
+
 DURABLE_NS = "durable"
 EPHEMERAL_NS = "ephemeral"
 
 
 def _safe(part: str) -> str:
-    if not part or any(c in part for c in " .:*>#"):
-        raise ValueError(f"id not usable in a subject or channel: {part!r}")
-    return part
+    """Make one id fit a subject or channel segment. Names are one-way: there is no decoder.
+
+    A part of 1..80 printable ASCII characters with none of `. : * > #` that does not start
+    with `~` is kept. Any other part becomes `~` plus the first 32 characters of the lowercase,
+    unpadded base32 of the SHA-256 of its UTF-8 bytes. An empty part raises ValueError.
+    Hosts and clients never build names by hand; they ask this module.
+    """
+    if not part:
+        raise ValueError("an empty id cannot name a subject or channel")
+    if (
+        len(part) <= 80
+        and all("!" <= c <= "~" and c not in ".:*>#" for c in part)
+        and part[0] != "~"
+    ):
+        return part
+    digest = hashlib.sha256(part.encode("utf-8", "surrogatepass")).digest()
+    return "~" + base64.b32encode(digest).decode().lower()[:32]
 
 
 def job_subject(tenant_id: str, job_id: str, kind: str) -> str:

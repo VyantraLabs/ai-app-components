@@ -172,6 +172,7 @@ class BusToRealtimeBridge:
         self._subscribe = bus_subscribe
         self._publisher = publisher
         self._lookup = user_lookup
+        self.failed_notifications = 0
 
     async def start(self, prefix: str = "ai.") -> None:
         result = self._subscribe(prefix, self.handle)
@@ -199,5 +200,6 @@ class BusToRealtimeBridge:
                 await self._publisher.notify_user(
                     event.tenant_id, user_id, f"job.{event.kind}", body
                 )
-            except PublishError:
-                log.exception("could not notify user for job %s", event.job_id)
+            except Exception as exc:  # noqa: BLE001 - one user's failure must not stop the rest; no ids in the log
+                self.failed_notifications += 1
+                log.warning("could not notify a user for job %s (%s)", event.job_id, type(exc).__name__)
