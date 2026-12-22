@@ -58,8 +58,8 @@ helm install aiplane deploy/helm/aiplane -f deploy/helm/aiplane/values-azure.yam
 - Database prerequisite: `migrate` runs `CREATE EXTENSION IF NOT EXISTS vector`. When the owner role is not a superuser, an administrator runs `CREATE EXTENSION vector` in the database before the first `migrate`, because pgvector is not a trusted extension.
 - Temporal mTLS: set `temporalTlsSecret` to a Secret with `tls.crt`, `tls.key` and optionally `ca.crt` (the server's CA; when present it replaces the public roots). The values reach the job API and the workers as `AIPLANE_TEMPORAL_TLS_CERT`, `_KEY` and `_CA`, not as files, so a parse child cannot read them; restart the pods after rotating the Secret. Workload identity (Azure, AWS) projects a token file into a pod, which a parse child could read, so `worker-parse` gets none: no `azure.workload.identity/use` label, no `serviceAccount.annotations`, and the render fails if `components.worker-parse.serviceAccountAnnotations` is set. Its secret store is pinned to `env`, so every `secret_ref` in `files.hostPorts` must also be in its `secretEnv`. Do not associate its ServiceAccount with a role outside the chart (EKS Pod Identity). `worker-ingest` keeps its identity but parses nothing since T51 (T56).
 - Development only, never in the chart: a production parse worker refuses to start off Linux because the parse sandbox is Linux only. `AIPLANE_PARSE_SANDBOX_UNSAFE_NON_LINUX=1` (exactly `1`) lets it start on macOS or Windows without a sandbox and logs a warning at start-up; on Linux it is ignored and the sandbox stays mandatory. `tests/deploy/test_services_stack.py` sets it only when `sys.platform != "linux"`. Never parse real documents with it.
-- Upgrades: roll out workers before the job API, because old workers do not have the workflows a newer API starts.
-- Secrets are only references (`secretEnv` in `values.yaml`: variable, Secret name, key). Create these Secrets yourself, or let External Secrets Operator create them (`externalSecrets.items`). **First install ordering:** the migrate Job is a pre-install hook, so the Secret it reads (`aiplane-owner-db`) must exist before hooks run. With External Secrets enabled, the chart gives the ExternalSecret that provides a migrate Secret the hook annotations (`pre-install,pre-upgrade`, weight `-20`, delete policy `before-hook-creation`) so it is created first; the Job's pod then waits for the operator to sync the Secret. Without External Secrets, create the owner Secret in the namespace before `helm install`; the other Secrets are only needed by the Deployments, which are created after the Job. A hook ExternalSecret is not part of the release, so `helm uninstall` leaves it behind. Expected Secrets and keys: `aiplane-retrieval-db`, `aiplane-chat-db`, `aiplane-worker-db`, `aiplane-job-db`, `aiplane-owner-db` (key `url`, one PostgreSQL role each; the job API uses role `aiplane_job`); `aiplane-redis`, `aiplane-nats` (`url`); `aiplane-gateway` (`api-key`, optional); `aiplane-centrifugo` (`api-key`); `aiplane-host-api` (`token`, resolved by `{secret_ref: host-api/token}`). Connector client secrets follow the `AIPLANE_SECRET_<REF>` rule of the env secret store: add them to `components.chat-api.secretEnv`, `components.worker-interactive.secretEnv`, `components.worker-bulk.secretEnv`, `components.worker-ingest.secretEnv` and, for the source routes, `components.job-api.secretEnv`. The three workers start from the same list in `values.yaml`, but an override of one does not reach the others.
+- Upgrades: roll out workers before the job API, because old workers do not have the workflows a newer API starts. The commands are under "Upgrade order" below.
+- Secrets are only references (`secretEnv` in `values.yaml`: variable, Secret name, key). Create these Secrets yourself, or let External Secrets Operator create them (`externalSecrets.items`). **First install ordering:** the migrate Job is a pre-install hook, so the Secret it reads (`aiplane-owner-db`) must exist before hooks run. With External Secrets enabled, the chart gives the ExternalSecret that provides a migrate Secret the hook annotations (`pre-install,pre-upgrade`, weight `-20`, delete policy `before-hook-creation`) so it is created first; the Job's pod then waits for the operator to sync the Secret. Without External Secrets, create the owner Secret in the namespace before `helm install`; the other Secrets are only needed by the Deployments, which are created after the Job. A hook ExternalSecret is not part of the release, so `helm uninstall` leaves it behind. Expected Secrets and keys: `aiplane-retrieval-db`, `aiplane-chat-db`, `aiplane-worker-db`, `aiplane-job-db`, `aiplane-parse-db`, `aiplane-owner-db` (key `url`, one PostgreSQL role each; the job API uses role `aiplane_job`; `worker-parse` alone uses `aiplane-parse-db`, role `aiplane_parse`, which the DBA creates before the upgrade that brings T53: LOGIN NOSUPERUSER NOBYPASSRLS, see `docs/STAGING-RUNBOOK.md` section 5); `aiplane-redis`, `aiplane-nats` (`url`); `aiplane-gateway` (`api-key`, optional); `aiplane-centrifugo` (`api-key`); `aiplane-host-api` (`token`, resolved by `{secret_ref: host-api/token}`). Connector client secrets follow the `AIPLANE_SECRET_<REF>` rule of the env secret store: add them to `components.chat-api.secretEnv`, `components.worker-interactive.secretEnv`, `components.worker-bulk.secretEnv`, `components.worker-ingest.secretEnv` and, for the source routes, `components.job-api.secretEnv`. The three workers start from the same list in `values.yaml`, but an override of one does not reach the others.
 - API pods sleep `apiPreStopSleepS` (default 5) seconds in a `preStop` hook before shutting down so rollouts do not refuse connections that are still in flight. APIs get an HPA on CPU (`autoscaling.cpuUtilization`), plus an optional per-pod custom metric (`components.<api>.autoscaling.customMetric`, needs a metrics adapter). Workers scale with KEDA on Temporal task-queue backlog when `keda.enabled=true`; bulk can reach zero, interactive keeps a floor of 2. KEDA is off by default because its CRDs must exist; see "Not verified".
 - Ingress: `ingress.tls` takes the usual `{hosts, secretName}` entries and is omitted when empty.
 - NetworkPolicy: all traffic to and from aiplane pods is denied, then each component may reach DNS and only the dependencies listed in its `egress` (`network.egress.<name>` gives the port and, in `to`, the peers). Only `chat-api`, `job-api` and the three workers may reach connector hosts, on 443 to non-private addresses, and only while `files.connectorManifests` is set (or `config.secretStore` names a vault). The job API's postgres rule needs the manifests too.
@@ -67,9 +67,95 @@ helm install aiplane deploy/helm/aiplane -f deploy/helm/aiplane/values-azure.yam
 - Vaults: no image installs the `vaults` extra, so `azure_keyvault`, `aws_secrets_manager` and `vault` fail at startup until an image adds it to its `EXTRAS` and is rebuilt. A cloud vault endpoint is covered by the connector egress rule; a private or in-cluster vault also needs a `network.extraEgress` rule.
 - Staged source-sync bytes (T62): set `config.stagingS3Bucket` (and `config.stagingS3Endpoint` for MinIO); both are written to the shared env ConfigMap as `AIPLANE_STAGING_S3_BUCKET` and `_ENDPOINT`. Unset, the bytes stay in PostgreSQL. `job-api`, `worker-ingest` and `worker-parse` (the pods that stage, parse and commit items) get an `s3` egress rule (`network.egress.s3`, port 443, 9000 for MinIO; the chart refuses to render without peers once a bucket is set) and optional `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` from Secret `aiplane-staging-s3` (keys `access-key-id`, `secret-access-key`). Credentials are never values. `job-api` and `worker-ingest` may use workload identity instead of the Secret; `worker-parse` gets no cloud identity, so it always needs the static keys (give them a user scoped to `staging/` in that bucket). **Lifecycle rule (required, there is no sweeper):** expire objects under `staging/` after 8 days (more than the 7 days a run can live, `STALE_AFTER`), which catches runs that crashed or were cancelled before finishing. AWS: `aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-configuration '{"Rules":[{"ID":"expire-staging","Status":"Enabled","Filter":{"Prefix":"staging/"},"Expiration":{"Days":8}}]}'`. MinIO: `mc ilm rule add --prefix staging/ --expire-days 8 <alias>/<bucket>`. Azure Blob has no S3 API: use an S3-compatible gateway or leave the bucket unset.
 - The chart has no PersistentVolumes, so there is no storage class to set. `/tmp` is an `emptyDir`.
-- Dependencies are not installed by the chart: PostgreSQL with pgvector, Redis or Valkey, Temporal, NATS and Centrifugo are addressed through settings and secrets.
+- Dependencies are not installed by the chart: PostgreSQL with pgvector, Redis or Valkey, Temporal, NATS and Centrifugo are addressed through settings and secrets. `values-onprem.yaml` and `values-aws.yaml` assume Valkey, `values-azure.yaml` Redis (Azure Cache for Redis or Azure Managed Redis). The network target, the Secret (`aiplane-redis`, key `url`) and the variable (`AIPLANE_REDIS_URL`) keep the name `redis` for both, because the code only needs the RESP protocol. Tested against Redis 7.4 and Valkey 8.1 single nodes; cluster, failover, replication, TLS and managed services were not tested (`docs/DECISIONS.md`, "Redis or Valkey").
 
 Per-platform files differ only in: workload-identity pod label (Azure), the ServiceAccount annotation to add per component (Azure client id, AWS role ARN; shown as comments because the ids are yours), ingress class, and the External Secrets store.
+
+### Pinning by digest
+
+A tag can be moved; a digest cannot. Give the digest of each image and the pod runs `<image.repository>/<image>@sha256:...`; the tag is then ignored for that image.
+
+```yaml
+image:
+  repository: registry.example.com/aiplane
+  requireDigest: true              # production: fail the render when any enabled image has no digest
+  digests:                         # by image name, the default for every component that uses the image
+    aiplane-job-api: sha256:<64 lowercase hex>
+    aiplane-worker: sha256:<64 hex>   # interactive, bulk and ingest
+    # aiplane-retrieval-api, aiplane-chat-api, aiplane-worker-parse, aiplane-bridge, aiplane-migrate likewise
+components:
+  worker-bulk:
+    digest: sha256:<64 hex>        # overrides image.digests for this component; migrate.digest does the same for the Job
+```
+
+A digest that is not `sha256:` plus 64 lowercase hex characters fails the render. With `image.requireDigest: true` the render also fails for any enabled component, or the migrate Job, that has no digest. The default is `false`, so tags still work.
+
+Reading a digest after a push (the registry computes it): `docker buildx imagetools inspect <repository>/aiplane-job-api:<tag> --format '{{ .Manifest.Digest }}'`, or after `docker push` the line `digest: sha256:... size: ...`, or `docker inspect --format '{{ index .RepoDigests 0 }}' <repository>/aiplane-job-api:<tag>`, or on ACR `az acr repository show --name <acr> --image aiplane/aiplane-job-api:<tag> --query digest -o tsv` (the `az` and `docker buildx` forms are from general knowledge, not run here). Use the digest of the multi-platform index when you pushed one. `docker inspect` of a local image shows no digest until it was pushed.
+
+### Node placement
+
+`scheduling.nodeSelector`, `scheduling.tolerations` and `scheduling.affinity` apply to every pod the chart renders: each Deployment and the migrate Job (the chart has no CronJob). A component sets its own `nodeSelector`, `tolerations` and `affinity` (and `migrate.*` for the Job). All are empty by default and rendered only when set. Merge rule: `nodeSelector` merges key by key and the component wins on a clash; `tolerations` and `affinity` are replaced as a whole by the component's value when it sets one (lists and affinity terms cannot be merged without surprises).
+
+**`worker-parse` needs Linux kernel 5.13 or newer with Landlock enabled on every node that can schedule it**, and a runtime profile that allows `landlock_*` (`docs/DECISIONS.md`, T56); it refuses to start otherwise. Label the qualifying nodes and select them:
+
+```
+kubectl label node <node> aiplane/landlock=true
+```
+
+```yaml
+components:
+  worker-parse:
+    nodeSelector: {aiplane/landlock: "true"}
+    # or, to allow several labels or a node pool:
+    # affinity:
+    #   nodeAffinity:
+    #     requiredDuringSchedulingIgnoredDuringExecution:
+    #       nodeSelectorTerms:
+    #         - matchExpressions:
+    #             - {key: aiplane/landlock, operator: In, values: ["true"]}
+```
+
+Which nodes have Landlock cannot be read from `kubectl`; the kernel version can (`kubectl get nodes -o custom-columns=NAME:.metadata.name,KERNEL:.status.nodeInfo.kernelVersion`). A `worker-parse` pod becoming Ready proves its node's sandbox probe passed.
+
+### Upgrade order
+
+Order: **migrate**, then **worker-parse**, then the other workers (`worker-ingest`, `worker-bulk`, `worker-interactive`), then the APIs and the bridge (`retrieval-api`, `chat-api`, `job-api`, `bridge`). The job API starts workflows that older workers do not have, and the ingest worker hands parsing to `worker-parse`, so the parse pool moves first.
+
+What the chart does by itself: the migrate Job is a `pre-install,pre-upgrade` hook (weight 0; its ServiceAccount and NetworkPolicy are weight -10, a migrate ExternalSecret -20). Helm waits for the Job to finish before it applies anything else, so migrate always runs first, on every `helm upgrade`. Deployments have no ordering among themselves in one upgrade. Switching a component off with `enabled=false` would delete it, so the chart cannot stage an upgrade that way. It stages with the per-component digest instead: each step moves some components to the new digests and holds the others at the digest they run now. This needs a release that already uses digests (a tag-based release fails the render with the digest guard, which is intended).
+
+**Prerequisite for the release that brings T53 (before step 1):** the DBA has created role `aiplane_parse` (LOGIN NOSUPERUSER NOBYPASSRLS) and the Secret `aiplane-parse-db` (key `url`) exists in the namespace. `apply_grants` skips a missing role with a warning, so without them `worker-parse` fails on its first query. SQL and checks: `docs/STAGING-RUNBOOK.md`, section 5.
+
+```bash
+# NEW.yaml: your values with image.digests set to the new digests. NS and RELEASE as in your environment.
+UP="helm upgrade $RELEASE deploy/helm/aiplane -n $NS -f NEW.yaml --wait --timeout 20m"
+old_digest() { kubectl -n "$NS" get deploy "$RELEASE-$1" -o jsonpath='{.spec.template.spec.containers[0].image}' | sed 's/.*@//'; }
+hold() { echo components:; for c in "$@"; do echo "  $c: {digest: $(old_digest "$c")}"; done; }
+# write both hold files first, while every component still runs its old digest
+hold worker-ingest worker-bulk worker-interactive retrieval-api chat-api job-api bridge > hold1.yaml
+hold retrieval-api chat-api job-api bridge > hold2.yaml
+
+# 1. migrate (hook) and worker-parse
+$UP -f hold1.yaml
+kubectl -n "$NS" rollout status deployment/"$RELEASE"-worker-parse --timeout=15m
+# 2. the other workers
+$UP -f hold2.yaml
+kubectl -n "$NS" rollout status deployment/"$RELEASE"-worker-ingest --timeout=10m
+kubectl -n "$NS" rollout status deployment/"$RELEASE"-worker-bulk --timeout=10m
+kubectl -n "$NS" rollout status deployment/"$RELEASE"-worker-interactive --timeout=10m
+# 3. the APIs and the bridge: no hold file
+$UP
+kubectl -n "$NS" rollout status deployment/"$RELEASE"-retrieval-api --timeout=10m
+kubectl -n "$NS" rollout status deployment/"$RELEASE"-chat-api --timeout=10m
+kubectl -n "$NS" rollout status deployment/"$RELEASE"-job-api --timeout=10m
+kubectl -n "$NS" rollout status deployment/"$RELEASE"-bridge --timeout=10m
+```
+
+Notes:
+- Write the hold files before step 1: `old_digest` reads the digest a Deployment runs now, and after a component has moved that is the new one.
+- The migrate Job runs again at each of the three `helm upgrade` calls. It is idempotent (`CREATE ... IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`), so the repeats only cost a minute.
+- `--wait` already blocks until each upgrade's Deployments are Ready; `rollout status` shows which one is slow. If you use KEDA or an HPA the replica count is theirs, nothing in this sequence changes it.
+- Rollback: a failed step leaves the earlier steps in place, which is a safe state (new workers, old APIs). `helm rollback $RELEASE <revision>` returns every Deployment of that step to the previous revision; the hook Job does not run on rollback, and the schema changes of `migrate` are additive and stay. Add `--atomic` (helm v4: `--rollback-on-failure`) to `$UP` to roll a failed step back automatically. Do not roll the workers back while the new API is already live: the API would start workflows the old workers lack; roll the APIs back first (`helm rollback` to the revision before step 3), then the workers.
+- Rollback of T53 alone: point `worker-parse` back at `aiplane-worker-db` in `components.worker-parse.secretEnv`; the new `ai_document_trees` columns are additive.
 
 ### Hardening you still have to do
 
@@ -94,7 +180,7 @@ env:
   - name: CENTRIFUGO_HTTP_API_KEY                   # must equal aiplane-centrifugo/api-key
     valueFrom: {secretKeyRef: {name: centrifugo-secrets, key: api-key}}
   - name: CENTRIFUGO_ENGINE_REDIS_ADDRESS
-    value: redis://redis.data.svc:6379
+    value: redis://valkey.data.svc:6379   # Valkey on onprem and aws; Redis on azure (Valkey is a tested Centrifugo engine)
 ```
 
 Then set `config.centrifugoApiUrl` to its in-cluster API address and keep the API off the public ingress.
@@ -126,11 +212,11 @@ Run by hand:
 
 - Python dependencies are resolved at build time with no lock file, so two builds of one tag can differ.
 - Docling model revisions are not pinned, so two builds can bake different models. Large, scanned multi-page and real-world PDFs were not run in the image; parse times on the target nodes' CPUs are unmeasured.
-- amd64 images: not built or run. Image scanning was not run, and the base image is not pinned by digest.
+- amd64 images: not built or run. Image scanning was not run, and the base image is not pinned by digest (the chart can pin the aiplane images, see "Pinning by digest").
 - `vaults` is in no image (see above).
 - A worker or bridge that cannot reach NATS takes about two minutes to exit, and does not stop on SIGTERM during that time (it was killed after the 15 s stop timeout).
 - The tiktoken cache is read-only at run time, so a tokenizer missing from it is downloaded and then fails to be written; tiktoken's error is caught and the estimate is used (read from the source, not run).
-- The chart was never installed. No server-side validation, so CRD schemas (KEDA, External Secrets), NetworkPolicy behaviour, probes under default-deny and hook ordering are untested.
+- The chart was never installed. Digest pinning, `scheduling` and the staged upgrade sequence were rendered and tested offline only. No server-side validation, so CRD schemas (KEDA, External Secrets), NetworkPolicy behaviour, probes under default-deny and hook ordering are untested.
 - The ExternalSecret hook: `before-hook-creation` deletes and recreates it on every upgrade, which recreates the Secret it owns. Pods already running keep their environment, but a pod started during that gap could fail to find the Secret. Not observed, only reasoned from the hook and operator documentation.
 - KEDA: trigger type `temporal` and the metadata names `endpoint`, `namespace`, `taskQueue`, `queueTypes`, `targetQueueSize`, `activationTargetQueueSize` were read from https://keda.sh/docs/latest/scalers/temporal/ on 2026-12-18. The minimum KEDA version that ships the scaler and the effect of `queueTypes: workflow,activity` on scaling were not checked.
 - ExternalSecret `apiVersion: external-secrets.io/v1` was read from the External Secrets docs; the installed operator version may not serve it.
