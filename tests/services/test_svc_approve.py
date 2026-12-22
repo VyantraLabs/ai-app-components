@@ -6,9 +6,9 @@ import time
 
 import psycopg
 import pytest
-from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
+from support.pg import ensure_login_roles
 
 from aiplane.connectors.errors import ManifestChanged, ManifestNotApproved
 from aiplane.connectors.manifests import load_manifest, manifest_fingerprint
@@ -88,9 +88,7 @@ SERVICE_ROLE = "aiplane_chat"
 
 @pytest.fixture(scope="module")
 def owner_settings(pg_admin_conninfo, pg_app_conninfo):
-    with psycopg.connect(pg_admin_conninfo, autocommit=True) as admin:
-        if not admin.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (SERVICE_ROLE,)).fetchone():
-            admin.execute(sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(SERVICE_ROLE)))
+    ensure_login_roles(pg_admin_conninfo, [SERVICE_ROLE])
     settings = Settings(pg_migrate_url=SecretStr(pg_app_conninfo), embedding_dim=4)
     asyncio.run(migrate.run(settings))
     return settings

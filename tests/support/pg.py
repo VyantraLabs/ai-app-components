@@ -65,6 +65,22 @@ def pg_admin_conninfo() -> Iterator[str]:
         shutil.rmtree(root, ignore_errors=True)
 
 
+def ensure_login_roles(pg_admin_conninfo: str, roles) -> None:
+    """Create service roles (cluster-wide, so serialised) with the admin's test password for servers that ask for one."""
+    import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import conninfo_to_dict
+
+    password = conninfo_to_dict(pg_admin_conninfo).get("password")
+    with psycopg.connect(pg_admin_conninfo) as admin:
+        admin.execute("SELECT pg_advisory_xact_lock(7340211)")  # parallel runs must not race
+        for role in roles:
+            if not admin.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
+                admin.execute(sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(role)))
+            if password:
+                admin.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(sql.Identifier(role), sql.Literal(password)))
+
+
 @pytest.fixture(scope="module")
 def pg_app_conninfo(pg_admin_conninfo: str) -> Iterator[str]:
     import psycopg

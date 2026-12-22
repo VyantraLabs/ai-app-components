@@ -6,8 +6,9 @@ import logging
 import psycopg
 import pytest
 from psycopg import sql
-from psycopg.conninfo import conninfo_to_dict, make_conninfo
+from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
+from support.pg import ensure_login_roles
 
 from aiplane.connectors.pgstores import PostgresApprovalStore
 from aiplane.services import grants, migrate
@@ -30,16 +31,7 @@ AUDIT = (
 
 @pytest.fixture(scope="module")
 def database(pg_admin_conninfo, pg_app_conninfo, request):
-    with psycopg.connect(pg_admin_conninfo) as admin:
-        admin.execute("SELECT pg_advisory_xact_lock(7340211)")  # roles are cluster-wide: parallel runs must not race
-        # A server that asks for passwords (docker publishes ports through a non-loopback hop) needs the
-        # roles to carry the admin's test password, as pg_app_conninfo does for its role; trust ignores it.
-        password = conninfo_to_dict(pg_admin_conninfo).get("password")
-        for role in ROLES:
-            if not admin.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
-                admin.execute(sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(role)))
-            if password:
-                admin.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(sql.Identifier(role), sql.Literal(password)))
+    ensure_login_roles(pg_admin_conninfo, ROLES)
     import asyncio
 
     asyncio.run(migrate.run(Settings(pg_migrate_url=SecretStr(pg_app_conninfo), embedding_dim=4)))
