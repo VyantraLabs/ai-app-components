@@ -2,6 +2,8 @@
 
 Images: `deploy/docker/`. Kubernetes: the chart in `deploy/helm/aiplane/`. Local development: `deploy/compose/`.
 
+Step-by-step staging deployment on AKS (build, push, secrets, values, migration, install, smoke test): `docs/STAGING-RUNBOOK.md`.
+
 **Status (2026-12-20):** the images were built and their entrypoints run on Docker 27.4.0, linux/arm64 (the two worker images as they are now, the others before the worker split). The chart passes `helm lint` and `helm template` (helm v4.3.3) for the three platform files. Nothing was pushed or installed on a cluster, and no amd64 image was built. See "Checked" and "Not verified".
 
 ## Images
