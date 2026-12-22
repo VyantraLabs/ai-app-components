@@ -4,6 +4,7 @@ import io
 import itertools
 import logging
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -154,12 +155,11 @@ def grid_docx() -> bytes:
 
 
 def grid_pptx() -> bytes:
-    """180,000 real cells, under the element cap."""
-    cell = "<a:tc><a:txBody><a:bodyPr/><a:p/></a:txBody><a:tcPr/></a:tc>"
-    row = f'<a:tr h="1">{cell * 60}</a:tr>'
+    """900,000 real cells, under the element cap (empty cells: one element each)."""
+    row = f'<a:tr h="1">{"<a:tc/>" * 60}</a:tr>'
     grid = "<a:tblGrid>" + '<a:gridCol w="1"/>' * 60 + "</a:tblGrid>"
     return rewrite(make_pptx([{"title": "T", "table": [["a"]]}]), "ppt/slides/slide1.xml", lambda xml: re.sub(
-        rb"<a:tblGrid>.*</a:tr>", (grid + row * 3000).encode(), xml, flags=re.DOTALL))
+        rb"<a:tblGrid>.*</a:tr>", (grid + row * 15000).encode(), xml, flags=re.DOTALL))
 
 
 @pytest.mark.parametrize(
@@ -171,11 +171,16 @@ async def test_huge_grid_span_is_stopped_by_the_default_limits(parser, make):
     assert "memory" in str(error) or "wall-clock" in str(error)
 
 
-# memory limits sit between what the plain sample needs and what the grid needs
+# memory limits sit between what the plain sample needs and what the grid needs. Docling's
+# baseline is larger on x86_64 (plain pptx 460 MB warm, 690 MB cold, bomb 1070 MB, measured in a
+# linux/amd64 container) than on arm64 (plain 280 MB, bomb 900 MB, macOS), so its pptx limit is per machine.
+DOCLING_PPTX_MB = 880 if platform.machine() in ("x86_64", "AMD64") else 470 if sys.platform == "linux" else 370
+
+
 @pytest.mark.parametrize(
     ("parser", "make", "filename", "limit_mb"),
     [(DocxParser, grid_docx, "a.docx", 85), (PptxParser, grid_pptx, "a.pptx", 95),
-     (DoclingParser, grid_docx, "a.docx", 500), (DoclingParser, grid_pptx, "a.pptx", 470 if sys.platform == "linux" else 370)],
+     (DoclingParser, grid_docx, "a.docx", 500), (DoclingParser, grid_pptx, "a.pptx", DOCLING_PPTX_MB)],
     ids=["docx", "pptx", "docling-docx", "docling-pptx"],
 )
 async def test_very_large_grid_is_stopped(parser, make, filename, limit_mb):
