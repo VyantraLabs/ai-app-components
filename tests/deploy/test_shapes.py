@@ -198,3 +198,10 @@ def test_a_bridge_keeps_the_bus_wired_whatever_the_job_shape_says(other):
     for w in workers:
         assert "AIPLANE_NATS_URL" in {e["name"] for e in w["spec"]["template"]["spec"]["containers"][0]["env"]}
     assert 4222 in egress_ports(found)
+
+
+def test_every_host_port_points_at_the_stub_host_root():
+    """The HTTP adapters call `{base}/verify`, `{base}/principals/...`; the stub serves them at its root."""
+    [files] = [d for d in docs("retrieval-only") if d["metadata"]["name"] == "aiplane-files"]
+    ports = yaml.safe_load(files["data"]["host-ports.yaml"])
+    assert {p["base_url"] for p in ports.values()} == {"http://stubhost.aiplane.svc:8080"}

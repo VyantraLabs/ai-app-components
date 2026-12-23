@@ -23,12 +23,12 @@ config:
 files:
   # {{ .Release.Namespace }} is the namespace the release is installed in (the stub host runs there)
   hostPorts: |
-    token_verifier:     {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080/ai/auth",
+    token_verifier:     {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080",
                          auth_header: ["Authorization", {secret_ref: host-api/token}]}
-    principal_resolver: {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080/ai"}
-    document_source:    {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080/ai"}
-    result_sink:        {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080/ai"}
-    notification_sink:  {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080/ai"}
+    principal_resolver: {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080"}
+    document_source:    {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080"}
+    result_sink:        {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080"}
+    notification_sink:  {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080"}
 network:
   allowAnyIngress: true           # kind: callers come through port-forward or a test pod
   apiIngressFrom: []
