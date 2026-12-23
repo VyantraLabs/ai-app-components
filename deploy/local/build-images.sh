@@ -27,7 +27,7 @@ case "${1:-slim}" in
     [ -f deploy/stubhost/Dockerfile ] || { echo "deploy/stubhost/Dockerfile does not exist yet" >&2; exit 1; }
     need 10
     docker build -f deploy/stubhost/Dockerfile --label com.docker.compose.project=aiplane \
-      -t "aiplane-stubhost:$TAG" .
+      -t "aiplane-stubhost:$TAG" deploy/stubhost
     load "aiplane-stubhost:$TAG" ;;
   all) "$0" slim; "$0" parse ;;
   *) echo "usage: build-images.sh [slim|parse|stubhost|all]" >&2; exit 2 ;;

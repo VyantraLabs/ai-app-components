@@ -56,3 +56,7 @@ Sessions: `s-acme` has audience alice and bob; `s-globex` has carol.
                              options: {context: null, audience: [alice, bob]}}
 
 Use tenant `acme` with `dev-alice` or `dev-bob` and session `s-acme` to see allowed against denied (`salaries` for bob). The bridge image needs the `agents` extra for `StaticSessionContext` (`docs/STAGING-RUNBOOK.md`, section 1). NetworkPolicy must allow the aiplane pods to reach port 8080 of the stub.
+
+## Fake model gateway
+
+`POST /v1/chat/completions` (OpenAI shape; with `response_format.json_schema` the reply is JSON with the required keys filled: strings `stub answer`, numbers 1; the translate recipe's "JSON list of exactly N strings" gets `stub answer: <source>` per string) and `POST /v1/embeddings` (1536 numbers by default, `STUBHOST_EMBED_DIM`; the same hashed bag-of-words as `FakeLLM`, so texts that share words are close). `STUBHOST_GATEWAY_DELAY_S` (or the request header `x-stub-delay-s`, at most 600) sleeps before answering, so a job can be made long enough to kill a worker. Same auth rule as the other routes.

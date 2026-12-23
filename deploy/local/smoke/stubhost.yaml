@@ -1,0 +1,27 @@
+# Stub host + fake model gateway for one shape namespace (deploy/stubhost). kubectl apply -n <ns>.
+apiVersion: v1
+kind: Service
+metadata: {name: stubhost}
+spec:
+  selector: {app: stubhost}
+  ports: [{port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: stubhost}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: stubhost}}
+  template:
+    metadata: {labels: {app: stubhost}}
+    spec:
+      containers:
+        - name: stubhost
+          image: aiplane-stubhost:local
+          imagePullPolicy: Never
+          env:
+            - {name: STUBHOST_GATEWAY_DELAY_S, value: "0"}   # `kubectl set env deploy/stubhost STUBHOST_GATEWAY_DELAY_S=45` to slow every model call
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 3}
+          securityContext: {readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {memory: 256Mi}}
