@@ -743,6 +743,8 @@ Consequences: ids that move: ASCII ids longer than 80 characters and ids startin
 
 Reverse if: a deployment needs to read an id back from a name (then add a lookup table, not a decoder), or the 80-character limit moves ids that hosts already use.
 
+Superseded in part on 2026-12-23: kept length is now 78 and channel()/public names changed; see the entries "Typed segments in channel and subject names" and "Length bound on id parts: 78 characters" below.
+
 ## 2026-12-22 worker-parse gets its own database role, aiplane_parse (T53)
 
 Context: `worker-parse` ran as `aiplane_worker`, which can read and write every chunk, connection, audit row, job slot and the activity cache, while it feeds untrusted documents to Docling. Its only database work is the parse step: read a staged row, store a tree, store the outline for the parse step's idempotency check. That check used `ai_activity_cache`, which has no tenant column policy of its own (`tenant_id` is a plain column and the table has no row-level security), so a role that can reach it reaches every tenant's cached model output.
@@ -777,3 +779,59 @@ Chart and runbook changes needed (owned by the chart agent, not made here):
 Rollback: point `worker-parse` back at `aiplane-worker-db`. The new columns are additive and unused by older code.
 
 Reverse if: parsing needs another table (then add that one grant, not the worker's), or per-tenant credentials are wanted (a new decision for the user).
+
+## 2026-12-23 Typed segments in channel and subject names (T64, T65) - fixed contract change (approved by the user's brief)
+
+Context: `user_channel(t, X)` equalled `channel(durable, t, 'user', X)`, so a session whose id was `user` could share a name with a user's channel (T64). `connectors/harness.py` built `ai.{tenant}.audit.connector` by hand, so a dotted tenant id corrupted the subject (T65).
+
+Decision: every name carries a fixed type segment after the tenant.
+- Session channels: `{ns}:{tenant}.session.{sid}[.{suffix}]`. User channels: `durable:{tenant}.user.{uid}`. Subjects: `ai.{t}.job|session|audit.…`.
+- `core/events.py` gains `audit_subject(tenant, kind)`, `subject_parts` and `encode_id`. Ids go through `_safe`.
+- Source scan test `tests/core/test_no_handbuilt_names.py`: an AST walk over all string constants in `src`, including `aiplane_packs`. Only `core/events.py` is exempt, plus one bare `"ai."` subscribe default.
+- The bridge ignores subjects whose type segment is not `job`, and drops events whose payload tenant differs from the subject tenant.
+
+Consequences:
+- Every session channel name changes. Durable history under the old names becomes unreachable. Ship the token issuer, the publisher and the clients together.
+- A dotted tenant in an audit subject is now hashed instead of raising `ValueError`.
+
+Reverse if: a host needs the old session shape.
+
+## 2026-12-23 Length bound on id parts: 78 characters (T42 follow-up) - fixed contract change (approved by the user's brief)
+
+Context: the Opus review of the T64 change found that the 80-character id limit plus the `.session.` segment gave a name of 260 characters. The earlier length test used only hashed input.
+
+Decision: an id part is kept if it is 1 to 78 characters (was 80). `channel()` accepts only `durable` and `ephemeral` and refuses an empty suffix. Worst cases: ephemeral channel with suffix 20 + 3*78 = 254, durable 252, user channel 170, session subject 247, job subject 243, audit subject 166. All are at most 255 (Centrifugo publishes to longer names but cannot subscribe to them).
+
+Rejected: capping only the suffix; hashing whole names over 255; a limit below 78.
+
+Consequences: ids of 79 or 80 characters are now hashed.
+
+Reverse if: a host already uses ids of 79 or 80 characters (then cap only the suffix).
+
+## 2026-12-23 Hourly orphan sweep as a Temporal Schedule (T66)
+
+Context: `SourceService.sweep(identity)` (T44) was called by nothing.
+
+Decision:
+- One Temporal Schedule `source-sweep` per namespace, hourly, overlap SKIP, catch-up window 5 minutes. It starts `SourceSweepWorkflow` on the ingest queue. No payload.
+- One activity, `sweep_sources`, calls `SourceService.sweep` per tenant as the app-only sync identity.
+- Ingest workers create or update the schedule at start.
+- New `SourceStore.list_tenants()`. On PostgreSQL it reads table `ai_source_tenants` (tenant ids only, no row-level security, filled by `put_source` and `update_source`), because forced row-level security blocks a cross-tenant read of `ai_sources`.
+- Grants: `aiplane_job` INSERT only, `aiplane_worker` SELECT and INSERT. A first version had no grants and would have failed under per-service roles (found in review).
+
+Rejected: a schedule per source; a BYPASSRLS role.
+
+Consequences:
+- Tenants that existed before appear only after their next source write (T67).
+- Rows are never deleted (T67).
+- `sweep` checks no role, so any HTTP exposure must check `AIPLANE_SOURCE_ADMIN_ROLES`.
+
+## 2026-12-23 T53 consequence: worker-parse keeps the hostPorts mount
+
+`fetch_and_parse` runs on the parse queue and fetches through the host `document_source` port (`genflow/activities.py:318`). The worker builds host ports at start-up (`services/compose.py:603`; `services/worker.py` `REQUIRED`). So `worker-parse` keeps the `hostPorts` mount. The `platformConfig` mount is kept (confirmed by the user). The `rateLimits` mount is dropped.
+
+## 2026-12-23 Landlock required in CI
+
+Observed on a GitHub `ubuntu-latest` runner on 2026-12-23: kernel 7.0.0-1024-azure, `landlock` listed in `/sys/kernel/security/lsm`, `sandbox._landlock_abi()` = 8 (probe run 51244731821). The `test` job sets `AIPLANE_REQUIRE_LANDLOCK=1`, so the Landlock tests cannot skip.
+
+Consequence: a future runner image without Landlock turns CI red on purpose.

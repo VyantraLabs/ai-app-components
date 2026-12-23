@@ -35,6 +35,38 @@ def _suspect(text: str) -> bool:
     )
 
 
+NS_NAMES = {"DURABLE_NS", "EPHEMERAL_NS"}
+ROLES = {"job", "user", "session", "audit", "ai"}
+
+
+def _flat(node: ast.AST) -> list[ast.AST]:
+    return list(node.elts) if isinstance(node, (ast.Tuple, ast.List)) else [node]
+
+
+def _is_ns(n: ast.AST) -> bool:
+    return (isinstance(n, ast.Name) and n.id in NS_NAMES) or (isinstance(n, ast.Attribute) and n.attr in NS_NAMES)
+
+
+def _composed(tree: ast.AST) -> list[str]:
+    """Names built from the namespace constants, or from a role word joined to a variable."""
+    out = []
+    for node in ast.walk(tree):
+        parts: list[ast.AST] = []
+        if isinstance(node, ast.FormattedValue):
+            parts = [node.value]
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+            parts = [node.left, *_flat(node.right)]
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("join", "format"):
+            parts = [x for a in node.args for x in _flat(a)]
+        if not parts:
+            continue
+        roles = any(isinstance(p, ast.Constant) and p.value in ROLES for p in parts)
+        dynamic = any(not isinstance(p, ast.Constant) for p in parts)
+        if any(_is_ns(p) for p in parts) or (roles and dynamic):
+            out.append(f"{getattr(node, 'lineno', 0)}: composed name")
+    return out
+
+
 def scan(source: str, path: pathlib.Path) -> list[str]:
     tree = ast.parse(source)
     lines = source.splitlines()
@@ -46,6 +78,7 @@ def scan(source: str, path: pathlib.Path) -> list[str]:
             and _suspect(node.value) and lines[node.lineno - 1].strip() != ALLOWED_LINES.get(path)
         ):
             out.append(f"{path.name}:{node.lineno}: {node.value!r}")
+    out += _composed(tree)
     return out
 
 
@@ -68,6 +101,14 @@ EVASIONS = [
     'x = f"{t}.session.{s}"',
     'x = "ephemeral:" + t',
     'x = "ai." + t',
+    'x = f"{DURABLE_NS}:" + t',
+    'x = f"{DURABLE_NS}:{t}.{kind}.{u}"',
+    'x = "%s:%s.%s.%s" % (DURABLE_NS, t, "user", u)',
+    'x = "{}:{}.{}.{}".format(EPHEMERAL_NS, t, "session", s)',
+    'x = DURABLE_NS + ":" + tenant + "." + "user" + "." + u',
+    'x = ".".join([PFX, t, "job", j])',
+    'x = "".join(["audit", t])',
+    'x = events.DURABLE_NS + t',
 ]
 
 
@@ -78,4 +119,14 @@ def test_checker_flags_every_style(snippet):
 
 def test_checker_passes_clean_code_and_docstrings():
     clean = '"""ai.t.job.x in a docstring"""\ndef f(t):\n    """durable:t.user.u"""\n    return session_subject(t, "s", "k")\n'
+    assert scan(clean, pathlib.Path("m.py")) == []
+
+
+def test_checker_passes_constants_only_passed_or_compared():
+    clean = (
+        "def f(t, ns=DURABLE_NS):\n"
+        "    if ns == EPHEMERAL_NS or ns != events.DURABLE_NS:\n"
+        "        return channel(DURABLE_NS, t, 's', 'k')\n"
+        "    return user_channel(t, u), n + 1\n"
+    )
     assert scan(clean, pathlib.Path("m.py")) == []
