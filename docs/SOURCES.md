@@ -108,10 +108,11 @@ PDF is rejected.
   - **Nothing schedules `sweep` yet (T66).** Until something does, orphaned documents are unreadable but stay in
     the index. It needs a tenant listing, an `Identity` per tenant, and a Temporal schedule or activity, or a
     worker-start loop beside `mcp.sweep` in `services/worker.py`. It takes any `Identity` and checks no role.
-  - **Tenant listing has no backfill.** `ai_source_tenants` (tenant ids only, no row-level security) is written by
+  - **Tenant listing.** `ai_source_tenants` (tenant ids only, no row-level security) is written by
     `put_source` (role `aiplane_job`: INSERT only) and `update_source` (role `aiplane_worker`: SELECT and INSERT; only
-    the worker lists it). A deployment from before the table lists a tenant after that tenant's next source write
-    or sync; forced row-level security hides the old rows from a backfill in the migration. Rows are never deleted,
+    the worker lists it). The migrate step backfills it from `ai_sources`: `schema.sql` lifts forced row-level
+    security on `ai_sources` for one `INSERT ... SELECT DISTINCT` and forces it again in the same transaction, so
+    no other session sees it unforced (tested, `tests/services/test_svc_migrate_backfill.py`). Rows are never deleted,
     so a tenant stays listed after its last source goes (the sweep then finds nothing to do).
   - A document is readable for one store call between setting the ACL and recording the etag; a crash exactly
     there leaves it readable (backed by a committed row) until the next sync.

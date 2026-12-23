@@ -38,8 +38,15 @@ UNKNOWN_CHANNEL = 102
 INVALID_TOKEN = 3500
 
 
-def test_every_compose_service_has_a_healthcheck():
-    assert [name for name, s in SERVICES.items() if "healthcheck" not in s] == []
+def test_every_long_running_compose_service_has_a_healthcheck():
+    assert [name for name, s in SERVICES.items() if "healthcheck" not in s and s.get("restart") != "no"] == []
+
+
+def test_the_minio_init_job_creates_the_staging_bucket_after_minio_is_healthy():
+    init = SERVICES["minio-init"]
+    assert init["entrypoint"][-1] == "local/aiplane-staging" and init["restart"] == "no"
+    assert init["image"] == SERVICES["minio"]["image"]
+    assert init["depends_on"]["minio"]["condition"] == "service_healthy"
 
 
 def test_compose_images_are_pinned_to_a_release_or_digest():

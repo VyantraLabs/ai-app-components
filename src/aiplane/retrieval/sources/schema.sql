@@ -69,8 +69,7 @@ CREATE TABLE IF NOT EXISTS ai_source_staging (
 ALTER TABLE ai_source_staging ADD COLUMN IF NOT EXISTS data_key text NOT NULL DEFAULT '';
 
 -- Tenant ids only, no row-level security: the orphan sweep has no tenant to set until it knows one.
--- Filled by put_source and update_source (a deployment from before this lists a tenant after its
--- next source write or sync; forced row-level security hides the old rows from a backfill here).
+-- Filled by put_source and update_source, and backfilled at the end of this file for older sources.
 CREATE TABLE IF NOT EXISTS ai_source_tenants (
     tenant_id text PRIMARY KEY CHECK (tenant_id <> '')
 );
@@ -93,4 +92,18 @@ BEGIN
             EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (tenant_id <> '''')', t, t || '_tenant_nonempty');
         END IF;
     END LOOP;
+END $$;
+
+-- Backfill the tenant listing from sources that predate it. Forced row-level security hides every
+-- row from the owner, so it is lifted for this one statement. DDL is transactional and the file runs
+-- as one transaction, so no other session ever sees the table unforced; the last line fails the
+-- whole file if the force is not back on.
+ALTER TABLE ai_sources NO FORCE ROW LEVEL SECURITY;
+INSERT INTO ai_source_tenants (tenant_id) SELECT DISTINCT tenant_id FROM ai_sources ON CONFLICT DO NOTHING;
+ALTER TABLE ai_sources FORCE ROW LEVEL SECURITY;
+DO $$
+BEGIN
+    IF NOT (SELECT relforcerowsecurity FROM pg_class WHERE oid = 'ai_sources'::regclass) THEN
+        RAISE EXCEPTION 'ai_sources lost forced row-level security';
+    END IF;
 END $$;

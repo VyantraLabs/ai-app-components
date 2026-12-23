@@ -72,7 +72,7 @@ Skipped tests do not fail; a run is only evidence when the named tests report pa
 | 21 | Images: amd64 not built, no scan, no pinned base digest, no lock file, unpinned Docling models, resource numbers are guesses (deploy "Not verified") | Build amd64, scan, measure on target nodes. |
 | 22 | Typed and hashed names (T42, T64, T65) against a real Centrifugo and NATS: the gated tests in `tests/deploy/test_compose_stack.py` never ran on a stack | Cluster proof item 6 and 7. |
 | 23 | T66 end to end with the PostgreSQL chunk store plus Temporal together; the `source-sweep` schedule on a cluster | Cluster proof item 8; locally `AIPLANE_TEST_PG_URL=... pytest tests/genflow/test_source_sweep.py -q` with a Temporal dev server. |
-| 24 | `ai_source_tenants`: tenants that existed before appear only after their next source write; rows never deleted (T67) | Backfill as the owner role, then check the sweep reaches an old tenant. |
+| 24 | `ai_source_tenants`: rows are never deleted, so an offboarded tenant stays listed (the backfill of older tenants is done by migrate, T67) | Harmless: the sweep finds nothing to do. |
 | 25 | `hostPorts` mount on `worker-parse`: needed because `fetch_and_parse` runs on the parse queue and uses the host `document_source` port; never run with a real host on a cluster | Cluster proof item 1 and 3: a parse job through `worker-parse` fetches a document from the host. |
 | 26 | `aiplane_parse` stack test (`worker-parse` as that role against the compose stack) is gated and was not run | Cluster proof item 2. |
 | 27 | Chart and `docs/STAGING-RUNBOOK.md` never executed on a cluster | Cluster proof, all items. |
@@ -85,7 +85,7 @@ Skipped tests do not fail; a run is only evidence when the named tests report pa
 | | T15 Google Workspace, real domain | OAuth client from the user | Same |
 | | T60 Revoke open channel subscriptions of a removed member | Architect decision; call the Centrifugo unsubscribe or disconnect API from the host; real-server test | A removed member reads live data up to 900 s |
 | | T63 Run Landlock tests on a Landlock kernel locally | Linux VM, uid 10001, chart securityContext; also x86_64 and Docling OCR | Isolation of untrusted documents; CI result: see section 2 |
-| | T67 Backfill and clean-up of `ai_source_tenants` | Small; existing deployments and offboarded tenants | The sweep skips tenants with no row |
+| | T67 Clean-up of `ai_source_tenants` for offboarded tenants (the backfill is done) | Small | A stale row costs one empty sweep |
 | | Bridge image cannot load the shipped `session_context` plugin | Decide whether `deploy/docker/build.sh` adds the `agents` extra to the bridge | `aiplane.agents` imports `fastapi`, which the bridge image does not install (STAGING-RUNBOOK, "What the repo does not have"; not rechecked for this page) |
 | | No deployable stub host or token issuer; no upload or session-creation endpoint in the job API | Host integration: the host answers `POST {base}/verify`, serves documents through `document_source`, supplies audience through `session_context` | Nothing in the repo does this (STAGING-RUNBOOK) |
 | Before scale | T52 Model-preloading fork server for parsing | Architect; only if model loading is over about 40% of parse-pool CPU | Throughput and cost |

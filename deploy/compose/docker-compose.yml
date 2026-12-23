@@ -104,6 +104,17 @@ services:
       timeout: 3s
       retries: 10
 
+  minio-init:
+    # One shot: creates the staging bucket (tests/sources/test_src_staging_blobs.py) on a fresh volume.
+    # The image has `mc` but no shell, so mc reads its alias from MC_HOST_local.
+    image: cgr.dev/chainguard/minio@sha256:e4d7e793dd1057d6b5c1157100022f00b3f78ca562aded06e88a6c32f75cb9a6
+    entrypoint: ["mc", "mb", "--ignore-existing", "local/aiplane-staging"]
+    environment:
+      MC_HOST_local: http://${MINIO_ROOT_USER:-aiplane}:${MINIO_ROOT_PASSWORD:-aiplane-dev-secret}@minio:9000
+    restart: "no"
+    depends_on:
+      minio: {condition: service_healthy}
+
 volumes:
   pgdata:
   miniodata:

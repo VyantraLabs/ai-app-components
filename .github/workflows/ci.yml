@@ -58,6 +58,15 @@ jobs:
       - run: pytest tests -q -p no:cacheprovider
         env:
           AIPLANE_REQUIRE_LANDLOCK: "1"
+      # The same tests again with -rA, so the log names every Landlock and seccomp test that passed, and
+      # the step fails if any of them was skipped for want of Landlock (a skip reason that names it).
+      - name: Landlock and seccomp tests, by name
+        run: |
+          set -o pipefail
+          pytest -rA -p no:cacheprovider tests/retrieval/test_ret_sandbox.py tests/services/test_svc_compose.py tests/services/test_svc_workers.py | tee landlock.log
+          if grep -i '^SKIPPED.*landlock' landlock.log; then echo "a Landlock test was skipped"; exit 1; fi
+        env:
+          AIPLANE_REQUIRE_LANDLOCK: "1"
 
   # The Redis-dependent integration tests against each server flavour. The test logs which one answered.
   redis-compat:

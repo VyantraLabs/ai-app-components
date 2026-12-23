@@ -822,8 +822,8 @@ Decision:
 Rejected: a schedule per source; a BYPASSRLS role.
 
 Consequences:
-- Tenants that existed before appear only after their next source write (T67).
-- Rows are never deleted (T67).
+- Tenants that existed before are backfilled by the migrate step (T67): `schema.sql` lifts forced row-level security on `ai_sources` for one INSERT and restores it in the same transaction.
+- Rows are never deleted.
 - `sweep` checks no role, so any HTTP exposure must check `AIPLANE_SOURCE_ADMIN_ROLES`.
 
 ## 2026-12-23 T53 consequence: worker-parse keeps the hostPorts mount
