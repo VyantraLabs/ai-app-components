@@ -28,6 +28,9 @@ config:
   gatewayTimeoutS: ""
   rerankerUrl: ""
   centrifugoApiUrl: ""    # required while the bridge is enabled
+  # off: workers publish job events to a no-op sink and need no NATS (AIPLANE_EVENTS=off). Honoured only while
+  # the bridge is disabled: with a bridge the bus is always wired. Set it for an install nothing consumes events from.
+  events: "on"
   pgPoolMax: ""
   workerMaxConcurrentActivities: ""
   tenantJobCap: 4           # bulk and ingest jobs one tenant may run at once; the rest show as queued

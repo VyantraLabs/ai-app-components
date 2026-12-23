@@ -1,6 +1,7 @@
 # Sources and the parsing pool, with retrieval and the jobs. Source routes and sync need files.connectorManifests (not set here).
 # Use with values-onprem.yaml and shapes/local.yaml.
 config:
+  events: "off"                      # nothing consumes job events here
   stagingS3Bucket: aiplane-staging   # MinIO; credentials in Secret aiplane-staging-s3 (access-key-id, secret-access-key)
   stagingS3Endpoint: http://minio.aiplane-deps.svc:9000
 migrate: {enabled: true}

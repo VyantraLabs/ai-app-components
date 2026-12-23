@@ -63,3 +63,9 @@ affinity: {{- toYaml . | nindent 2 }}
 {{- if and $c.enabled (has $.target $c.egress) -}}true{{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/* "true" when job events are switched off: config.events is off and no bridge is enabled to consume them.
+     With a bridge the bus stays on whatever config.events says. Call with the root context. */}}
+{{- define "aiplane.eventsOff" -}}
+{{- if and (eq .Values.config.events "off") (not .Values.components.bridge.enabled) -}}true{{- end -}}
+{{- end -}}
