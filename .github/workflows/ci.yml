@@ -52,7 +52,7 @@ jobs:
         run: |
           pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install --no-cache-dir -e ".[ctxbuild,limiter,retrieval,genflow,agents,realtime,speech,connectors,bus,vaults,parsing,dev]"
-      - run: ruff check src tests
+      - run: ruff check src tests examples deploy/stubhost
       # No services: integration tests skip themselves. The runner kernel has Landlock (ABI 8, checked
       # 2026-12-23): with the flag the Landlock tests run, and one test fails if that ever stops being true.
       - run: pytest tests -q -p no:cacheprovider
@@ -68,6 +68,31 @@ jobs:
           if grep -i '^SKIPPED.*landlock' landlock.log | grep -v 'this kernel has Landlock'; then echo "a Landlock test was skipped"; exit 1; fi
         env:
           AIPLANE_REQUIRE_LANDLOCK: "1"
+
+  # Each example installs aiplane with its one extra only, so the extra is proven sufficient.
+  examples:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {example: context-and-limiter, extra: ctxbuild}
+          - {example: retrieval-inmemory, extra: retrieval}
+          - {example: connector-harness, extra: connectors}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install the one extra
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --no-cache-dir -e ".[${{ matrix.extra }}]" pytest
+      - name: Run the example and its test
+        working-directory: examples/${{ matrix.example }}
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" app.py
+          "$RUNNER_TEMP/venv/bin/python" -m pytest -q -p no:cacheprovider
 
   # The Redis-dependent integration tests against each server flavour. The test logs which one answered.
   redis-compat:
