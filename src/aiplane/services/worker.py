@@ -136,7 +136,7 @@ async def build(settings: Settings, pool: str, *, temporal: Client | None = None
     if pool not in POOLS:
         raise SettingsError(f"unknown worker pool {pool!r}; choose one of {', '.join(POOLS)}")
     if settings.mode == "production":
-        settings.require(*REQUIRED)
+        settings.require(*(f for f in REQUIRED if f != "nats_url" or settings.events == "on"))
     if PARSE_QUEUE in POOLS[pool] and importlib.util.find_spec("docling") is None:
         raise SettingsError(f"pool {pool!r} parses documents and this image has no docling; use the aiplane-worker-parse image")
     if PARSE_QUEUE in POOLS[pool] and settings.mode == "production":

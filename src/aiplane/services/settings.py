@@ -84,6 +84,8 @@ class Settings(BaseModel):
     temporal_tls_key: SecretStr | None = None
     temporal_tls_ca: SecretStr | None = None
     nats_url: SecretStr | None = None
+    # off: job events go to a no-op sink and NATS is not required. Only an install with no consumer (no bridge) says so.
+    events: Literal["on", "off"] = "on"
     gateway_url: str | None = None
     gateway_api_key: SecretStr | None = None
     gateway_timeout_s: float = 60.0
@@ -158,6 +160,7 @@ _TABLE: tuple[tuple[str, str, Callable[[str], Any], str], ...] = (
     ("temporal_tls_key", "AIPLANE_TEMPORAL_TLS_KEY", SecretStr, "text"),
     ("temporal_tls_ca", "AIPLANE_TEMPORAL_TLS_CA", SecretStr, "text"),
     ("nats_url", "AIPLANE_NATS_URL", SecretStr, "text"),
+    ("events", "AIPLANE_EVENTS", _choice("on", "off"), "on or off"),
     ("gateway_url", "AIPLANE_GATEWAY_URL", str, "text"),
     ("gateway_api_key", "AIPLANE_GATEWAY_API_KEY", SecretStr, "text"),
     ("gateway_timeout_s", "AIPLANE_GATEWAY_TIMEOUT_S", float, "a number"),

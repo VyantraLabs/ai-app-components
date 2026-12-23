@@ -13,7 +13,7 @@ from . import compose, jobwatch
 from .compose import Resources
 from .health import serve_health
 from .serve import configure_logging, run_main, stop_on_signal
-from .settings import Settings, load_settings
+from .settings import Settings, SettingsError, load_settings
 
 REQUIRED = ("nats_url", "redis_url", "centrifugo_api_url", "centrifugo_api_key")
 QUEUE_GROUP = "aiplane-bridge"
@@ -25,6 +25,8 @@ async def _nobody(tenant_id: str, job_id: str) -> list[str]:
 
 async def build(settings: Settings) -> tuple[BusToRealtimeBridge, Resources]:
     """Builds the bridge and subscribes it to the bus."""
+    if settings.events == "off":  # a bridge on a dropped stream would look healthy and deliver nothing
+        raise SettingsError("AIPLANE_EVENTS=off: the bridge consumes job events; leave events on or do not run it")
     if settings.mode == "production":
         settings.require(*REQUIRED)
     res = Resources(settings)

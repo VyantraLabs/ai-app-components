@@ -50,6 +50,7 @@ spec:
     {{- $inUse := or $.Values.files.connectorManifests (and (eq . "connectors") $.Values.config.secretStore) }}
     {{- $forBucket := eq . "s3" }}
     {{- if or (and (not $forConnectors) (not $forBucket)) $inUse (and $forBucket $.Values.config.stagingS3Bucket) }}
+    {{- if not (and (eq . "nats") (include "aiplane.eventsOff" $)) }}
     {{- $target := index $.Values.network.egress . }}
     {{- include "aiplane.requireDestination" (dict "name" . "target" $target) }}
     - ports:
@@ -57,6 +58,7 @@ spec:
       {{- with $target.to }}
       to: {{- toYaml . | nindent 8 }}
       {{- end }}
+    {{- end }}
     {{- end }}
     {{- end }}
     {{- with $.Values.network.extraEgress }}

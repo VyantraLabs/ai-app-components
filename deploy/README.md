@@ -84,14 +84,14 @@ helm install aiplane deploy/helm/aiplane -n aiplane -f deploy/helm/aiplane/value
 | Shape | Components | Dependencies (and their Secrets) |
 | --- | --- | --- |
 | `retrieval-only` | retrieval-api, migrate | PostgreSQL |
-| `durable-jobs` | job-api, worker-interactive, worker-bulk, migrate | PostgreSQL, Temporal, cache (`aiplane-redis`), NATS (`aiplane-nats`: workers publish job events) |
+| `durable-jobs` | job-api, worker-interactive, worker-bulk, migrate | PostgreSQL, Temporal, cache (`aiplane-redis`); no NATS (`config.events: off`) |
 | `realtime` | bridge | NATS, cache, Centrifugo (`aiplane-centrifugo`); no PostgreSQL, no migrate |
 | `connectors-library` | none | none: connectors are a library in the host. `helm install` renders two ConfigMaps and the default-deny policy; skip the chart if you prefer |
 | `chat` | chat-api, retrieval-api, bridge, migrate | PostgreSQL, cache, NATS, Centrifugo |
-| `document-pipeline` | retrieval-api, job-api, workers (interactive, bulk, ingest, parse), migrate | PostgreSQL, Temporal, cache, NATS, MinIO bucket (`aiplane-staging-s3`) |
+| `document-pipeline` | retrieval-api, job-api, workers (interactive, bulk, ingest, parse), migrate | PostgreSQL, Temporal, cache, MinIO bucket (`aiplane-staging-s3`) |
 | `everything` | all eight, migrate | all; same Deployments as `values-onprem.yaml` alone |
 
-A dependency's ConfigMap settings, Secret references and NetworkPolicy egress appear only while an enabled component uses it. Always needed: the Secrets `aiplane-host-api` (`token`) and, per component, its `aiplane-<role>-db`; the migrate Job needs `aiplane-owner-db`. The migrate Job only grants to roles that already exist (it does not create them): create the roles of the components you enable (docs/STAGING-RUNBOOK.md, role SQL) before the install. Source routes and sync also need `files.connectorManifests`. `durable-jobs` sets `allowWorkersWithoutParse: true`, because a job that parses a document needs worker-parse (add `document-pipeline`).
+A dependency's ConfigMap settings, Secret references and NetworkPolicy egress appear only while an enabled component uses it. Always needed: the Secrets `aiplane-host-api` (`token`) and, per component, its `aiplane-<role>-db`; the migrate Job needs `aiplane-owner-db`. The migrate Job only grants to roles that already exist (it does not create them): create the roles of the components you enable (docs/STAGING-RUNBOOK.md, role SQL) before the install. Source routes and sync also need `files.connectorManifests`. `config.events: off` (set by `durable-jobs` and `document-pipeline`) gives workers `AIPLANE_EVENTS=off`, no NATS Secret and no NATS egress; it is ignored while the bridge is enabled. `durable-jobs` sets `allowWorkersWithoutParse: true`, because a job that parses a document needs worker-parse (add `document-pipeline`).
 
 ### Pinning by digest
 

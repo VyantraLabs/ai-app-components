@@ -25,13 +25,13 @@ JOBS = {"job-api", "worker-interactive", "worker-bulk"}
 # shape -> (Deployments, migrate Job, dependencies it uses)
 EXPECTED = {
     "retrieval-only": ({"retrieval-api"}, True, {"postgres"}),
-    "durable-jobs": (JOBS, True, {"postgres", "redis", "temporal", "nats"}),
+    "durable-jobs": (JOBS, True, {"postgres", "redis", "temporal"}),
     "realtime": ({"bridge"}, False, {"redis", "nats", "centrifugo"}),
     "connectors-library": (set(), False, set()),
     "chat": ({"chat-api", "retrieval-api", "bridge"}, True, {"postgres", "redis", "nats", "centrifugo"}),
     "document-pipeline": (
         JOBS | {"retrieval-api", "worker-ingest", "worker-parse"}, True,
-        {"postgres", "redis", "temporal", "nats", "s3"}),
+        {"postgres", "redis", "temporal", "s3"}),
     "everything": (ALL, True, {"postgres", "redis", "temporal", "nats", "centrifugo", "s3"}),
 }
 ENV_PREFIX = {"postgres": "AIPLANE_PG", "redis": "AIPLANE_REDIS", "temporal": "AIPLANE_TEMPORAL",
@@ -180,3 +180,21 @@ def test_shape_files_only_set_keys_that_values_yaml_has(shape):
                 check(value, known[key], (*path, key))
 
     check(yaml.safe_load((SHAPES / f"{shape}.yaml").read_text()) or {}, base, ())
+
+
+@pytest.mark.parametrize("shape", ["durable-jobs", "document-pipeline"])
+def test_job_shapes_without_a_bridge_switch_job_events_off(shape):
+    found = docs(shape)
+    [env] = [d["data"] for d in found if d["metadata"]["name"] == "aiplane-env"]
+    assert env["AIPLANE_EVENTS"] == "off"
+
+
+@pytest.mark.parametrize("other", ["realtime", "chat", "everything"])
+def test_a_bridge_keeps_the_bus_wired_whatever_the_job_shape_says(other):
+    found = docs("durable-jobs", other)
+    [env] = [d["data"] for d in found if d["metadata"]["name"] == "aiplane-env"]
+    assert "AIPLANE_EVENTS" not in env
+    workers = [d for d in found if d["kind"] == "Deployment" and "worker" in d["metadata"]["name"]]
+    for w in workers:
+        assert "AIPLANE_NATS_URL" in {e["name"] for e in w["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert 4222 in egress_ports(found)

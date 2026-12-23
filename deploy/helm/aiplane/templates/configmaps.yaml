@@ -35,6 +35,9 @@ data:
   AIPLANE_CENTRIFUGO_API_URL: {{ . | quote }}
   {{- end }}
   {{- end }}
+  {{- if include "aiplane.eventsOff" . }}
+  AIPLANE_EVENTS: "off"
+  {{- end }}
   {{- with .Values.config.pgPoolMax }}
   AIPLANE_PG_POOL_MAX: {{ . | quote }}
   {{- end }}
