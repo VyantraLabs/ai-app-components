@@ -1,0 +1,4 @@
+# Default-allow: no NetworkPolicy here, so aiplane-* namespaces reach every dependency.
+apiVersion: v1
+kind: Namespace
+metadata: {name: aiplane-deps}

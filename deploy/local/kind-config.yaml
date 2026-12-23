@@ -1,0 +1,13 @@
+# Cluster name is passed by up.sh (--name aiplane-local): kind node containers are named
+# aiplane-local-control-plane and aiplane-local-worker.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true        # Calico provides the CNI and enforces NetworkPolicy
+  podSubnet: 192.168.0.0/16      # Calico's default pool
+  serviceSubnet: 10.96.0.0/16
+nodes:
+  - role: control-plane
+  - role: worker
+    labels:
+      aiplane.io/pool: parse     # nodeSelector target for worker-parse
