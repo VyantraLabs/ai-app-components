@@ -64,7 +64,8 @@ jobs:
         run: |
           set -o pipefail
           pytest -rA -p no:cacheprovider tests/retrieval/test_ret_sandbox.py tests/services/test_svc_compose.py tests/services/test_svc_workers.py | tee landlock.log
-          if grep -i '^SKIPPED.*landlock' landlock.log; then echo "a Landlock test was skipped"; exit 1; fi
+          # 'this kernel has Landlock' is the one test that must skip where Landlock exists
+          if grep -i '^SKIPPED.*landlock' landlock.log | grep -v 'this kernel has Landlock'; then echo "a Landlock test was skipped"; exit 1; fi
         env:
           AIPLANE_REQUIRE_LANDLOCK: "1"
 
