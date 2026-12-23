@@ -1,0 +1,13 @@
+[project]
+name = "aiplane-example-context-and-limiter"
+version = "0.0.0"
+description = "Context builder and guarded_chat with the in-memory limiter"
+requires-python = ">=3.11"
+dependencies = ["aiplane[ctxbuild]"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+# Not a package: run `python app.py` and `pytest` from this directory.
+[tool.pytest.ini_options]
+pythonpath = ["."]

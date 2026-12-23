@@ -1,0 +1,13 @@
+[project]
+name = "aiplane-example-retrieval-inmemory"
+version = "0.0.0"
+description = "Access-filtered retrieval over the in-memory chunk store"
+requires-python = ">=3.11"
+dependencies = ["aiplane[retrieval]"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+# Not a package: run `python app.py` and `pytest` from this directory.
+[tool.pytest.ini_options]
+pythonpath = ["."]

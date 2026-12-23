@@ -1,0 +1,13 @@
+[project]
+name = "aiplane-example-connector-harness"
+version = "0.0.0"
+description = "One connector call through the harness with an audit record"
+requires-python = ">=3.11"
+dependencies = ["aiplane[connectors]"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+# Not a package: run `python app.py` and `pytest` from this directory.
+[tool.pytest.ini_options]
+pythonpath = ["."]
