@@ -474,7 +474,7 @@ def test_the_parse_worker_holds_only_what_parsing_needs():
     parse = VALUES["components"]["worker-parse"]
     assert parse["args"] == ["parse"]
     assert parse["egress"] == ["postgres", "redis", "temporal", "nats", "hostApi", "s3"]  # it reads the staged bytes
-    assert parse["mounts"] == ["platformConfig", "hostPorts"]  # no rateLimits (T53)
+    assert parse["mounts"] == ["platformConfig", "hostPorts"]  # no rateLimits (T53); hostPorts: see the next test
     bridge = VALUES["components"]["bridge"]
     assert "hostPorts" in bridge["mounts"] and "hostApi" in bridge["egress"]
     assert bridge["secretEnv"]["AIPLANE_SECRET_HOST_API_TOKEN"] == {"name": "aiplane-host-api", "key": "token"}
@@ -992,3 +992,17 @@ def test_the_migrate_job_is_a_pre_hook_that_runs_before_everything_else():
     rest = [d for d in docs if d not in hooked]
     assert not [d for d in rest if "helm.sh/hook" in d["metadata"].get("annotations", {})]
     assert "hook-succeeded" in next(d for d in hooked if d["kind"] == "Job")["metadata"]["annotations"]["helm.sh/hook-delete-policy"]
+
+
+def test_the_parse_worker_needs_hostPorts_because_fetch_and_parse_calls_the_host():
+    """worker-parse polls aiplane-parse, where the workflows run fetch_and_parse; that activity fetches the
+    document from the host's DocumentSource, which is built from hostPorts at start-up. Drop the mount only
+    if this changes."""
+    from aiplane.genflow import activities, policies
+
+    assert policies.parse_opts()["task_queue"] == policies.PARSE_QUEUE
+    body = inspect.getsource(activities.GenflowActivities.fetch_and_parse)
+    assert "self.deps.documents.fetch(" in body
+    from aiplane.services import worker
+
+    assert "host_ports_path" in worker.REQUIRED
