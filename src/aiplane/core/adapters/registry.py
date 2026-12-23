@@ -28,7 +28,7 @@ from ..ports import (
     TokenVerifier,
     ToolProvider,
 )
-from . import http, memory, sqlmap
+from . import http, memory
 
 
 @dataclass
@@ -96,6 +96,9 @@ def _build_one(port: str, spec: dict[str, Any]) -> Any:
             raise ValueError(f"no http adapter for {port}")
         obj = _HTTP[port](**opts)
     elif adapter == "sqlmap":
+        # psycopg is imported only when a port uses it: the bridge image has none
+        from . import sqlmap
+
         connect = _resolve(opts["connect"])
         if port == "principal_resolver":
             obj = sqlmap.SqlMappedPrincipalResolver(connect, opts["mapping"])

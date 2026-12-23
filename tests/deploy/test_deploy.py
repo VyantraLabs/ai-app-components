@@ -134,6 +134,15 @@ def test_entrypoint_imports_with_only_its_image_extras(image):
     assert result.returncode == 0, result.stderr[-600:]
 
 
+@pytest.mark.parametrize("image", [i for i in IMAGE_MODULES if i != "migrate"])
+def test_host_port_registry_imports_with_only_its_image_extras(image):
+    """Every service builds its host ports at start-up (`compose.build_host_ports` imports the registry);
+    the bridge image has no psycopg and the realtime shape has no PostgreSQL, so the registry must not need it
+    unless a `sqlmap` port is configured."""
+    result = import_with_only(IMAGE_MODULES[image], build_lines()[image], then="importlib.import_module('aiplane.core.adapters.registry')")
+    assert result.returncode == 0, result.stderr[-600:]
+
+
 START_POOL = """
 import asyncio, sys
 from aiplane.services import worker
