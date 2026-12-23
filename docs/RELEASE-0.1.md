@@ -34,7 +34,7 @@ Baseline (measured on the macOS dev machine):
 
 - Last full run against the compose stack (real PostgreSQL with pgvector, Redis, NATS, Temporal 1.33, Centrifugo, MinIO bucket): 2303 passed, 23 skipped at `41cbe1b`. Commits since then (T64, T65, T66, review fixes) are not covered by that run.
 - Last offline run (no services) at `fcab380`: 2084 passed, 263 skipped. It is not the final commit either.
-- Final run at v0.1.2: <to be filled by coordinator>
+- Final real-stack run at 7521757: 2352 passed, 1 failed, 24 skipped (10:22). The one failure was `test_the_s3_blobs_against_a_real_bucket`: the harness had not created the MinIO bucket (compose creates none). With the bucket created, `tests/sources/test_src_staging_blobs.py` gave 21 passed against real MinIO. Not re-run as one combined suite. The gated Centrifugo/NATS, `test_svc_grants` (incl. `ai_source_tenants`) and `test_source_sweep` tests did not skip. Skips: 12 Linux-only sandbox, 4 no Landlock (macOS/Docker Desktop), 1 `AIPLANE_REQUIRE_LANDLOCK` unset, 2 `/proc`, 3 vault env, 1 LiveKit, 1 whisperx.
 - Earlier checks, not repeated for this page: `ruff check` clean, `helm lint` exit 0 on the four values files (warnings only for required values), gitleaks CI job found nothing in the history.
 
 Landlock in CI: observed on a GitHub `ubuntu-latest` runner on 2026-12-23: kernel 7.0.0-1024-azure, `landlock` in `/sys/kernel/security/lsm`, `sandbox._landlock_abi()` = 8 (probe run 51244731821). The `test` job sets `AIPLANE_REQUIRE_LANDLOCK=1`, so the Landlock tests cannot skip. A future runner image without Landlock turns CI red on purpose. This shows the runner has Landlock; it does not show that the Landlock tests passed on the final commit (section 2, row 7).
