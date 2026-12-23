@@ -1,0 +1,49 @@
+apiVersion: v1
+kind: Service
+metadata: {name: minio, namespace: aiplane-deps}
+spec:
+  selector: {app: minio}
+  ports:
+    - {name: s3, port: 9000, targetPort: 9000}
+    - {name: console, port: 9001, targetPort: 9001}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: minio, namespace: aiplane-deps}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: minio}}
+  template:
+    metadata: {labels: {app: minio}}
+    spec:
+      containers:
+        - name: minio
+          image: cgr.dev/chainguard/minio@sha256:e4d7e793dd1057d6b5c1157100022f00b3f78ca562aded06e88a6c32f75cb9a6
+          args: [server, /data, --console-address, ":9001"]
+          env:
+            - {name: MINIO_ROOT_USER, value: aiplane}
+            - {name: MINIO_ROOT_PASSWORD, value: aiplane-dev-secret}
+          ports: [{containerPort: 9000}, {containerPort: 9001}]
+          readinessProbe:
+            httpGet: {path: /minio/health/ready, port: 9000}
+            periodSeconds: 5
+          volumeMounts: [{name: data, mountPath: /data}]
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
+      volumes:
+        - {name: data, emptyDir: {}}
+---
+# One shot, retried until minio answers (no shell in the image: mc reads MC_HOST_local).
+apiVersion: batch/v1
+kind: Job
+metadata: {name: minio-init, namespace: aiplane-deps}
+spec:
+  backoffLimit: 30
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: mc
+          image: cgr.dev/chainguard/minio@sha256:e4d7e793dd1057d6b5c1157100022f00b3f78ca562aded06e88a6c32f75cb9a6
+          command: [mc, mb, --ignore-existing, local/aiplane-staging]
+          env:
+            - {name: MC_HOST_local, value: "http://aiplane:aiplane-dev-secret@minio.aiplane-deps.svc:9000"}

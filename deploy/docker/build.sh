@@ -3,7 +3,9 @@
 # One line per image: name and the extras it installs (docs/DECISIONS.md, "Entrypoints").
 set -eu
 tag="${1:-dev}"
+# ONLY="name ..." builds just those images (e.g. ONLY="worker bridge").
 build() {
+  case " ${ONLY:-$1} " in *" $1 "*) ;; *) return 0 ;; esac
   docker build -f deploy/docker/Dockerfile --build-arg "EXTRAS=$2" \
     --label com.docker.compose.project=aiplane -t "aiplane-$1:$tag" .
 }
