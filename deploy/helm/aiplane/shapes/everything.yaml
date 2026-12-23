@@ -1,0 +1,15 @@
+# Every component, with the staging bucket. Same set as values-onprem.yaml alone.
+# Use with values-onprem.yaml and shapes/local.yaml.
+config:
+  stagingS3Bucket: aiplane-staging   # MinIO; credentials in Secret aiplane-staging-s3 (access-key-id, secret-access-key)
+  stagingS3Endpoint: http://minio.aiplane-deps.svc:9000
+migrate: {enabled: true}
+components:
+  retrieval-api: {enabled: true}
+  job-api: {enabled: true}
+  chat-api: {enabled: true}
+  worker-interactive: {enabled: true}
+  worker-bulk: {enabled: true}
+  worker-ingest: {enabled: true}
+  worker-parse: {enabled: true}
+  bridge: {enabled: true}

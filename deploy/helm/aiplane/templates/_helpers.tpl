@@ -55,3 +55,11 @@ tolerations: {{- toYaml . | nindent 2 }}
 affinity: {{- toYaml . | nindent 2 }}
 {{- end }}
 {{- end -}}
+
+{{/* "true" when an enabled component reaches the named network.egress target, else empty. A dependency's
+     settings are rendered only while something uses it. Call with (dict "root" $ "target" "temporal"). */}}
+{{- define "aiplane.uses" -}}
+{{- range $name, $c := .root.Values.components -}}
+{{- if and $c.enabled (has $.target $c.egress) -}}true{{- end -}}
+{{- end -}}
+{{- end -}}

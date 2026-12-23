@@ -71,6 +71,28 @@ helm install aiplane deploy/helm/aiplane -f deploy/helm/aiplane/values-azure.yam
 
 Per-platform files differ only in: workload-identity pod label (Azure), the ServiceAccount annotation to add per component (Azure client id, AWS role ARN; shown as comments because the ids are yours), ingress class, and the External Secrets store.
 
+### Deployment shapes
+
+`deploy/helm/aiplane/shapes/` installs only what a use needs. `local.yaml` is the on-premises, no-cloud base (local images `docker.io/library/aiplane-<name>:dev` with `pullPolicy: Never`, plain Secrets, dependencies at `*.aiplane-deps.svc`, the stub host at `stubhost.<release namespace>.svc:8080`) and turns every component off; a shape file turns on its own. Shape files are additive, so any combination works.
+
+```
+helm install aiplane deploy/helm/aiplane -n aiplane -f deploy/helm/aiplane/values-onprem.yaml \
+  -f deploy/helm/aiplane/shapes/local.yaml -f deploy/helm/aiplane/shapes/<shape>.yaml [-f shapes/<other>.yaml] \
+  --set-file files.platformConfig=config/default.yaml
+```
+
+| Shape | Components | Dependencies (and their Secrets) |
+| --- | --- | --- |
+| `retrieval-only` | retrieval-api, migrate | PostgreSQL |
+| `durable-jobs` | job-api, worker-interactive, worker-bulk, migrate | PostgreSQL, Temporal, cache (`aiplane-redis`), NATS (`aiplane-nats`: workers publish job events) |
+| `realtime` | bridge | NATS, cache, Centrifugo (`aiplane-centrifugo`); no PostgreSQL, no migrate |
+| `connectors-library` | none | none: connectors are a library in the host. `helm install` renders two ConfigMaps and the default-deny policy; skip the chart if you prefer |
+| `chat` | chat-api, retrieval-api, bridge, migrate | PostgreSQL, cache, NATS, Centrifugo |
+| `document-pipeline` | retrieval-api, job-api, workers (interactive, bulk, ingest, parse), migrate | PostgreSQL, Temporal, cache, NATS, MinIO bucket (`aiplane-staging-s3`) |
+| `everything` | all eight, migrate | all; same Deployments as `values-onprem.yaml` alone |
+
+A dependency's ConfigMap settings, Secret references and NetworkPolicy egress appear only while an enabled component uses it. Always needed: the Secrets `aiplane-host-api` (`token`) and, per component, its `aiplane-<role>-db`; the migrate Job needs `aiplane-owner-db`. The migrate Job only grants to roles that already exist (it does not create them): create the roles of the components you enable (docs/STAGING-RUNBOOK.md, role SQL) before the install. Source routes and sync also need `files.connectorManifests`. `durable-jobs` sets `allowWorkersWithoutParse: true`, because a job that parses a document needs worker-parse (add `document-pipeline`).
+
 ### Pinning by digest
 
 A tag can be moved; a digest cannot. Give the digest of each image and the pod runs `<image.repository>/<image>@sha256:...`; the tag is then ignored for that image.

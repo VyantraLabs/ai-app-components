@@ -1,0 +1,4 @@
+# The bus-to-realtime bridge. Needs NATS, the cache (job-watch lookup) and Centrifugo; no PostgreSQL, so no migrate Job.
+# Use with values-onprem.yaml and shapes/local.yaml.
+components:
+  bridge: {enabled: true}

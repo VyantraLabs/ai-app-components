@@ -1,0 +1,2 @@
+# Connectors are a library inside the host: nothing is deployed. helm install renders two ConfigMaps and the default-deny policy and creates no pod.
+# Use with values-onprem.yaml and shapes/local.yaml.

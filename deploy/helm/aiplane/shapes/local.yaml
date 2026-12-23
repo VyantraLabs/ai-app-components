@@ -1,0 +1,71 @@
+# Shared by every shape (deploy/README.md, "Deployment shapes"): on-premises, no cloud, local images, dependencies in the
+# `aiplane-deps` namespace, the stub host in the release namespace. Every component starts OFF here;
+# a shape file turns on what it needs, so any shape files can be combined (-f a -f b).
+# Install: helm install aiplane deploy/helm/aiplane -n aiplane -f deploy/helm/aiplane/values-onprem.yaml \
+#   -f deploy/helm/aiplane/shapes/local.yaml -f deploy/helm/aiplane/shapes/<shape>.yaml \
+#   --set-file files.platformConfig=config/default.yaml
+# Secrets are plain Kubernetes Secrets created by hand (no ExternalSecret operator, no workload identity).
+image:
+  repository: docker.io/library   # `kind load docker-image aiplane-<name>:dev` stores images under this name
+  tag: dev                        # deploy/docker/build.sh default
+  pullPolicy: Never               # a missing image fails at once instead of pulling from a registry
+  requireDigest: false
+externalSecrets:
+  enabled: false
+migrate:
+  enabled: false                  # a shape that needs PostgreSQL turns it on
+  embeddingDim: 1536              # must match the embedding model behind the gateway
+config:
+  gatewayUrl: "http://stubhost.{{ .Release.Namespace }}.svc:8080"
+  temporalAddress: temporal.aiplane-deps.svc:7233
+  centrifugoApiUrl: http://centrifugo.aiplane-deps.svc:8000
+  tenantJobCap: 4
+files:
+  # {{ .Release.Namespace }} is the namespace the release is installed in (the stub host runs there)
+  hostPorts: |
+    token_verifier:     {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080/ai/auth",
+                         auth_header: ["Authorization", {secret_ref: host-api/token}]}
+    principal_resolver: {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080/ai"}
+    document_source:    {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080/ai"}
+    result_sink:        {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080/ai"}
+    notification_sink:  {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080/ai"}
+network:
+  allowAnyIngress: true           # kind: callers come through port-forward or a test pod
+  apiIngressFrom: []
+  egress:
+    postgres:   {port: 5432, to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: aiplane-deps}}}]}
+    redis:      {port: 6379, to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: aiplane-deps}}}]}
+    nats:       {port: 4222, to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: aiplane-deps}}}]}
+    temporal:   {port: 7233, to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: aiplane-deps}}}]}
+    centrifugo: {port: 8000, to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: aiplane-deps}}}]}
+    s3:         {port: 9000, to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: aiplane-deps}}}]}   # MinIO
+    gateway:    {port: 8080, to: [{podSelector: {}}]}   # the stub host: pods of the release namespace
+    hostApi:    {port: 8080, to: [{podSelector: {}}]}
+components:
+  retrieval-api:
+    enabled: false
+    replicas: 1
+    autoscaling: {minReplicas: 1, maxReplicas: 2}
+  job-api:
+    enabled: false
+    replicas: 1
+    autoscaling: {minReplicas: 1, maxReplicas: 2}
+  chat-api:
+    enabled: false
+    replicas: 1
+    autoscaling: {minReplicas: 1, maxReplicas: 2}
+  worker-interactive:
+    enabled: false
+    replicas: 1
+  worker-bulk:
+    enabled: false
+    replicas: 1
+  worker-ingest:
+    enabled: false
+    replicas: 1
+  worker-parse:
+    enabled: false
+    replicas: 1
+  bridge:
+    enabled: false
+    replicas: 1

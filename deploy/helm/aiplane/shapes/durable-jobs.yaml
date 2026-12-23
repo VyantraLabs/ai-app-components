@@ -1,0 +1,8 @@
+# Job API, the generation workers and the migrate Job. Needs PostgreSQL, Temporal, the cache and NATS (workers publish job events on the bus). No Centrifugo.
+# Use with values-onprem.yaml and shapes/local.yaml.
+allowWorkersWithoutParse: true   # no job parses a document in this shape
+migrate: {enabled: true}
+components:
+  job-api: {enabled: true}
+  worker-interactive: {enabled: true}
+  worker-bulk: {enabled: true}

@@ -1,7 +1,7 @@
 {{- range $name, $c := .Values.components }}
 {{- if $c.enabled }}
-{{- if and (eq $c.kind "worker") (not (index $.Values.components "worker-parse").enabled) }}
-{{- fail (printf "components.worker-parse is disabled while components.%s is enabled: only it parses documents, so jobs would wait and then fail" $name) }}
+{{- if and (eq $c.kind "worker") (not (index $.Values.components "worker-parse").enabled) (not $.Values.allowWorkersWithoutParse) }}
+{{- fail (printf "components.worker-parse is disabled while components.%s is enabled: only it parses documents, so jobs would wait and then fail. Set allowWorkersWithoutParse: true if no job parses a document." $name) }}
 {{- end }}
 {{- $fullname := printf "%s-%s" $.Release.Name $name }}
 {{- $isApi := eq $c.kind "api" }}
@@ -108,6 +108,8 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ $.Values.temporalTlsSecret }}, key: ca.crt, optional: true}}
             {{- end }}
             {{- range $variable, $ref := $c.secretEnv }}
+            {{- /* The bucket keys mean something only while a staging bucket is configured. */}}
+            {{- if or (not (hasPrefix "AWS_" $variable)) $.Values.config.stagingS3Bucket }}
             - name: {{ $variable }}
               valueFrom:
                 secretKeyRef:
@@ -116,6 +118,7 @@ spec:
                   {{- if $ref.optional }}
                   optional: true
                   {{- end }}
+            {{- end }}
             {{- end }}
           startupProbe:
             httpGet: {path: /healthz, port: {{ $portName }}}
