@@ -53,8 +53,11 @@ jobs:
           pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install --no-cache-dir -e ".[ctxbuild,limiter,retrieval,genflow,agents,realtime,speech,connectors,bus,vaults,parsing,dev]"
       - run: ruff check src tests
-      # No services: integration tests skip themselves.
+      # No services: integration tests skip themselves. The runner kernel has Landlock (ABI 8, checked
+      # 2026-12-23): with the flag the Landlock tests run, and one test fails if that ever stops being true.
       - run: pytest tests -q -p no:cacheprovider
+        env:
+          AIPLANE_REQUIRE_LANDLOCK: "1"
 
   # The Redis-dependent integration tests against each server flavour. The test logs which one answered.
   redis-compat:

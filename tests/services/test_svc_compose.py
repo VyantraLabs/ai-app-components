@@ -12,6 +12,7 @@ import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from retrieval import parse_doubles
+from support import landlock
 
 from aiplane.core.adapters import http as http_adapters
 from aiplane.core.models import DocumentBlob, Identity
@@ -458,7 +459,7 @@ async def test_a_publisher_url_without_its_key_is_a_startup_error_naming_the_key
 
 
 @pytest.mark.skipif(
-    sys.platform == "linux" and sandbox._landlock_abi() == 0,
+    landlock.skip_without(sys.platform == "linux" and sandbox._landlock_abi() == 0),
     reason="two parse slots require Landlock and this kernel has none",
 )
 async def test_the_composed_retrieval_service_parses_under_the_configured_limits(dev_settings):

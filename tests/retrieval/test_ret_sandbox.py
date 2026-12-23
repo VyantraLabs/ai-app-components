@@ -13,6 +13,7 @@ import textwrap
 import parse_doubles as doubles
 import pytest
 from conftest import blob, make_pdf
+from support import landlock
 
 from aiplane.retrieval import ParseLimits, ParseSandboxUnavailable, isolated, sandbox
 from aiplane.retrieval.isolated import check_sandbox, parse_isolated
@@ -20,7 +21,7 @@ from aiplane.retrieval.parsing import DoclingParser, MarkdownParser
 
 linux = pytest.mark.skipif(sys.platform != "linux", reason="the sandbox is Linux only")
 needs_landlock = pytest.mark.skipif(
-    sys.platform != "linux" or sandbox._landlock_abi() == 0, reason="this kernel has no Landlock"
+    landlock.skip_without(sys.platform != "linux" or sandbox._landlock_abi() == 0), reason="this kernel has no Landlock"
 )
 STRICT = ParseLimits(slots=2)  # several children side by side require Landlock
 
@@ -261,3 +262,22 @@ async def test_the_shared_temporary_directory_cannot_be_written():
 async def test_the_scratch_directory_can_still_be_written():
     result = outcomes(await parse_isolated(doubles.FileProbe("scratch-file", write=True), blob("x"), STRICT))
     assert result["file"] == "allowed"
+
+
+@pytest.mark.skipif(not landlock.REQUIRED, reason="AIPLANE_REQUIRE_LANDLOCK is not set")
+def test_the_required_landlock_is_present():
+    assert sys.platform == "linux" and sandbox._landlock_abi() > 0, "AIPLANE_REQUIRE_LANDLOCK=1 and this kernel has no Landlock"
+
+
+@pytest.mark.parametrize("flag, no_landlock, skipped", [
+    ("1", True, False), ("1", False, False), ("0", True, True), ("", True, True), ("0", False, False),
+])
+def test_the_require_flag_turns_the_landlock_skip_off(monkeypatch, flag, no_landlock, skipped):
+    import importlib
+
+    monkeypatch.setenv("AIPLANE_REQUIRE_LANDLOCK", flag)
+    try:
+        assert importlib.reload(landlock).skip_without(no_landlock) is skipped
+    finally:
+        monkeypatch.undo()
+        importlib.reload(landlock)
