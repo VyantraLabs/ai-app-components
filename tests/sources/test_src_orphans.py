@@ -424,3 +424,10 @@ async def test_put_item_if_absent_never_overwrites(world):
     assert not await world.store.put_item_if_absent("t1", src.source_id, committed.model_copy(update={"etag": "x"}))
     assert (await world.store.get_item("t1", src.source_id, "k")).etag == "e"
     assert not await world.store.put_item_if_absent("t2", src.source_id, committed)  # another tenant: no source
+
+
+async def test_the_store_lists_the_tenants_that_have_sources(world):
+    await register(world)
+    other = await world.store.get_source("t1", (await world.store.list_sources("t1"))[0].source_id)
+    await world.store.put_source(other.model_copy(update={"tenant_id": "t2"}))
+    assert await world.store.list_tenants() == ["t1", "t2"]

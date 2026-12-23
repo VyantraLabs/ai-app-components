@@ -36,6 +36,9 @@ class SourceStore(Protocol):
     async def mark_removing(self, tenant_id: str, source_id: str) -> None: ...
     async def get_source(self, tenant_id: str, source_id: str) -> RegisteredSource | None: ...
     async def list_sources(self, tenant_id: str) -> list[RegisteredSource]: ...
+    async def list_tenants(self) -> list[str]:
+        """Tenants that ever registered a source, for work that has no caller (the orphan sweep)."""
+        ...
     async def delete_source(self, tenant_id: str, source_id: str) -> None: ...
     async def put_item(self, tenant_id: str, source_id: str, state: ItemState, owner: str | None = None) -> bool:
         """Write only if the source exists and is not being removed, and, with `owner` (a sync run),
@@ -110,6 +113,9 @@ class InMemorySourceStore:
 
     async def list_sources(self, tenant_id: str) -> list[RegisteredSource]:
         return [s.model_copy(deep=True) for (t, _), s in self._sources.items() if t == tenant_id]
+
+    async def list_tenants(self) -> list[str]:
+        return sorted({t for t, _ in self._sources})
 
     async def delete_source(self, tenant_id: str, source_id: str) -> None:
         self._sources.pop((tenant_id, source_id), None)

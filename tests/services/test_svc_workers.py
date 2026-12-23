@@ -30,6 +30,7 @@ from aiplane.genflow.policies import (
     QUEUES,
 )
 from aiplane.genflow.ports import ActivityCache, Ingestor, TranscriptSource, TreeStore
+from aiplane.genflow.source_sweep import SWEEP_SCHEDULE_ID, SourceSweepWorkflow
 from aiplane.genflow.source_sync import SourceSyncWorkflow
 from aiplane.limiter import TokenLimiter
 from aiplane.retrieval import ParseSandboxUnavailable
@@ -191,7 +192,7 @@ def sync_activity(world: World):
         world.harness, world.store, world.retrieval, InMemoryDocumentSource(),
         StaticIdentityMap(groups={"grp-board": "g:board"}),
     )
-    assert workflows == [SourceSyncWorkflow]
+    assert workflows == [SourceSyncWorkflow, SourceSweepWorkflow]
     return next(a for a in activities if a.__name__ == "sync_source")
 
 
@@ -247,6 +248,24 @@ async def test_build_registers_source_sync_on_the_ingest_queue_only(dev_settings
     await res.aclose()
     # the parse step is registered with every genflow activity, so the parse queue has it without connectors
     assert registered == {q: (q == INGEST_QUEUE, q == INGEST_QUEUE, True) for q in ALL_QUEUES}
+
+
+@pytest.mark.parametrize(("pool", "scheduled"), [("interactive", False), ("parse", False), ("ingest", True), ("all", True)])
+async def test_only_ingest_workers_register_and_schedule_the_orphan_sweep(
+    dev_settings, m365_manifests, monkeypatch, pool, scheduled
+):
+    registered = {}
+
+    def record(client, *, task_queue, workflows, activities, **_):
+        registered[task_queue] = (SourceSweepWorkflow in workflows, "sweep_sources" in {a.__name__ for a in activities})
+
+    monkeypatch.setattr("aiplane.genflow.worker.Worker", record)
+    client = FakeTemporalClient()
+    for _ in range(2):  # a second worker starting finds the schedule and changes nothing
+        _, res = await worker.build(dev_settings(connector_manifest_dir=m365_manifests), pool, temporal=client)
+        await res.aclose()
+    assert list(client.schedules) == ([SWEEP_SCHEDULE_ID] if scheduled else [])
+    assert registered.get(INGEST_QUEUE, (False, False)) == (scheduled, scheduled)
 
 
 @pytest.mark.parametrize("pool", ["parse", "all"])

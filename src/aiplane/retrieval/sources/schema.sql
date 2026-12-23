@@ -68,6 +68,13 @@ CREATE TABLE IF NOT EXISTS ai_source_staging (
 -- that and is dropped in a later release (docs/SOURCES.md).
 ALTER TABLE ai_source_staging ADD COLUMN IF NOT EXISTS data_key text NOT NULL DEFAULT '';
 
+-- Tenant ids only, no row-level security: the orphan sweep has no tenant to set until it knows one.
+-- Filled by put_source and update_source (a deployment from before this lists a tenant after its
+-- next source write or sync; forced row-level security hides the old rows from a backfill here).
+CREATE TABLE IF NOT EXISTS ai_source_tenants (
+    tenant_id text PRIMARY KEY CHECK (tenant_id <> '')
+);
+
 -- After a transaction-local set_config PostgreSQL leaves the setting as '' (not NULL) for the
 -- rest of the session. The policy maps '' to NULL, which matches no row, and the CHECK refuses
 -- a stored empty tenant id, so a pooled connection that sets no tenant sees and writes nothing.

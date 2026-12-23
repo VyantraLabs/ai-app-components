@@ -36,6 +36,7 @@ class FakeHandle:
 class FakeTemporalClient:
     def __init__(self) -> None:
         self.workflows: dict[str, dict[str, Any]] = {}
+        self.schedules: dict[str, Any] = {}
         self.start_calls: list[dict[str, Any]] = []
 
     async def start_workflow(self, workflow: str, arg: Any, *, id: str, task_queue: str, **kw: Any):
@@ -49,6 +50,9 @@ class FakeTemporalClient:
             "status": JobStatus(job_id=id, type=job_type, tenant_id=arg.tenant_id, state="running"),
         }
         return FakeHandle(self, id)
+
+    async def create_schedule(self, schedule_id: str, schedule: Any, **_: Any) -> None:
+        self.schedules[schedule_id] = schedule
 
     def get_workflow_handle(self, workflow_id: str, **_: Any) -> FakeHandle:
         return FakeHandle(self, workflow_id)

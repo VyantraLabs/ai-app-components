@@ -122,6 +122,14 @@ class SourceServiceSyncer:
         except KeyError as exc:  # SourceService.get: the source was deleted after the lookup
             raise SyncRefused("source_not_found") from exc
 
+    async def tenants(self) -> list[str]:
+        return await self._store.list_tenants()
+
+    async def sweep(self, tenant_id: str) -> None:
+        """The orphan sweep as the app-only identity. `SourceService.sweep` checks no role: this is reached
+        only by the schedule, never by an HTTP caller."""
+        await self._service.sweep(Identity(tenant_id=tenant_id, user_id=SYNC_USER))
+
     async def sync(self, tenant_id: str, source_id: str) -> SyncOutcome:
         identity = await self._checked(tenant_id, source_id)
         if identity is None:
