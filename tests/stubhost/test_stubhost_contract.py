@@ -131,3 +131,19 @@ def test_gateway_default_delay_and_dimension_are_settable():
     server = stubhost.make_server(gateway_delay_s=0.0, embed_dim=8)
     assert server.RequestHandlerClass.embed_dim == 8 and server.RequestHandlerClass.gateway_delay_s == 0.0
     server.server_close()
+
+
+async def test_seen_lists_the_chat_requests_the_gateway_received(base):
+    import urllib.request
+
+    from aiplane.core.llm import GatewayLLMClient
+    from aiplane.core.models import Message
+
+    llm = GatewayLLMClient(base, api_key=AUTH[1].removeprefix("Bearer "), default_headers={"x-tenant-id": "acme"})
+    await llm.chat([Message(role="system", content="SYS-MARK"), Message(role="user", content="USER-MARK")], "model-x")
+    await llm.embed(["not recorded"], "text-embedding-3-small")
+    await llm.aclose()
+    req = urllib.request.Request(f"{base}/seen", headers={"Authorization": AUTH[1]})
+    chats = json.load(urllib.request.urlopen(req))["chat_requests"]
+    assert chats[-1]["model"] == "model-x" and "SYS-MARK" in chats[-1]["text"] and "USER-MARK" in chats[-1]["text"]
+    assert all("not recorded" not in c["text"] for c in chats)

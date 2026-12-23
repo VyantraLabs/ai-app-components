@@ -130,6 +130,7 @@ class Handler(BaseHTTPRequestHandler):
     embed_dim: int = 1536
     artifacts: list[dict]
     notifications: list[dict]
+    chat_requests: list[dict]
     _cache: dict[tuple[str, str], bytes]
 
     def log_message(self, *args):  # no request lines: they carry ids and tokens
@@ -170,7 +171,8 @@ class Handler(BaseHTTPRequestHandler):
             members = SESSIONS.get((parts[1], parts[2]))
             return self._reply(404, {}) if members is None else self._reply(200, {"audience": members})
         if parts[0] == "seen":
-            return self._reply(200, {"artifacts": self.artifacts, "notifications": self.notifications})
+            return self._reply(200, {"artifacts": self.artifacts, "notifications": self.notifications,
+                                     "chat_requests": self.chat_requests})
         self._reply(404, {})
 
     def _gateway(self, body: dict) -> None:
@@ -186,6 +188,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(200, {"model": model, "data": [{"index": i, "embedding": embed(t, self.embed_dim)} for i, t in enumerate(texts)],
                                      "usage": {"prompt_tokens": 0, "total_tokens": 0}})
         prompt = "\n".join(str(m.get("content", "")) for m in body.get("messages", []))
+        self.chat_requests.append({"model": model, "text": prompt})   # what the smoke tests read back from /seen
+        del self.chat_requests[:-50]
         schema = ((body.get("response_format") or {}).get("json_schema") or {}).get("schema")
         content = GATEWAY_ANSWER if schema is None else json.dumps(_fill(schema, prompt))
         return self._reply(200, {"model": model, "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
@@ -208,7 +212,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def make_server(host: str = "127.0.0.1", port: int = 0, auth_header: str | None = None,
                 gateway_delay_s: float = 0.0, embed_dim: int = 1536) -> ThreadingHTTPServer:
-    handler = type("BoundHandler", (Handler,), {"auth_header": auth_header, "artifacts": [], "notifications": [], "_cache": {},
+    handler = type("BoundHandler", (Handler,), {"auth_header": auth_header, "artifacts": [], "notifications": [], "chat_requests": [], "_cache": {},
                                                 "gateway_delay_s": gateway_delay_s, "embed_dim": embed_dim})
     return ThreadingHTTPServer((host, port), handler)
 

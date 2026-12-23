@@ -17,7 +17,7 @@ Build (the Dockerfile is multi-arch; no image is built by the tests):
 | `GET /principals/{tenant}/{user}` | `{"principals": ["user:<id>", "group:<g>", ...]}` |
 | `GET /documents/{tenant}/{doc}` | document metadata with `download_url` (`/files/{tenant}/{doc}`), 404 if unknown |
 | `GET /sessions/{tenant}/{session}/audience` | `{"audience": [user ids]}`; aiplane has no HTTP adapter for it (see below) |
-| `POST /artifacts`, `POST /notifications` | recorded, 200; read back with `GET /seen` |
+| `POST /artifacts`, `POST /notifications` | recorded, 200; read back with `GET /seen` (which also lists the last 50 `chat_requests`: model and the full prompt text, so a test can see what reached the gateway) |
 
 ## Dev tokens
 
