@@ -39,7 +39,7 @@ def test_connection_token_claims_and_expiry():
 
 async def test_subscription_token_claims():
     i = ident(["member"])
-    ch = "durable:t1.s1.transcript"
+    ch = "durable:t1.session.s1.transcript"
     claims = jwt.decode(
         await issuer().subscription_token(i, ch), SECRET, algorithms=["HS256"], options={"verify_exp": False}
     )
@@ -48,30 +48,30 @@ async def test_subscription_token_claims():
 
 async def test_cross_tenant_subscription_refused():
     with pytest.raises(PermissionError):
-        await issuer().subscription_token(ident(["director"]), "durable:other.s1.transcript")
+        await issuer().subscription_token(ident(["director"]), "durable:other.session.s1.transcript")
 
 
 async def test_role_policy_gates_insights():
     iss = issuer()
-    assert "durable:t1.s1.insights" not in await iss.allowed_channels(ident(["member"]), "s1")
-    assert "durable:t1.s1.insights" in await iss.allowed_channels(ident(["director"]), "s1")
+    assert "durable:t1.session.s1.insights" not in await iss.allowed_channels(ident(["member"]), "s1")
+    assert "durable:t1.session.s1.insights" in await iss.allowed_channels(ident(["director"]), "s1")
     with pytest.raises(PermissionError):
-        await iss.subscription_token(ident(["member"]), "durable:t1.s1.insights")
-    assert await iss.subscription_token(ident(["director"]), "durable:t1.s1.insights")
+        await iss.subscription_token(ident(["member"]), "durable:t1.session.s1.insights")
+    assert await iss.subscription_token(ident(["director"]), "durable:t1.session.s1.insights")
 
 
 async def test_unknown_role_gets_only_own_user_channel_and_namespaces_are_right():
     iss = issuer()
     assert await iss.allowed_channels(ident(["stranger"]), "s1") == ["durable:t1.user.u1"]
     chans = await iss.allowed_channels(ident(["member"]), "s1")
-    assert "ephemeral:t1.s1.captions" in chans and "durable:t1.s1.transcript" in chans
+    assert "ephemeral:t1.session.s1.captions" in chans and "durable:t1.session.s1.transcript" in chans
 
 
 async def test_without_a_configured_map_no_role_gets_a_session_channel():
     iss = RealtimeTokenIssuer(SECRET, sessions=MEMBERS)
     assert await iss.allowed_channels(ident(["member", "director"]), "s1") == ["durable:t1.user.u1"]
     with pytest.raises(PermissionError):
-        await iss.subscription_token(ident(["director"]), "durable:t1.s1.transcript")
+        await iss.subscription_token(ident(["director"]), "durable:t1.session.s1.transcript")
     assert load_config(ROOT / "config/default.yaml").realtime.role_suffixes == {}
 
 
@@ -79,9 +79,9 @@ async def test_custom_policy_and_explicit_session():
     pol = ChannelPolicy(role_suffixes={"guest": ["slides"]})
     iss = issuer(policy=pol)
     i = ident(["guest"], session=None)
-    assert await iss.subscription_token(i, "durable:t1.s9.slides", session_id="s9")
+    assert await iss.subscription_token(i, "durable:t1.session.s9.slides", session_id="s9")
     with pytest.raises(PermissionError):
-        await iss.subscription_token(i, "durable:t1.s9.slides")  # no session known
+        await iss.subscription_token(i, "durable:t1.session.s9.slides")  # no session known
 
 
 def test_config_json_has_both_namespaces_and_no_secrets():
@@ -138,7 +138,7 @@ async def test_a_non_member_gets_only_the_own_user_channel(sessions):
     assert await iss.allowed_channels(who, "s1") == ["durable:t1.user.u1"]
     assert await iss.subscription_token(who, "durable:t1.user.u1")
     with pytest.raises(PermissionError):
-        await iss.subscription_token(who, "durable:t1.s1.transcript")
+        await iss.subscription_token(who, "durable:t1.session.s1.transcript")
 
 
 async def test_an_audience_port_error_issues_nothing_for_the_session_but_keeps_the_own_channel():
@@ -148,5 +148,5 @@ async def test_an_audience_port_error_issues_nothing_for_the_session_but_keeps_t
 
     iss = issuer(sessions=Down())
     with pytest.raises(ConnectionError):
-        await iss.subscription_token(ident(["director"]), "durable:t1.s1.transcript")
+        await iss.subscription_token(ident(["director"]), "durable:t1.session.s1.transcript")
     assert await iss.subscription_token(ident(["director"]), "durable:t1.user.u1")

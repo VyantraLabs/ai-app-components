@@ -30,6 +30,7 @@ from typing import Any
 import httpx
 
 from ..core import correlation
+from ..core.events import audit_subject
 from ..core.models import Identity
 from ..core.ports import EventBus
 from .bindings import executor_for
@@ -543,16 +544,13 @@ class InMemoryAuditSink:
 
 
 class BusAuditSink:
-    """Publishes each record to `ai.{tenant}.audit.connector` on the event bus."""
+    """Publishes each record to `audit_subject(tenant, "connector")` on the event bus."""
 
     def __init__(self, bus: EventBus):
         self._bus = bus
 
     async def record(self, record: AuditRecord) -> None:
-        tenant = record.tenant_id
-        if not tenant or any(c in tenant for c in " .:*>#"):
-            raise ValueError("tenant id not usable in a subject")
-        await self._bus.publish(f"ai.{tenant}.audit.connector", record.model_dump(mode="json"))
+        await self._bus.publish(audit_subject(record.tenant_id, "connector"), record.model_dump(mode="json"))
 
 
 __all__ = [

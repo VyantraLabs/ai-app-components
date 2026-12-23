@@ -5,7 +5,7 @@ Centrifugo. Our services publish through its server HTTP API. Clients never publ
 
 ## Channels and delivery classes
 
-Names come from `aiplane.core.events`: `{namespace}:{tenant}.{session}[.{suffix}]`.
+Names come from `aiplane.core.events`: `{namespace}:{tenant}.session.{session}[.{suffix}]` for sessions and `durable:{tenant}.user.{user}` for users. A fixed type segment (`session`, `user`) follows the tenant, so a user channel and a session channel never collide. Bus subjects carry the same kind of segment: `ai.{tenant}.job|session|audit.…`.
 
 | class | namespace | history / recovery | used for |
 |---|---|---|---|
@@ -53,7 +53,7 @@ Two types take back excluded speech (see `docs/SPEECH.md`), and clients must hon
    (the session state the host serves) and then continue from live messages. Ephemeral channels are never recovered.
 4. De-duplicate by `segment_id` / message id: the same item can arrive from recovery and from the refetch.
 5. Never publish from the client. Client commands: client -> host API (authorised, validated) -> host publishes
-   to `durable:{tenant}.{session}.{suffix}` -> all clients, including the sender, update from the published event.
+   to `durable:{tenant}.session.{session}.{suffix}` -> all clients, including the sender, update from the published event.
 
 ## Transcript
 

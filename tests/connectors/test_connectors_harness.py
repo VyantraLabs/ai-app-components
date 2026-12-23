@@ -358,10 +358,10 @@ async def test_bus_audit_sink_subject_and_payload():
     await h.invoke(ME, "c1", "find", {"q": "x"})
     subject, payload = bus.published[0]
     assert subject == "ai.t1.audit.connector" and payload["outcome"] == "ok" and payload["tenant_id"] == "t1"
-    with pytest.raises(ValueError):
-        await BusAuditSink(bus).record(AuditRecord(
-            ts=1, tenant_id="a.b", user_id="u", connection_id=None, connector="", operation="", kind=None,
-            args_hash="", outcome="denied"))
+    await BusAuditSink(bus).record(AuditRecord(
+        ts=1, tenant_id="a.b", user_id="u", connection_id=None, connector="", operation="", kind=None,
+        args_hash="", outcome="denied"))
+    assert bus.published[-1][0].count(".") == 3  # a dotted tenant id is encoded, not split (T65)
 
 
 async def test_include_raw_keyword_only():

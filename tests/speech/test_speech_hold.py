@@ -132,7 +132,7 @@ async def test_a_recall_that_takes_segments_clears_history_before_retracting():
     pub.log.clear()
     await lt.exclude("t1", "s1", 500, 600, "reply")
     assert pub.log == ["clear", "caption.retracted", "segment.retracted"]
-    assert pub.history_removed == ["durable:t1.s1.transcript"]
+    assert pub.history_removed == ["durable:t1.session.s1.transcript"]
 
 
 async def test_a_recall_that_takes_nothing_does_not_clear():
