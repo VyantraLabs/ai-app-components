@@ -2,14 +2,19 @@
 
 Stdlib server; python-docx and python-pptx (the `retrieval` extra) build the seeded office files on
 first use. Not a real host: the tokens are public and nothing is stored.
+Also a fake OpenAI-compatible model gateway (/v1/chat/completions, /v1/embeddings): a fixed answer, hashed
+bag-of-words embeddings, and a delay (STUBHOST_GATEWAY_DELAY_S, or the request header x-stub-delay-s) so a job runs long enough to kill a worker.
 Set STUBHOST_AUTH_HEADER to a full Authorization header value to require it on every call but /healthz.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import math
 import os
 import re
+import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
@@ -82,8 +87,47 @@ DOCUMENTS = {
 }
 
 
+GATEWAY_ANSWER = "stub answer"
+MAX_DELAY_S = 600.0
+_WORD = re.compile(r"\w+")
+
+
+def embed(text: str, dim: int) -> list[float]:
+    """Same bag-of-words hashing as aiplane.core.llm.FakeLLM: texts sharing words are close."""
+    vec = [0.0] * dim
+    for word in _WORD.findall(text.lower()):
+        vec[int.from_bytes(hashlib.sha256(word.encode()).digest()[:8], "big") % dim] += 1.0
+    norm = math.sqrt(sum(v * v for v in vec))
+    if norm == 0.0:
+        vec[0] = 1.0
+        return vec
+    return [v / norm for v in vec]
+
+
+def _fill(schema: dict, prompt: str):
+    """A value for a JSON schema: the fixed answer for strings, 1 for numbers, required keys only."""
+    kind = schema.get("type")
+    kind = next((k for k in kind if k != "null"), None) if isinstance(kind, list) else kind
+    if kind == "object":
+        props = schema.get("properties", {})
+        out = {k: _fill(props.get(k, {}), prompt) for k in schema.get("required", [])}
+        # translate recipe: `text` holds a JSON list of exactly N strings, the strings sit after "Strings to translate:"
+        n = re.search(r"JSON list of exactly (\d+)", prompt)
+        if n and "text" in out:
+            head = prompt.split("Strings to translate:", 1)[-1].lstrip()
+            try:
+                src, _ = json.JSONDecoder().raw_decode(head)
+            except ValueError:
+                src = [""] * int(n.group(1))
+            out["text"] = json.dumps([f"{GATEWAY_ANSWER}: {s}" for s in src], ensure_ascii=False)
+        return out
+    return {"string": GATEWAY_ANSWER, "integer": 1, "number": 1.0, "boolean": True, "array": []}.get(kind)
+
+
 class Handler(BaseHTTPRequestHandler):
     auth_header: str | None = None
+    gateway_delay_s: float = 0.0
+    embed_dim: int = 1536
     artifacts: list[dict]
     notifications: list[dict]
     _cache: dict[tuple[str, str], bytes]
@@ -129,10 +173,30 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(200, {"artifacts": self.artifacts, "notifications": self.notifications})
         self._reply(404, {})
 
+    def _gateway(self, body: dict) -> None:
+        try:  # a bad header value means no extra delay, not a failed call
+            delay = float(self.headers.get("x-stub-delay-s", self.gateway_delay_s))
+        except ValueError:
+            delay = self.gateway_delay_s
+        time.sleep(min(max(delay, 0.0), MAX_DELAY_S))
+        model = body.get("model", "stub")
+        if self.path == "/v1/embeddings":
+            texts = body.get("input", [])
+            texts = [texts] if isinstance(texts, str) else texts
+            return self._reply(200, {"model": model, "data": [{"index": i, "embedding": embed(t, self.embed_dim)} for i, t in enumerate(texts)],
+                                     "usage": {"prompt_tokens": 0, "total_tokens": 0}})
+        prompt = "\n".join(str(m.get("content", "")) for m in body.get("messages", []))
+        schema = ((body.get("response_format") or {}).get("json_schema") or {}).get("schema")
+        content = GATEWAY_ANSWER if schema is None else json.dumps(_fill(schema, prompt))
+        return self._reply(200, {"model": model, "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                                 "usage": {"prompt_tokens": len(prompt) // 4, "completion_tokens": len(content) // 4}})
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
         if not self._allowed():
             return self._reply(403, {})
+        if self.path in ("/v1/chat/completions", "/v1/embeddings"):
+            return self._gateway(body)
         if self.path == "/verify":
             identity = TOKENS.get(body.get("token"))
             return self._reply(401, {}) if identity is None else self._reply(200, identity)
@@ -142,11 +206,14 @@ class Handler(BaseHTTPRequestHandler):
         self._reply(404, {})
 
 
-def make_server(host: str = "127.0.0.1", port: int = 0, auth_header: str | None = None) -> ThreadingHTTPServer:
-    handler = type("BoundHandler", (Handler,), {"auth_header": auth_header, "artifacts": [], "notifications": [], "_cache": {}})
+def make_server(host: str = "127.0.0.1", port: int = 0, auth_header: str | None = None,
+                gateway_delay_s: float = 0.0, embed_dim: int = 1536) -> ThreadingHTTPServer:
+    handler = type("BoundHandler", (Handler,), {"auth_header": auth_header, "artifacts": [], "notifications": [], "_cache": {},
+                                                "gateway_delay_s": gateway_delay_s, "embed_dim": embed_dim})
     return ThreadingHTTPServer((host, port), handler)
 
 
 if __name__ == "__main__":
     ThreadingHTTPServer.allow_reuse_address = True
-    make_server("0.0.0.0", int(os.environ.get("PORT", "8080")), os.environ.get("STUBHOST_AUTH_HEADER")).serve_forever()
+    make_server("0.0.0.0", int(os.environ.get("PORT", "8080")), os.environ.get("STUBHOST_AUTH_HEADER"),
+                float(os.environ.get("STUBHOST_GATEWAY_DELAY_S", "0")), int(os.environ.get("STUBHOST_EMBED_DIM", "1536"))).serve_forever()

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import threading
 import zipfile
 
@@ -98,3 +99,35 @@ def test_healthz_needs_no_auth(base):
     import urllib.request
 
     assert urllib.request.urlopen(f"{base}/healthz").status == 200
+
+
+# ---- fake model gateway: what GatewayLLMClient sends and expects
+
+async def test_gateway_chat_embed_and_delay_through_the_real_client(base):
+    import time
+
+    from aiplane.core.llm import GatewayLLMClient
+    from aiplane.core.models import Message
+
+    llm = GatewayLLMClient(base, api_key=AUTH[1].removeprefix("Bearer "), default_headers={"x-tenant-id": "acme"})
+    plain = await llm.chat([Message(role="user", content="hi")], "gpt-4o-mini")
+    assert plain.text == stubhost.GATEWAY_ANSWER and plain.model == "gpt-4o-mini"
+    schema = {"type": "object", "required": ["long", "n"], "properties": {"long": {"type": "string"}, "n": {"type": "integer"}}}
+    assert (await llm.chat([Message(role="user", content="x")], "m", response_schema=schema)).parsed == {"long": stubhost.GATEWAY_ANSWER, "n": 1}
+    # the translate recipe asks for a JSON list of exactly N strings inside `text`
+    ask = ("Translate every string into fr. Return an object whose text field holds a JSON list of exactly 2 translated strings.\n"
+           'Strings to translate:\n["a", "b"]')
+    tr = await llm.chat([Message(role="user", content=ask)], "m", response_schema={"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}})
+    assert json.loads(tr.parsed["text"]) == [f"{stubhost.GATEWAY_ANSWER}: a", f"{stubhost.GATEWAY_ANSWER}: b"]
+    vecs = await llm.embed(["salary bands", "salary bands", "team lunch"], "text-embedding-3-small")
+    assert len(vecs[0]) == 1536 and vecs[0] == vecs[1] and vecs[0] != vecs[2]
+    t0 = time.monotonic()
+    await llm._post("/v1/chat/completions", {"model": "m", "messages": []}, {"x-stub-delay-s": "0.4"})
+    assert time.monotonic() - t0 >= 0.4
+    await llm.aclose()
+
+
+def test_gateway_default_delay_and_dimension_are_settable():
+    server = stubhost.make_server(gateway_delay_s=0.0, embed_dim=8)
+    assert server.RequestHandlerClass.embed_dim == 8 and server.RequestHandlerClass.gateway_delay_s == 0.0
+    server.server_close()
