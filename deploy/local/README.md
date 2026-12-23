@@ -1,0 +1,33 @@
+# Local on-prem-shaped Kubernetes test bed
+
+kind cluster `aiplane-local` (1 control plane + 1 worker labelled `aiplane.io/pool=parse`), Calico CNI
+(v3.32.4, so NetworkPolicy is enforced), dependencies in namespace `aiplane-deps`. No cloud account is used.
+The only kube context is `kind-aiplane-local`; every script refuses to run if it is missing or not current,
+and passes `--context` itself.
+
+```
+deploy/local/up.sh            # create cluster + Calico + NetworkPolicy enforcement proof (about 5 min)
+deploy/local/deps.sh up       # apply deploy/local/deps/, wait for Ready  (down | status)
+deploy/local/probe.sh         # one-line probe of each dependency, from another namespace
+deploy/local/build-images.sh  # slim (default) | parse | stubhost | all ; see IMAGES.md
+deploy/local/status.sh
+deploy/local/down.sh          # or: kind delete cluster --name aiplane-local
+```
+
+Service names (fixed): `postgres.aiplane-deps.svc:5432` (db/user `aiplane`, password `aiplane-dev`, superuser),
+`valkey...:6379`, `redis...:6379`, `temporal...:7233`, `nats...:4222`, `centrifugo...:8000`
+(dev api key/token secret as in compose; engine broker = valkey, `CENTRIFUGO_BROKER=redis deploy/local/deps.sh up`
+switches), `minio...:9000` (`aiplane` / `aiplane-dev-secret`, bucket `aiplane-staging`). `aiplane-deps` has no
+NetworkPolicy, so every namespace can reach it. All credentials are the public compose dev values.
+
+Docker rules: kind creates the node containers `aiplane-local-control-plane` and `aiplane-local-worker`
+itself (not `aiplane-` prefixed by us, no compose label); that is the only deviation. Image builds are tagged
+`aiplane-*:local` with the compose-project label. Nothing here prunes anything.
+
+Known limits
+- Docker Desktop kernel 6.10.14-linuxkit has no Landlock: the parse sandbox cannot be exercised here.
+- Temporal is the compose `start-dev` server (in-memory; restart loses workflows). Fairness is on for every
+  queue: `start-dev` cannot take the per-queue constraints of `deploy/temporal/dynamicconfig.yaml`.
+- Postgres data lives on a local-path PVC and is deleted by `deps.sh down`; MinIO is emptyDir.
+- Images are loaded into the worker only. `build.sh` gained an optional `ONLY="name ..."` filter.
+- Disk is tight: `build-images.sh` refuses below 10 GB (slim) / 16 GB (parse) free.
