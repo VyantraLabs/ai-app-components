@@ -189,7 +189,17 @@ async def connect_temporal(res: Resources, *, lazy: bool = True) -> Client:
     return client
 
 
+class NullBus:
+    """Drops every event. Chosen only by AIPLANE_EVENTS=off, never by a missing URL."""
+
+    async def publish(self, subject: str, payload: dict[str, Any]) -> None:
+        return None
+
+
 async def connect_bus(res: Resources) -> EventBus:
+    if res.settings.events == "off":
+        log.warning("job events disabled: no bus configured")
+        return NullBus()
     url = res.settings.nats_url
     if url is None:
         res.stand_in("nats (event bus)")
