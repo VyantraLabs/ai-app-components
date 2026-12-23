@@ -61,6 +61,9 @@ config:
   secretStoreAwsRegion: ""
   secretStoreVaultAddress: ""
   secretStoreVaultKubernetesRole: ""
+# The chart refuses workers without worker-parse, because a job that parses a document would wait on its
+# queue and fail. true accepts that, for an install whose jobs never parse (deploy/helm/aiplane/shapes).
+allowWorkersWithoutParse: false
 # Existing Secret with tls.crt and tls.key, passed to the Temporal clients as environment variables.
 # A ca.crt key, if present, must be the CA of the Temporal server's certificate: it replaces the public roots.
 temporalTlsSecret: ""

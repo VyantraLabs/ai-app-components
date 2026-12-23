@@ -1,0 +1,7 @@
+# Chat application: chat API, retrieval API and the realtime bridge. Needs PostgreSQL, the cache, NATS and Centrifugo; no Temporal.
+# Use with values-onprem.yaml and shapes/local.yaml.
+migrate: {enabled: true}
+components:
+  chat-api: {enabled: true}
+  retrieval-api: {enabled: true}
+  bridge: {enabled: true}

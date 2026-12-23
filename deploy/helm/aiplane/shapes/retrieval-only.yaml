@@ -1,0 +1,5 @@
+# Retrieval service only. Needs PostgreSQL and the host/gateway; nothing else (no Temporal, NATS, cache, Centrifugo, MinIO).
+# Use with values-onprem.yaml and shapes/local.yaml.
+migrate: {enabled: true}
+components:
+  retrieval-api: {enabled: true}
