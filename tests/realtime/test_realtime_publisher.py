@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from aiplane.core.bus import InMemoryBus
+from aiplane.core.events import job_subject
 from aiplane.core.models import JobEvent
 from aiplane.realtime import (
     BusToRealtimeBridge,
@@ -209,3 +210,24 @@ async def test_history_remove_retries_then_fails_and_reports_error_objects():
     pub, _ = make(lambda r: httpx.Response(500))
     with pytest.raises(PublishError):
         await pub.history_remove("c")
+
+
+async def test_bridge_only_reads_the_fixed_type_segment_and_matching_tenant(caplog):
+    import logging
+
+    pub = InMemoryPublisher()
+
+    async def lookup(tenant, job):
+        return ["u1"]
+
+    bridge = BusToRealtimeBridge(InMemoryBus().subscribe, pub, lookup)
+    ev = JobEvent(tenant_id="t1", job_id="j1", kind="progress", percent=1, detail={"secret": "S3CR3T"}).model_dump()
+    await bridge.handle("ai.t1.session.job.transcript", ev)  # `job` is a session id here
+    await bridge.handle("ai.job.audit.connector", ev)  # `job` is a tenant here
+    assert pub.messages == [] and bridge.dropped_events == 0
+    with caplog.at_level(logging.DEBUG):
+        await bridge.handle("ai.other.job.j1.progress", ev)  # payload says t1, subject says other
+    assert pub.messages == [] and bridge.dropped_events == 1
+    assert "S3CR3T" not in "\n".join(r.getMessage() for r in caplog.records)
+    await bridge.handle(job_subject("t.1", "j1", "progress"), {**ev, "tenant_id": "t.1"})  # dotted tenant matches encoded form
+    assert len(pub.messages) == 1

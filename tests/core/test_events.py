@@ -6,8 +6,10 @@ import pytest
 from aiplane.core.events import (
     audit_subject,
     channel,
+    encode_id,
     job_subject,
     session_subject,
+    subject_parts,
     user_channel,
 )
 
@@ -36,7 +38,7 @@ def test_hostile_and_random_ids_give_clean_distinct_parts():
     out = {}
     for s in inputs:
         part = _part(s)
-        assert 1 <= len(part) <= 80 and part.isascii() and part.isprintable()
+        assert 1 <= len(part) <= 78 and part.isascii() and part.isprintable()
         assert not RESERVED & set(part)
         assert part not in out, "collision"
         out[part] = s
@@ -61,15 +63,40 @@ def test_a_part_starting_with_tilde_is_always_rehashed():
     assert _part(enc) != enc  # without the `~` check an encoded part would pass through unchanged
 
 
-def test_length_limit_is_80():
-    assert _part("x" * 80) == "x" * 80
-    assert _part("x" * 81).startswith("~")
+def test_length_limit_is_78():
+    assert _part("x" * 78) == "x" * 78
+    assert _part("x" * 79).startswith("~")
+
+
+def _every_name(x: str) -> list[str]:
+    return [
+        channel("ephemeral", x, x, x), channel("ephemeral", x, x), channel("durable", x, x, x), channel("durable", x, x),
+        user_channel(x, x), session_subject(x, x, x), job_subject(x, x, x), audit_subject(x, x),
+    ]
 
 
 def test_worst_case_names_fit_255():
-    worst = "é" * 300
-    assert len(channel("ephemeral", worst, worst, worst)) <= 255
-    assert len(user_channel(worst, worst)) <= 255
+    for x in ["x" * 78, "x" * 79, "é" * 300]:
+        assert all(len(n) <= 255 for n in _every_name(x))
+    assert len(channel("ephemeral", "x" * 78, "x" * 78, "x" * 78)) == 254
+
+
+def test_channel_namespace_is_closed():
+    with pytest.raises(ValueError):
+        channel("other", "t", "s")
+
+
+def test_empty_suffix_is_refused_but_none_is_fine():
+    with pytest.raises(ValueError):
+        channel("durable", "t", "s", "")
+    assert channel("durable", "t", "s", None) == "durable:t.session.s"
+
+
+def test_subject_parts_reads_only_the_fixed_positions():
+    assert subject_parts(job_subject("a.b", "j", "k")) == (encode_id("a.b"), "job")
+    assert subject_parts("ai.t.session.job.transcript") == ("t", "session")
+    assert subject_parts("ai.job.audit.connector") == ("job", "audit")
+    assert subject_parts("x.t.job.j.k") is None and subject_parts("ai.t") is None
 
 
 @pytest.mark.parametrize("fn", [
@@ -84,7 +111,7 @@ def test_empty_id_is_refused_without_naming_it(fn):
 
 NASTY = [
     "user", "session", "audit", "job", "transcript", "a.b", "a:b", "*", ">", "#", "~", "a b", "é", "日本",
-    "x" * 80, "x" * 81, "user.u1", "session.s1", "u1.user", "durable:t.user", "~x",
+    "x" * 78, "x" * 79, "user.u1", "session.s1", "u1.user", "durable:t.user", "~x",
 ]
 
 

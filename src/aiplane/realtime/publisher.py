@@ -15,7 +15,14 @@ from typing import Any, Protocol
 
 import httpx
 
-from ..core.events import DURABLE_NS, EPHEMERAL_NS, channel, user_channel
+from ..core.events import (
+    DURABLE_NS,
+    EPHEMERAL_NS,
+    channel,
+    encode_id,
+    subject_parts,
+    user_channel,
+)
 from ..core.models import Envelope, JobEvent
 
 log = logging.getLogger(__name__)
@@ -173,6 +180,7 @@ class BusToRealtimeBridge:
         self._publisher = publisher
         self._lookup = user_lookup
         self.failed_notifications = 0
+        self.dropped_events = 0  # tenant in the payload differs from the subject's
 
     async def start(self, prefix: str = "ai.") -> None:
         result = self._subscribe(prefix, self.handle)
@@ -180,7 +188,8 @@ class BusToRealtimeBridge:
             await result
 
     async def handle(self, subject: str, payload: dict[str, Any]) -> None:
-        if ".job." not in subject:
+        parts = subject_parts(subject)
+        if parts is None or parts[1] != "job":
             return
         if "kind" not in payload:
             return  # other job messages, such as pack.outlined, are not progress events
@@ -188,6 +197,10 @@ class BusToRealtimeBridge:
             event = JobEvent.model_validate(payload)
         except ValueError:
             log.warning("ignoring malformed job event on %s", subject)
+            return
+        if encode_id(event.tenant_id) != parts[0]:
+            self.dropped_events += 1
+            log.warning("dropping a job event whose tenant differs from its subject")
             return
         body = {
             "job_id": event.job_id,

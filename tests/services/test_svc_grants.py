@@ -13,7 +13,7 @@ from support.pg import ensure_login_roles
 from aiplane.connectors.pgstores import PostgresApprovalStore
 from aiplane.core.models import Block, DocumentTree, Section
 from aiplane.genflow.pgstore import PostgresTreeStore
-from aiplane.retrieval.sources.pgstore import PostgresStagingStore
+from aiplane.retrieval.sources.pgstore import PostgresSourceStore, PostgresStagingStore
 from aiplane.retrieval.sources.staging_blobs import (
     BlobStagingStore,
     InMemoryStagingBlobs,
@@ -321,3 +321,27 @@ async def test_store_level_parse_as_the_parse_role(parse_world):
     assert await trees.parsed_ref("t1", "d9", "other") is None
     await trees.put("t1", "d9", tree, parse_key="k2", parsed_ref={"doc_id": "d9", "v": 2})  # the upsert
     assert await trees.parsed_ref("t1", "d9", "k2") == {"doc_id": "d9", "v": 2}
+
+
+async def test_source_tenants_are_written_by_job_and_worker_and_listed_by_worker(database):
+    from aiplane.retrieval.sources.models import RegisteredSource, SourceRef
+
+    src = RegisteredSource(source_id="s-tenants", tenant_id="t-grants", registered_by="u",
+                           ref=SourceRef(kind="link", uri="https://example.test/x"))
+    await PostgresSourceStore(make_conninfo(database, user="aiplane_job")).put_source(src)
+    worker = PostgresSourceStore(make_conninfo(database, user="aiplane_worker"))
+    assert await worker.update_source(src.model_copy(update={"status": "degraded"})) is True
+    assert "t-grants" in await worker.list_tenants()
+
+
+@pytest.mark.parametrize("role", ["aiplane_job", "aiplane_retrieval", "aiplane_chat", "aiplane_parse"])
+def test_only_the_worker_may_list_source_tenants(database, role):
+    with connect_as(database, role) as conn:
+        assert denied(conn, "SELECT tenant_id FROM ai_source_tenants")
+
+
+def test_job_may_insert_but_not_update_or_delete_source_tenants(database):
+    with connect_as(database, "aiplane_job") as conn:
+        conn.execute("INSERT INTO ai_source_tenants (tenant_id) VALUES ('t-job') ON CONFLICT DO NOTHING")
+        assert denied(conn, "UPDATE ai_source_tenants SET tenant_id = 'x'")
+        assert denied(conn, "DELETE FROM ai_source_tenants")

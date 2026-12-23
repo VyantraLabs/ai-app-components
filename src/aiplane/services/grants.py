@@ -36,6 +36,7 @@ ROLE_GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "ai_manifest_approvals": _READ,
         "ai_segments": _READ,  # the transcript route
         "ai_excluded_spans": _READ,
+        "ai_source_tenants": ("INSERT",),  # put_source records the tenant; the table has no RLS, so no SELECT
     },
     "aiplane_worker": {
         **{t: _WRITE for t in _CHUNKS},
@@ -45,6 +46,7 @@ ROLE_GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "ai_sources": _WRITE,
         "ai_source_items": _WRITE,
         "ai_source_staging": _WRITE,
+        "ai_source_tenants": ("SELECT", "INSERT"),  # the orphan sweep lists tenants
         "ai_segments": _READ,
         **_CONNECTOR_TABLES,
         # the scheduled MCP drift check blocks an approval; it cannot create or re-pin one

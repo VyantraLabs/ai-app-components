@@ -32,7 +32,7 @@ Two types take back excluded speech (see `docs/SPEECH.md`), and clients must hon
 - `RealtimeTokenIssuer(secret, ttl_s=900, clock, policy, sessions=...)`: `connection_token(identity)` (HS256, `sub`, `iat`, `exp`),
   `await allowed_channels(identity, session_id)`, `await subscription_token(identity, channel, session_id=None)`
   (claims `sub`, `channel`, `iat`, `exp`; `PermissionError` outside tenant, policy or session membership). The host's login or
-  host's session-join endpoint calls these and returns tokens plus the channel list. Every id in a channel name or bus subject goes through `core.events`: an id of 1 to 80 printable ASCII characters without `. : * > #` that does not start with `~` is kept; any other becomes `~` plus 32 base32 characters of its SHA-256 (one-way; an empty id raises `ValueError`). `sub` stays the raw user id; the `channel` claim equals `user_channel`/`channel`. Hosts and clients never build names by hand.
+  host's session-join endpoint calls these and returns tokens plus the channel list. Every id in a channel name or bus subject goes through `core.events`: an id of 1 to 78 printable ASCII characters without `. : * > #` that does not start with `~` is kept; any other becomes `~` plus 32 base32 characters of its SHA-256 (one-way; an empty id raises `ValueError`). `sub` stays the raw user id; the `channel` claim equals `user_channel`/`channel`. Hosts and clients never build names by hand.
 - `RealtimePublisher(api_url, api_key, transport=None)`: `publish`, `publish_durable`, `publish_ephemeral`,
   `notify_user`. Each publish wraps the payload in an `Envelope`, sends `POST {api_url}/api/publish` with the
   `X-API-Key` header and a per-call `idempotency_key` reused on retries. Retries (3 attempts, 0.2s then 0.4s backoff,

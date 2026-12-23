@@ -17,6 +17,7 @@ from typing import Any
 from ..core import correlation
 from ..core.access import NotSessionMember, require_member
 from ..core.config import FactAnswer, PlatformConfig
+from ..core.events import DURABLE_NS, EPHEMERAL_NS
 from ..core.models import (
     Identity,
     JobRequest,
@@ -85,7 +86,7 @@ class AgentDeps:
     answer_max_tokens: int = 1024
 
 
-def realtime_publish(publisher: Any, suffix_class: str = "durable") -> Publish:
+def realtime_publish(publisher: Any, suffix_class: str = DURABLE_NS) -> Publish:
     """Adapt a RealtimePublisher: tenant and session ids are read from the payload. The `user`
     suffix goes to the channel of `payload["user_id"]` alone."""
 
@@ -93,7 +94,7 @@ def realtime_publish(publisher: Any, suffix_class: str = "durable") -> Publish:
         if suffix == "user":
             await publisher.notify_user(payload["tenant_id"], payload["user_id"], type, payload)
             return
-        send = publisher.publish_ephemeral if suffix_class == "ephemeral" else publisher.publish_durable
+        send = publisher.publish_ephemeral if suffix_class == EPHEMERAL_NS else publisher.publish_durable
         await send(payload["tenant_id"], payload["session_id"], suffix, type, payload)
 
     return publish

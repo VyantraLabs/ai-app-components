@@ -25,7 +25,7 @@ EPHEMERAL_NS = "ephemeral"
 def _safe(part: str) -> str:
     """Make one id fit a subject or channel segment. Names are one-way: there is no decoder.
 
-    A part of 1..80 printable ASCII characters with none of `. : * > #` that does not start
+    A part of 1..78 printable ASCII characters with none of `. : * > #` that does not start
     with `~` is kept. Any other part becomes `~` plus the first 32 characters of the lowercase,
     unpadded base32 of the SHA-256 of its UTF-8 bytes. An empty part raises ValueError.
     Hosts and clients never build names by hand; they ask this module.
@@ -34,13 +34,22 @@ def _safe(part: str) -> str:
     if not part:
         raise ValueError("an empty id cannot name a subject or channel")
     if (
-        len(part) <= 80
+        len(part) <= 78
         and all("!" <= c <= "~" and c not in ".:*>#" for c in part)
         and part[0] != "~"
     ):
         return part
     digest = hashlib.sha256(part.encode("utf-8", "surrogatepass")).digest()
     return "~" + base64.b32encode(digest).decode().lower()[:32]
+
+
+encode_id = _safe  # public name for callers that compare against an encoded segment
+
+
+def subject_parts(subject: str) -> tuple[str, str] | None:
+    """(encoded tenant segment, type segment) of a bus subject, or None when it is not `ai.{t}.{type}...`."""
+    parts = subject.split(".")
+    return (parts[1], parts[2]) if len(parts) >= 4 and parts[0] == "ai" else None
 
 
 def job_subject(tenant_id: str, job_id: str, kind: str) -> str:
@@ -56,8 +65,10 @@ def audit_subject(tenant_id: str, kind: str) -> str:
 
 
 def channel(namespace: str, tenant_id: str, session_id: str, suffix: str | None = None) -> str:
+    if namespace not in (DURABLE_NS, EPHEMERAL_NS):
+        raise ValueError("unknown channel namespace")
     base = f"{namespace}:{_safe(tenant_id)}.session.{_safe(session_id)}"
-    return f"{base}.{_safe(suffix)}" if suffix else base
+    return f"{base}.{_safe(suffix)}" if suffix is not None else base
 
 
 def user_channel(tenant_id: str, user_id: str) -> str:

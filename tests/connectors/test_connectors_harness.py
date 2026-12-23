@@ -20,6 +20,7 @@ from aiplane.connectors.errors import (
 )
 from aiplane.connectors.harness import BusAuditSink, DefaultConnectorHarness, args_hash
 from aiplane.core.bus import InMemoryBus
+from aiplane.core.events import audit_subject
 from aiplane.core.models import Identity
 
 SCHEMA = {"type": "object", "required": ["q"], "additionalProperties": False, "properties": {"q": {"type": "string"}}}
@@ -361,7 +362,7 @@ async def test_bus_audit_sink_subject_and_payload():
     await BusAuditSink(bus).record(AuditRecord(
         ts=1, tenant_id="a.b", user_id="u", connection_id=None, connector="", operation="", kind=None,
         args_hash="", outcome="denied"))
-    assert bus.published[-1][0].count(".") == 3  # a dotted tenant id is encoded, not split (T65)
+    assert bus.published[-1][0] == audit_subject("a.b", "connector")  # a dotted tenant id is encoded, not split (T65)
 
 
 async def test_include_raw_keyword_only():
