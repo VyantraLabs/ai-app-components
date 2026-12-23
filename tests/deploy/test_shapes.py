@@ -99,12 +99,12 @@ def test_a_shape_mentions_only_the_dependencies_it_uses(shape):
     _, _, uses = EXPECTED[shape]
     found = docs(shape)
     env, secrets, ports = env_names(found), secret_names(found), egress_ports(found)
-    for dependency in PORT:
+    for dependency, port in PORT.items():
         if dependency in uses:
             continue
         assert not [e for e in env if e.startswith(ENV_PREFIX[dependency])], dependency
         assert SECRET.get(dependency) not in secrets, dependency
-        assert PORT[dependency] not in ports, dependency
+        assert port not in ports, dependency
     if "postgres" not in uses:
         assert not [s for s in secrets if s.endswith("-db")]
 
