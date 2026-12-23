@@ -123,7 +123,7 @@ async def test_interim_is_ephemeral_only_and_final_is_stored_and_durable():
     h = await lt.start("s1", "en")
     await lt.run("t1", "s1", h)
     assert [m.channel for m in pub.messages] == [
-        "ephemeral:t1.s1.captions", "durable:t1.s1.transcript",
+        "ephemeral:t1.session.s1.captions", "durable:t1.session.s1.transcript",
     ]
     segs = await store.list("t1", "s1")
     assert len(segs) == 1 and segs[0].pass_ == "live" and segs[0].voice_group_id == "S0"

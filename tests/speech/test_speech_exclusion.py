@@ -44,10 +44,10 @@ async def test_a_late_span_takes_back_what_was_already_shown():
     assert [s.segment_id for s in taken] == [seg.segment_id]
     assert [(s.source, s.text) for s in await store.list("t1", "s1")] == [("excluded", "hey assistant")]
     (caption,) = sent(pub, "caption.retracted")
-    assert caption.channel == "ephemeral:t1.s1.captions"
+    assert caption.channel == "ephemeral:t1.session.s1.captions"
     assert caption.payload == {"start_ms": 1900, "end_ms": 2500}
     (retracted,) = sent(pub, "segment.retracted")
-    assert retracted.channel == "durable:t1.s1.transcript"
+    assert retracted.channel == "durable:t1.session.s1.transcript"
     assert retracted.payload["segment_id"] == seg.segment_id
     assert retracted.payload["text"] == "" and retracted.payload["source"] == "excluded"
     assert bus.published[-1] == ("ai.t1.session.s1.transcript", retracted.payload)

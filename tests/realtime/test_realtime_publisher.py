@@ -37,9 +37,9 @@ async def test_envelope_and_auth_header():
     req = seen[0]
     assert req.url.path == "/api/publish" and req.headers["X-API-Key"] == "key"
     body = json.loads(req.content)
-    assert body["channel"] == "durable:t1.s1.transcript"
+    assert body["channel"] == "durable:t1.session.s1.transcript"
     assert body["data"] == {
-        "channel": "durable:t1.s1.transcript", "type": "segment", "payload": {"text": "hi"}, "ts": 5.0,
+        "channel": "durable:t1.session.s1.transcript", "type": "segment", "payload": {"text": "hi"}, "ts": 5.0,
     }
 
 
@@ -47,7 +47,7 @@ async def test_ephemeral_and_user_channels():
     pub = InMemoryPublisher()
     await pub.publish_ephemeral("t1", "s1", "captions", "interim", {"t": "x"})
     await pub.notify_user("t1", "u1", "job.completed", {})
-    assert [m.channel for m in pub.messages] == ["ephemeral:t1.s1.captions", "durable:t1.user.u1"]
+    assert [m.channel for m in pub.messages] == ["ephemeral:t1.session.s1.captions", "durable:t1.user.u1"]
 
 
 async def test_retry_on_5xx_with_same_idempotency_key_and_backoff():
@@ -60,7 +60,7 @@ async def test_retry_on_5xx_with_same_idempotency_key_and_backoff():
         return httpx.Response(200, json={"result": {}})
 
     pub, sleeps = make(handler)
-    await pub.publish("durable:t1.s1.chat", "m", {})
+    await pub.publish("durable:t1.session.s1.chat", "m", {})
     assert len(keys) == 3 and len(set(keys)) == 1
     assert sleeps == [0.2, 0.4]
 
@@ -68,7 +68,7 @@ async def test_retry_on_5xx_with_same_idempotency_key_and_backoff():
 async def test_gives_up_after_three_attempts():
     pub, _ = make(lambda r: httpx.Response(500))
     with pytest.raises(PublishError):
-        await pub.publish("durable:t1.s1.chat", "m", {})
+        await pub.publish("durable:t1.session.s1.chat", "m", {})
 
 
 async def test_4xx_and_permanent_body_errors_do_not_retry():
@@ -186,10 +186,10 @@ async def test_history_remove_body_header_and_fake():
     pub, _ = make(handler)
     await pub.clear_history("t1", "s1", "transcript")
     assert seen[0].url.path == "/api/history_remove" and seen[0].headers["X-API-Key"] == "key"
-    assert json.loads(seen[0].content) == {"channel": "durable:t1.s1.transcript"}
+    assert json.loads(seen[0].content) == {"channel": "durable:t1.session.s1.transcript"}
     fake = InMemoryPublisher()
     await fake.clear_history("t1", "s1", "transcript")
-    assert fake.history_removed == ["durable:t1.s1.transcript"] and fake.messages == []
+    assert fake.history_removed == ["durable:t1.session.s1.transcript"] and fake.messages == []
 
 
 async def test_history_remove_retries_then_fails_and_reports_error_objects():

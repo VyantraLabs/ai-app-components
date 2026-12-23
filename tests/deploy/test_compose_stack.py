@@ -156,9 +156,9 @@ async def test_code_publish_paths_reach_their_subscribers(publisher):
     ids = {"tenant_id": t, "session_id": s}
     send = realtime_publish(publisher)
     calls = {
-        f"ephemeral:{t}.{s}.captions": lambda: publisher.publish_ephemeral(t, s, "captions", "caption.interim", {}),
-        f"durable:{t}.{s}.transcript": lambda: publisher.publish_durable(t, s, "transcript", "segment", {}),
-        f"durable:{t}.{s}.insights": lambda: send("insights", "insight.live", ids),
+        f"ephemeral:{t}.session.{s}.captions": lambda: publisher.publish_ephemeral(t, s, "captions", "caption.interim", {}),
+        f"durable:{t}.session.{s}.transcript": lambda: publisher.publish_durable(t, s, "transcript", "segment", {}),
+        f"durable:{t}.session.{s}.insights": lambda: send("insights", "insight.live", ids),
         f"durable:{t}.user.{u}": lambda: send("user", "chat.message", {**ids, "user_id": u}),
     }
     async with connected(identity) as client:
@@ -181,10 +181,10 @@ async def test_clients_get_only_what_their_token_allows(centrifugo):
     from websockets.exceptions import ConnectionClosed
 
     identity = someone(["member"])
-    own, other = (f"durable:{identity.tenant_id}.{identity.session_id}.{s}" for s in ("transcript", "slides"))
+    own, other = (f"durable:{identity.tenant_id}.session.{identity.session_id}.{s}" for s in ("transcript", "slides"))
     token = await issuer().subscription_token(identity, own)
     async with connected(identity) as client:
-        for channel in (own, f"ephemeral:{identity.tenant_id}.{identity.session_id}.captions"):
+        for channel in (own, f"ephemeral:{identity.tenant_id}.session.{identity.session_id}.captions"):
             reply = await client.command("subscribe", channel=channel)
             assert reply["error"]["code"] == PERMISSION_DENIED, reply
         await subscribe(client, identity, own)
@@ -210,7 +210,7 @@ async def test_connecting_without_a_token_is_refused(centrifugo):
 @pytest.mark.integration
 async def test_durable_channel_recovers_what_was_published_while_disconnected(publisher):
     identity = someone(["member"])
-    channel = f"durable:{identity.tenant_id}.{identity.session_id}.transcript"
+    channel = f"durable:{identity.tenant_id}.session.{identity.session_id}.transcript"
     async with connected(identity) as client:
         position = await subscribe(client, identity, channel)
     for n in (1, 2):
@@ -244,7 +244,7 @@ async def test_email_style_non_ascii_and_long_user_ids_get_session_and_user_chan
 @pytest.mark.integration
 async def test_history_remove_empties_a_durable_channels_history(publisher):
     identity = someone(["member"])
-    channel = f"durable:{identity.tenant_id}.{identity.session_id}.transcript"
+    channel = f"durable:{identity.tenant_id}.session.{identity.session_id}.transcript"
     await publisher.publish(channel, "segment", {"n": 1})
     await publisher.history_remove(channel)
     async with connected(identity) as client:

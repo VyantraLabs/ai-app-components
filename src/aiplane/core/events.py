@@ -1,8 +1,13 @@
 """Subject and channel naming. One place, so every component agrees.
 
+Every name has a FIXED TYPE SEGMENT right after the tenant, so a user name and a session name
+never collide whatever the ids are (ids cannot contain the separator or fake the segment).
+
 Bus subjects (NATS or any EventBus):   ai.{tenant}.job.{job_id}.{kind}
                                        ai.{tenant}.session.{session_id}.{stream}
-Client channels (Centrifugo):          {namespace}:{tenant}.{session_id}[.{suffix}]
+                                       ai.{tenant}.audit.{kind}
+Client channels (Centrifugo):          {namespace}:{tenant}.session.{session_id}[.{suffix}]
+                                       durable:{tenant}.user.{user_id}
 
 Namespaces and their delivery class:
     durable   - history and recovery on (transcript, chat, insights, jobs)
@@ -46,8 +51,12 @@ def session_subject(tenant_id: str, session_id: str, stream: str) -> str:
     return f"ai.{_safe(tenant_id)}.session.{_safe(session_id)}.{_safe(stream)}"
 
 
+def audit_subject(tenant_id: str, kind: str) -> str:
+    return f"ai.{_safe(tenant_id)}.audit.{_safe(kind)}"
+
+
 def channel(namespace: str, tenant_id: str, session_id: str, suffix: str | None = None) -> str:
-    base = f"{namespace}:{_safe(tenant_id)}.{_safe(session_id)}"
+    base = f"{namespace}:{_safe(tenant_id)}.session.{_safe(session_id)}"
     return f"{base}.{_safe(suffix)}" if suffix else base
 
 
