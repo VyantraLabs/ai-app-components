@@ -32,6 +32,10 @@ _MERGE = (
 _SELECT_ITEM = "SELECT item_key, doc_id, etag, principals, item, pending_at FROM ai_source_items"
 
 
+async def _note_tenant(conn: Any, tenant_id: str) -> None:
+    await conn.execute("INSERT INTO ai_source_tenants (tenant_id) VALUES (%s) ON CONFLICT DO NOTHING", (tenant_id,))
+
+
 class PostgresSourceStore:
     """`connection_factory` returns an async context manager yielding a psycopg AsyncConnection
     (for example `pool.connection`). Without it, one connection is opened per operation."""
@@ -64,6 +68,7 @@ class PostgresSourceStore:
 
     async def put_source(self, source: RegisteredSource) -> None:
         async with self._tx(source.tenant_id) as conn:
+            await _note_tenant(conn, source.tenant_id)
             await conn.execute(
                 "INSERT INTO ai_sources (tenant_id, source_id, ref, registered_by, cursor, frozen_at,"
                 " last_sync_at, schedule_assigned, status) VALUES (%(tenant_id)s, %(source_id)s, %(ref)s,"
@@ -85,6 +90,8 @@ class PostgresSourceStore:
                 " AND (%(owner)s::text IS NULL OR sync_owner = %(owner)s)",
                 {**_params(source), "owner": owner},
             )
+            if cur.rowcount > 0:
+                await _note_tenant(conn, source.tenant_id)
         return cur.rowcount > 0
 
     async def mark_removing(self, tenant_id: str, source_id: str) -> None:
@@ -107,6 +114,11 @@ class PostgresSourceStore:
             cur = await conn.execute(_SELECT_SOURCE + " WHERE tenant_id = %s ORDER BY source_id", (tenant_id,))
             rows = await cur.fetchall()
         return [_source(r) for r in rows]
+
+    async def list_tenants(self) -> list[str]:
+        async with self._connection() as conn:
+            cur = await conn.execute("SELECT tenant_id FROM ai_source_tenants ORDER BY tenant_id")
+            return [r[0] for r in await cur.fetchall()]
 
     async def delete_source(self, tenant_id: str, source_id: str) -> None:
         async with self._tx(tenant_id) as conn:

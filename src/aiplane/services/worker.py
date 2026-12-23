@@ -23,6 +23,11 @@ from ..genflow.policies import (
     INTERACTIVE_QUEUE,
     PARSE_QUEUE,
 )
+from ..genflow.source_sweep import (
+    SourceSweepWorkflow,
+    ensure_sweep_schedule,
+    source_sweep_activities,
+)
 from ..genflow.source_sync import SourceSyncWorkflow, source_sync_activities
 from ..genflow.worker import build_workers
 from . import compose
@@ -69,14 +74,15 @@ def source_sync(
     documents: DocumentSource, identity_map: IdentityMap, staging: SyncStagingStore | None = None,
     concurrency: int = 4,
 ) -> tuple[list[type], list[Callable[..., Any]]]:
-    """Workflows and activities the ingest queue adds for scheduled source sync; none without connectors.
+    """Workflows and activities the ingest queue adds for scheduled source sync and the orphan sweep; none without connectors.
     The parse step is not here: it runs on the parse queue and needs no connectors."""
     if harness is None:
         return [], []
     from ..wiring import SourceServiceSyncer, build_source_service
 
     service = build_source_service(harness.scheduled_view(), store, retrieval, documents, identity_map, staging)
-    return [SourceSyncWorkflow], source_sync_activities(SourceServiceSyncer(service, store), concurrency)
+    syncer = SourceServiceSyncer(service, store)
+    return [SourceSyncWorkflow, SourceSweepWorkflow], [*source_sync_activities(syncer, concurrency), *source_sweep_activities(syncer)]
 
 
 def _build_source_sync(res: Resources, deps: GenflowDeps) -> tuple[list[type], list[Callable[..., Any]]]:
@@ -142,6 +148,8 @@ async def build(settings: Settings, pool: str, *, temporal: Client | None = None
         workflows, activities = [], []
         if INGEST_QUEUE in POOLS[pool]:
             workflows, activities = _build_source_sync(res, deps)
+            if SourceSweepWorkflow in workflows:  # every ingest worker does this: create-or-update by one id
+                await ensure_sweep_schedule(client)
         grace = graceful_shutdown_timeout(settings, pool)
         workers = []
         if queues := tuple(q for q in POOLS[pool] if q != PARSE_QUEUE):

@@ -352,6 +352,10 @@ async def ensure_schedule(client: Client, tenant_id: str, source_id: str, interv
         spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=timedelta(seconds=interval_s))]),
         policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP),
     )
+    await upsert_schedule(client, sid, schedule)
+
+
+async def upsert_schedule(client: Client, sid: str, schedule: Schedule) -> None:
     try:
         await client.create_schedule(sid, schedule)
     except ScheduleAlreadyRunningError:
