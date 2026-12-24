@@ -239,7 +239,7 @@ async def test_http_session_audience_asks_with_tenant_and_the_header():
     assert await a.current("t 1", "s/1") is None  # the wire carries no live state
 
 
-@pytest.mark.parametrize("tenant,session", [("", "s"), ("t", "")])
+@pytest.mark.parametrize("tenant,session", [("", "s"), ("t", ""), ("acme", "."), ("acme", ".."), ("..", ".."), (".", "s")])
 async def test_http_session_audience_refuses_a_missing_id_without_asking(tenant, session):
     def handler(req):
         raise AssertionError("the host must not be asked")
@@ -270,15 +270,28 @@ async def test_http_session_audience_empty_list_stays_empty():
     httpx.Response(200, json=audience_body(session="other-session")),
 ])
 async def test_http_session_audience_fails_closed_on_anything_else(response):
-    with pytest.raises(Exception) as caught:
+    with pytest.raises((httpx.HTTPStatusError, ValueError)):
         await audience_adapter(lambda req: response).audience("t", "s")
-    assert not isinstance(caught.value, KeyError)
 
 
-async def test_http_session_audience_times_out_as_an_error_with_no_secret():
+@pytest.mark.parametrize("response", [None, httpx.Response(500, text="sekret-value")])
+async def test_http_session_audience_errors_leak_no_secret(response, caplog):
     def handler(req):
-        raise httpx.ReadTimeout("slow", request=req)
+        if response is None:
+            raise httpx.ReadTimeout("slow", request=req)
+        return response
 
-    with pytest.raises(httpx.ReadTimeout) as caught:
-        await audience_adapter(handler).audience("t", "s")
-    assert "s" != str(caught.value) and "x-key" not in str(caught.value)
+    a = mk(H.HttpSessionContext, handler, auth_header=("x-key", "sekret-value"))
+    with pytest.raises((httpx.ReadTimeout, httpx.HTTPStatusError)) as caught:
+        await a.audience("t", "s")
+    assert "sekret-value" not in str(caught.value) and "sekret-value" not in caplog.text
+
+
+@pytest.mark.parametrize("cls", [
+    H.HttpTokenVerifier, H.HttpPrincipalResolver, H.HttpDocumentSource,
+    H.HttpResultSink, H.HttpNotificationSink, H.HttpSessionContext,
+])
+def test_http_adapters_refuse_credentials_in_base_url(cls):
+    with pytest.raises(ValueError) as caught:
+        cls("https://u:secret@h")
+    assert "secret" not in str(caught.value)

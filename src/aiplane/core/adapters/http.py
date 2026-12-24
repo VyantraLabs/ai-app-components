@@ -38,6 +38,8 @@ class _HttpBase:
         timeout_s: float = 15.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
+        if httpx.URL(base_url).userinfo:  # a credential in the URL would surface in httpx error text
+            raise ValueError("base_url must not carry credentials; use auth_header")
         self._base = base_url.rstrip("/")
         headers = {auth_header[0]: auth_header[1]} if auth_header else {}
         self._client = httpx.AsyncClient(timeout=timeout_s, headers=headers, transport=transport)
@@ -109,8 +111,9 @@ class HttpSessionContext(_HttpBase):
         return None  # the wire has no live state; chat answers "session_context" questions as ungrounded
 
     async def audience(self, tenant_id: str, session_id: str) -> list[str]:
-        if not tenant_id or not session_id:
+        if not tenant_id or not session_id or {tenant_id, session_id} & {".", ".."}:  # dot segments get collapsed by the URL layer
             return []
+        # shortcut: unbounded response body, cap it when a host is not trusted
         r = await self._client.get(f"{self._base}/sessions/{_q(tenant_id)}/{_q(session_id)}/audience")
         if r.status_code == 404:
             return []
