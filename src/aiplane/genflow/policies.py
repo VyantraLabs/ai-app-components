@@ -33,6 +33,8 @@ NON_RETRYABLE_ERROR_TYPES = [
 MODEL_MAX_ATTEMPTS = 6
 BACKOFF = 2.0
 HEARTBEAT_INTERVAL_S = 5.0
+# A killed worker is noticed after this long, instead of at the start-to-close timeout (5 minutes).
+MODEL_HEARTBEAT_TIMEOUT = timedelta(seconds=15)
 
 
 def event_job_id(workflow_id: str) -> str:
@@ -64,6 +66,7 @@ def model_opts() -> dict[str, Any]:
     """Activity options for model-calling activities."""
     return {
         "start_to_close_timeout": timedelta(minutes=5),
+        "heartbeat_timeout": MODEL_HEARTBEAT_TIMEOUT,
         "retry_policy": _retry(MODEL_MAX_ATTEMPTS),
     }
 
@@ -166,6 +169,7 @@ def waiting_opts(wait_deadline_s: int) -> dict[str, Any]:
     return {
         "start_to_close_timeout": timedelta(minutes=5),
         "schedule_to_close_timeout": timedelta(seconds=wait_deadline_s),
+        "heartbeat_timeout": MODEL_HEARTBEAT_TIMEOUT,
         "retry_policy": RetryPolicy(
             initial_interval=timedelta(seconds=15),
             backoff_coefficient=BACKOFF,

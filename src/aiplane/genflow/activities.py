@@ -166,6 +166,12 @@ async def _heartbeating(work: Awaitable[T], detail: str) -> T:
     return task.result()
 
 
+async def _model_call(*args: Any, **kwargs: Any) -> CallResult:
+    """A model call can wait minutes on a slow gateway; heartbeating tells Temporal the worker is alive,
+    so a killed one is noticed at once. The detail carries no prompt or reply."""
+    return await _heartbeating(structured_call(*args, **kwargs), "model_call")
+
+
 def _non_retryable(msg: str, type_: str) -> ApplicationError:
     return ApplicationError(msg, type=type_, non_retryable=True)
 
@@ -403,7 +409,7 @@ class GenflowActivities:
             raise _non_retryable(f"section {section_id!r} not in document {doc_id!r}", "NonRetryable")
         passages = _section_passages(tree, section)
         slot, _ = evidence_slot(passages, priority=1)
-        result = await structured_call(
+        result = await _model_call(
             self.deps,
             tenant_id=tenant_id,
             session_id=None,
@@ -460,7 +466,7 @@ class GenflowActivities:
                     )
         ev_slot, id_map = evidence_slot(passages, priority=1)
         outline_slot = Slot("outline", 2, outline, trim="drop_last", header="Document outline:")
-        result = await structured_call(
+        result = await _model_call(
             self.deps,
             tenant_id=tenant_id,
             session_id=session_id,
@@ -622,7 +628,7 @@ class GenflowActivities:
         system = self._config_lookup(cfg.prompt, atype.prompt_ref)
         if persona is not None:
             system = f"{persona.system_prompt}\n\n{system}"
-        result = await structured_call(
+        result = await _model_call(
             self.deps,
             tenant_id=tenant_id,
             session_id=session_id,
@@ -747,7 +753,7 @@ class GenflowActivities:
                     return f"text must be a JSON list of exactly {n} strings"
                 return None
 
-            result = await structured_call(
+            result = await _model_call(
                 self.deps,
                 tenant_id=tenant_id,
                 session_id=artifact.session_id,
@@ -822,7 +828,7 @@ class GenflowActivities:
             missing = "no_transcript" if transcript else "no_evidence"
             return {**base, **empty, "citation_ids": [], "citations": [], missing: True}
         ev_slot, id_map = evidence_slot(passages, priority=1)
-        result = await structured_call(
+        result = await _model_call(
             self.deps,
             tenant_id=tenant_id,
             session_id=session_id,
