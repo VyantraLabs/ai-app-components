@@ -58,6 +58,7 @@ class ChatConfig(BaseModel):
     other_tenant: str = "globex"
     other_user: str = "carol"
     session: str = "s-acme"                 # tenant a: the authorised and the unauthorised user are members, the other tenant's user is not
+    other_tenant_session: str = "s-globex"  # tenant b's session: only the other tenant's user is a member
     empty_session: str | None = "s-empty"   # exists, nobody in it
     unknown_session: str = "s-unknown"      # the host does not know it
     broken_session: str | None = "s-broken"   # the host's audience lookup fails with a 5xx; None: the host has none
