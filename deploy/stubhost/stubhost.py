@@ -171,7 +171,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(200, self._cache[key], DOCUMENTS[key][1])
         if parts[0] == "sessions" and len(parts) == 4 and parts[3] == "audience":
             members = SESSIONS.get((parts[1], parts[2]))
-            return self._reply(404, {}) if members is None else self._reply(200, {"audience": members})
+            if members is None:
+                return self._reply(404, {})
+            return self._reply(200, {"tenant_id": parts[1], "session_id": parts[2], "audience": members})
         if parts[0] == "seen":
             return self._reply(200, {"artifacts": self.artifacts, "notifications": self.notifications,
                                      "chat_requests": self.chat_requests})

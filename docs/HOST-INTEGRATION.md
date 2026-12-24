@@ -21,6 +21,9 @@ aiplane never touches host code or host tables directly. A host application is r
 | DocumentSource | `GET {base}/documents/{tenant_id}/{doc_id}` | `{"filename", "media_type", "collection_id", "acl_principals", "metadata", "download_url"}`; bytes are then fetched with `GET download_url` (absolute, or relative to base); 404 means not found |
 | ResultSink | `POST {base}/artifacts` | `Artifact` JSON, any 2xx |
 | NotificationSink | `POST {base}/notifications` | `JobEvent` JSON, any 2xx |
+| SessionAudience (`session_context`) | `GET {base}/sessions/{tenant_id}/{session_id}/audience` | `{"tenant_id", "session_id", "audience": ["user id", ...]}`, the two ids echoing the request; 404 means unknown session |
+
+The `session_context` adapter `http` fails closed: 404, an empty list, an empty id, a response whose echoed ids differ from the request or whose list holds anything but non-empty strings all give no audience (or an error), so the session is refused (403) or the API answers 503; membership is read on every check, never cached. It has no live state: `current()` returns nothing. A host that needs one writes a `plugin`.
 
 ## sqlmap mappings
 
@@ -97,7 +100,7 @@ A host that issues realtime tokens must build the policy from the configuration:
 
 ## Session context and audience
 
-A `session_context` entry (`adapter: plugin`) gives aiplane the session's current state and its audience. See `docs/PACKS.md`. The class needs both `current` and `audience`. It is optional only for hosts that never use a `session_id`: without it, every job or chat turn that names a session is refused, no session channel is issued and live insights are skipped.
+A `session_context` entry (`adapter: http`, contract above, or `adapter: plugin`) gives aiplane the session's current state and its audience. See `docs/PACKS.md`. The class needs both `current` and `audience`. It is optional only for hosts that never use a `session_id`: without it, every job or chat turn that names a session is refused, no session channel is issued and live insights are skipped.
 
 `audience(tenant_id, session_id) -> list[str]` (`aiplane.core.ports.SessionAudience`) returns user ids as the `PrincipalResolver` knows them. Your obligations:
 

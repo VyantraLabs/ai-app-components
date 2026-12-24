@@ -34,8 +34,9 @@ available on this kernel, so `ingest.py` parses markdown in-process; markdown on
 | `shape-g.sh sandbox`, `sandbox_check.py` | the parse pod's sandbox report, the hostile pptx through `pack_ingest` (item fails with `ParseLimitExceeded`), pod stays Ready, next document parses |
 | `shape-g.sh netpol`, `netpol_check.py` | listed destinations connect, unlisted time out, a pod no policy selects reaches both (control) |
 
-`hostports-session.yaml`: aiplane has NO HTTP adapter for the `session_context` port. E and G pin the audience with
-`aiplane.agents:StaticSessionContext` (alice, bob = the stub's session `s-acme`). This is a gap, not a solution.
+`hostports-session.yaml`: the `session_context` port uses the `http` adapter against the stub's
+`/sessions/{tenant}/{session}/audience` (alice, bob in `s-acme`); `StaticSessionContext` stays as the commented alternative.
+Not yet re-run on a cluster after this change.
 The job API cannot register an `upload` source (422) and link/connector sources need https and public IPs (`connectors/egress.py`), so
 a source sync against the in-cluster stub cannot be started through the API: `staging_check.py` registers the source rows itself.
 Local-only resource lowering lives in `shapes/local.yaml` (worker-parse request 500m/1Gi, the three slim workers 100m/256Mi; limits unchanged).

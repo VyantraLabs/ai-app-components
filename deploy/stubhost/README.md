@@ -16,7 +16,7 @@ Build (the Dockerfile is multi-arch; no image is built by the tests):
 | `POST /verify` `{"token"}` | `Identity` JSON, 401 for an unknown token |
 | `GET /principals/{tenant}/{user}` | `{"principals": ["user:<id>", "group:<g>", ...]}` |
 | `GET /documents/{tenant}/{doc}` | document metadata with `download_url` (`/files/{tenant}/{doc}`), 404 if unknown |
-| `GET /sessions/{tenant}/{session}/audience` | `{"audience": [user ids]}`; aiplane has no HTTP adapter for it (see below) |
+| `GET /sessions/{tenant}/{session}/audience` | `{"tenant_id", "session_id", "audience": [user ids]}`; read by aiplane's `session_context` `http` adapter |
 | `POST /artifacts`, `POST /notifications` | recorded, 200; read back with `GET /seen` (which also lists the last 50 `chat_requests`: model and the full prompt text, so a test can see what reached the gateway) |
 
 ## Dev tokens
@@ -42,7 +42,7 @@ Sessions: `s-acme` has audience alice and bob; `s-globex` has carol.
 
 ## Pointing aiplane at it
 
-`token_verifier` posts to `{base}/verify`, so its base is the service root. The other ports use the same root. aiplane has no HTTP `session_context` adapter, so the session audience is pinned with `StaticSessionContext` to the same members as `s-acme` (a test checks they agree). `<ns>` is the namespace the stub runs in.
+`token_verifier` posts to `{base}/verify`, so its base is the service root. The other ports use the same root. The `session_context` port uses the `http` adapter against the stub's audience endpoint (a contract test runs the real adapter against the stub). `<ns>` is the namespace the stub runs in.
 
     # --set-file files.platformConfig=config/default.yaml   (unchanged; the stub needs nothing in it)
     files:
@@ -52,10 +52,11 @@ Sessions: `s-acme` has audience alice and bob; `s-globex` has carol.
         document_source:    {adapter: http, base_url: "http://stubhost.<ns>.svc:8080"}
         result_sink:        {adapter: http, base_url: "http://stubhost.<ns>.svc:8080"}
         notification_sink:  {adapter: http, base_url: "http://stubhost.<ns>.svc:8080"}
-        session_context:    {adapter: plugin, class: "aiplane.agents:StaticSessionContext",
-                             options: {context: null, audience: [alice, bob]}}
+        session_context:    {adapter: http, base_url: "http://stubhost.<ns>.svc:8080"}
+        # fixed audience instead: {adapter: plugin, class: "aiplane.agents:StaticSessionContext",
+        #                          options: {context: null, audience: [alice, bob]}}  (bridge image needs the `agents` extra)
 
-Use tenant `acme` with `dev-alice` or `dev-bob` and session `s-acme` to see allowed against denied (`salaries` for bob). The bridge image needs the `agents` extra for `StaticSessionContext` (`docs/STAGING-RUNBOOK.md`, section 1). NetworkPolicy must allow the aiplane pods to reach port 8080 of the stub.
+Use tenant `acme` with `dev-alice` or `dev-bob` and session `s-acme` to see allowed against denied (`salaries` for bob). NetworkPolicy must allow the aiplane pods to reach port 8080 of the stub.
 
 ## Fake model gateway
 

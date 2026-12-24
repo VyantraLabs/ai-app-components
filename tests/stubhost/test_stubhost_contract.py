@@ -6,14 +6,15 @@ import json
 import threading
 import zipfile
 
+import httpx
 import pytest
 
-from aiplane.agents import StaticSessionContext
 from aiplane.core.adapters.http import (
     HttpDocumentSource,
     HttpNotificationSink,
     HttpPrincipalResolver,
     HttpResultSink,
+    HttpSessionContext,
     HttpTokenVerifier,
 )
 from aiplane.core.models import Artifact, JobEvent
@@ -84,15 +85,25 @@ async def test_sinks_accept_what_aiplane_sends(base):
     assert seen["artifacts"][-1]["artifact_id"] == "a1" and seen["notifications"][-1]["job_id"] == "j1"
 
 
-async def test_session_audience_matches_what_hostports_pins(base):
-    """aiplane has no HTTP session adapter: hostPorts pins StaticSessionContext to these members."""
-    import httpx
+async def test_session_audience_through_the_real_adapter(base):
+    context = HttpSessionContext(base, auth_header=AUTH)
+    assert await context.audience("acme", "s-acme") == ["alice", "bob"]
+    assert await context.audience("globex", "s-globex") == ["carol"]
+    assert set(await context.audience("acme", "s-acme")) <= {
+        t["user_id"] for t in stubhost.TOKENS.values() if t["tenant_id"] == "acme"
+    }
+    # unknown session, and another tenant's session name: both empty, so nobody is a member
+    assert await context.audience("acme", "nope") == []
+    assert await context.audience("acme", "s-globex") == []
+    assert await context.audience("globex", "s-acme") == []
+    await context.aclose()
 
-    async with httpx.AsyncClient(headers={AUTH[0]: AUTH[1]}) as client:
-        body = (await client.get(f"{base}/sessions/acme/s-acme/audience")).json()
-        assert (await client.get(f"{base}/sessions/acme/nope/audience")).status_code == 404
-    assert await StaticSessionContext(None, body["audience"]).audience("acme", "s-acme") == ["alice", "bob"]
-    assert set(body["audience"]) <= {t["user_id"] for t in stubhost.TOKENS.values() if t["tenant_id"] == "acme"}
+
+async def test_session_audience_needs_the_auth_header(base):
+    context = HttpSessionContext(base)
+    with pytest.raises(httpx.HTTPStatusError):
+        await context.audience("acme", "s-acme")
+    await context.aclose()
 
 
 def test_healthz_needs_no_auth(base):
