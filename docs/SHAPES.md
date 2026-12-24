@@ -51,7 +51,7 @@ The migrate Job grants to roles that already exist and does not create them. Cre
 | `aiplane_chat` | `aiplane-chat-db` | chat-api (E, G) |
 | `aiplane_parse` | `aiplane-parse-db` | worker-parse (F, G) |
 
-Trap (BACKLOG T69): `aiplane-job-db` present without `files.connectorManifests` leaves job-api not Ready, because it then has a PostgreSQL URL but no PostgreSQL egress. Hit twice in the local run. Either set the connector manifests or leave the Secret out.
+Fixed (T69): the chart injects `AIPLANE_PG_URL` into job-api and renders its PostgreSQL egress together, only with `files.connectorManifests` or `--set components.job-api.database=true`. Creating `aiplane-job-db` alone changes nothing (the chart cannot see a Secret); set the flag when you create it.
 
 ## Measured on the local kind run (v0.2.0)
 
@@ -98,7 +98,7 @@ The Valkey default and a Redis swap were both run on kind (see below); neither w
 
 ## Known gaps found by the local run
 
-- Optional-secret trap (T69): `aiplane-job-db` without connector manifests leaves job-api unready.
+- Optional-secret trap (T69): fixed; `components.job-api.database` switches job-api's PostgreSQL URL and egress together.
 - Slow worker recovery (T70): after a worker kill the job finishes about 300 s later, and `GET /v1/jobs/{id}` blocks while no worker pod is up.
 - No HTTP adapter for the `session_context` port (T71): E and G pin the audience with `StaticSessionContext`.
 - A source sync cannot be started through the job API against a local host (T72): upload sources are refused (422), link and connector sources need https and public IPs.

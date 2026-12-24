@@ -109,7 +109,7 @@ spec:
             {{- end }}
             {{- range $variable, $ref := $c.secretEnv }}
             {{- /* The bucket keys mean something only while a staging bucket is configured. */}}
-            {{- if and (or (not (hasPrefix "AWS_" $variable)) $.Values.config.stagingS3Bucket) (not (and (eq $variable "AIPLANE_NATS_URL") (include "aiplane.eventsOff" $))) }}
+            {{- if and (or (not (hasPrefix "AWS_" $variable)) $.Values.config.stagingS3Bucket) (not (and (eq $variable "AIPLANE_NATS_URL") (include "aiplane.eventsOff" $))) (not (and (eq $name "job-api") (eq $variable "AIPLANE_PG_URL") (not (include "aiplane.jobApiDatabase" $)))) }}
             - name: {{ $variable }}
               valueFrom:
                 secretKeyRef:

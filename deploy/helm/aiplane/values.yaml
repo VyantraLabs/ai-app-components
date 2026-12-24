@@ -226,12 +226,15 @@ components:
       requests: {cpu: 100m, memory: 256Mi}
       limits: {memory: 512Mi}
     # The source routes need the connector manifests, the platform config and postgres.
+    # database: true gives the pod AIPLANE_PG_URL (Secret aiplane-job-db) and the postgres egress rule, for the
+    # transcript route; connector manifests imply it. A Secret alone changes nothing: the chart cannot see it.
+    database: false
     mounts: [platformConfig, hostPorts, connectors]
     egress: [temporal, redis, hostApi, postgres, connectors, s3]
     secretEnv:
       AWS_ACCESS_KEY_ID: {name: aiplane-staging-s3, key: access-key-id, optional: true}   # unused with workload identity
       AWS_SECRET_ACCESS_KEY: {name: aiplane-staging-s3, key: secret-access-key, optional: true}
-      # optional: unused while files.connectorManifests is empty; with connectors on, start-up refuses its absence
+      # injected only with database: true or connector manifests; with connectors on, start-up refuses its absence
       AIPLANE_PG_URL: {name: aiplane-job-db, key: url, optional: true}
       AIPLANE_REDIS_URL: {name: aiplane-redis, key: url}
       AIPLANE_SECRET_HOST_API_TOKEN: {name: aiplane-host-api, key: token}
