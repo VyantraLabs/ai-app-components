@@ -25,7 +25,8 @@ itself (not `aiplane-` prefixed by us, no compose label); that is the only devia
 `aiplane-*:local` with the compose-project label. Nothing here prunes anything.
 
 Known limits
-- Docker Desktop kernel 6.10.14-linuxkit has no Landlock: the parse sandbox cannot be exercised here.
+- Docker Desktop kernel 6.10.14-linuxkit has no Landlock: only the seccomp layer of the parse sandbox runs here (the pod starts because Landlock is not required with `parseSlots` 1 and no token env).
+- MinIO keeps its data in an emptyDir: scaling it to 0 loses the bucket; `smoke/lib.sh` `ensure_bucket` re-creates it.
 - Temporal is the compose `start-dev` server (in-memory; restart loses workflows). Fairness is on for every
   queue: `start-dev` cannot take the per-queue constraints of `deploy/temporal/dynamicconfig.yaml`.
 - Postgres data lives on a local-path PVC and is deleted by `deps.sh down`; MinIO is emptyDir.

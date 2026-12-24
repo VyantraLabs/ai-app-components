@@ -61,7 +61,7 @@ redis|valkey)   # portability 1: `redis` swaps the cache (job API/workers/bridge
   echo "-- redis url in the secret now points at: $(kc -n $NS get secret aiplane-redis -o jsonpath='{.data.url}' | base64 -d | sed 's#redis://##')"
   echo "-- scaling $from to 0 for the whole smoke"; deps_scale 0 $from
   kc get deploy -n aiplane-deps --no-headers | awk '{print "   deps:", $1, $2}'
-  SMOKE_CACHE=$to "$0" smoke
+  if [ -z "${NO_SMOKE:-}" ]; then SMOKE_CACHE=$to "$0" smoke; fi   # NO_SMOKE=1: just swap
   echo "-- keys after: $to=$(cli $to dbsize) (jobwatch keys: $(cli $to keys 'aiplane:jobwatch*' | wc -l | tr -d ' '), centrifugo keys: $(cli $to keys 'centrifugo.*' | wc -l | tr -d ' '))"
   echo "-- $from stays at 0 replicas until the next step restores it"; ;;
 connectors)   # the sync workflows register only where connectors are configured: add a manifest (never approved, never called) and the job role

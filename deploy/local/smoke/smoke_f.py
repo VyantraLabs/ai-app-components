@@ -13,7 +13,8 @@ with port_forward(NS, "svc/aiplane-job-api", 8080) as api, port_forward(NS, "svc
     st = run_job(api, {"type": "pack_ingest", "inputs": {"doc_ids": ["notes", "salaries", "board", "roadmap"]}})
     check(st["state"] == "completed" and all(i["state"] == "done" for i in st["items"]) and len(st["items"]) == 4,
           "pack_ingest completed, 4 of 4 items done (fetch from the stub host -> parse in worker-parse -> index)")
-    alice, bob, carol = (search(ret, t, Q) for t in ("dev-alice", "dev-bob", "dev-carol"))
+    # documents a source sync indexed (shape G, staging_check.py) have src_ ids and are not what this smoke ingests
+    alice, bob, carol = ([d for d in search(ret, t, Q) if not d.startswith("src_")] for t in ("dev-alice", "dev-bob", "dev-carol"))
     print("alice sees", alice, "| bob sees", bob, "| carol (globex) sees", carol)
     check(alice == ["board", "notes", "roadmap", "salaries"], "alice (finance, eng) finds all four, including the docx and pptx the pod parsed")
     check(bob == ["board", "notes", "roadmap"], "bob (eng) finds the docx, the pptx (acl group:eng) and notes, not salaries")
