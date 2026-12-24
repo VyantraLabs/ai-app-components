@@ -108,6 +108,15 @@ shape_install() {
   echo "TIME_TO_READY_S=$(( $(now) - t0 ))"
 }
 
+# helm upgrade of an installed shape with the same files as shape_install; $1 shape file, $2 namespace, rest = extra helm args
+shape_upgrade() {
+  local shape=$1 ns=$2; shift 2
+  hm upgrade aiplane "$REPO/deploy/helm/aiplane" -n "$ns" --wait --timeout 6m \
+    -f "$REPO/deploy/helm/aiplane/values-onprem.yaml" -f "$SHAPES_DIR/local.yaml" -f "$SHAPES_DIR/$shape.yaml" \
+    --set image.tag=local --set-file files.platformConfig="$REPO/config/default.yaml" "$@" | grep -E "^(STATUS|REVISION)" | tr '\n' ' '
+  echo
+}
+
 # What the shape really has: env variable NAMES (never values), egress ports per policy, who is running.
 evidence() {    # <ns>
   echo "-- pods"; kc -n "$1" get pods -o wide --no-headers | awk '{print $1, $2, $3}'
