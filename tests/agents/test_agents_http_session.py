@@ -69,4 +69,5 @@ def test_a_host_that_fails_or_lies_denies(cfg, handler, caplog):
     caplog.set_level(logging.DEBUG)
     llm, response = chat(cfg, handler)
     assert (response.status_code, response.json()) == (503, {"detail": "session membership could not be checked"})
+    assert response.headers["retry-after"] == "5"
     assert llm.calls == [] and TOKEN not in caplog.text and "alice" not in caplog.text and "bob" not in caplog.text

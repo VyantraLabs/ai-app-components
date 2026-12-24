@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from aiplane.core.adapters.http import HttpTokenVerifier
+from aiplane.core.models import Identity
 
 TOKEN = "tok-never-logged"
 HOST = "http://host.invalid:9431"
@@ -34,7 +35,11 @@ class _ReturnsNone:
         return None
 
 
-_ids = {"tenant_id": "acme", "user_id": "alice"}
+class _Blank:
+    async def verify(self, token):
+        return Identity(tenant_id="", user_id="u")
+
+
 CASES = [
     ("host-401", 401, _host(lambda r: httpx.Response(401, text=HOST))),
     ("host-403", 401, _host(lambda r: httpx.Response(403, text=HOST))),
@@ -44,6 +49,8 @@ CASES = [
     ("host-404", 503, _host(lambda r: httpx.Response(404, text=HOST))),
     ("redirect", 503, _host(lambda r: httpx.Response(302, headers={"location": HOST}))),
     ("no-ids", 503, _host(lambda r: httpx.Response(200, json={"tenant_id": "", "user_id": ""}))),
+    ("blank", 503, _host(lambda r: httpx.Response(200, json={"tenant_id": " ", "user_id": " "}))),
+    ("plugin-blank", 503, lambda: _Blank()),
     ("raises", 503, lambda: _Raises()),
     ("none", 503, lambda: _ReturnsNone()),
 ]

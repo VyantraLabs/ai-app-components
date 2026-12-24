@@ -112,8 +112,9 @@ async def test_without_an_audience_port_no_session_job_starts(api, temporal):
 
 async def test_a_failing_audience_port_is_a_503_that_leaks_nothing(api, temporal, caplog):
     async with api(Down()) as call:
-        refused(await call("member", "POST", "/v1/jobs", json=body()),
-                503, "session membership could not be checked")
+        response = await call("member", "POST", "/v1/jobs", json=body())
+        refused(response, 503, "session membership could not be checked")
+        assert response.headers["retry-after"] == "5"
     assert temporal.start_calls == []
     assert "password" not in caplog.text and SID not in caplog.text
 
@@ -295,7 +296,7 @@ async def test_a_repeat_of_a_live_job_keeps_its_watchers(api, sid, second, expec
 
 async def test_a_job_without_a_session_needs_a_user_id(api, temporal, created):
     async with api() as call:
-        refused(await call("nameless", "POST", "/v1/jobs", json=body(None)), 403, "no_user_identity")
+        refused(await call("nameless", "POST", "/v1/jobs", json=body(None)), 503, "token could not be checked")  # a blank id never reaches the handler
     assert temporal.start_calls == [] and created == []
 
 
@@ -305,7 +306,7 @@ async def test_an_empty_user_id_owns_no_job_without_a_session(api, temporal):
         temporal.workflows[JID]["memo"] = {"session_id": "", "user_id": ""}
         temporal.set_failed_item(JID, "x")
         for method, path, kw in steer(JID):
-            refused(await call("nameless", method, path, **kw), 404, "job not found")
+            refused(await call("nameless", method, path, **kw), 503, "token could not be checked")
     assert temporal.workflows[JID]["signals"] == []
 
 

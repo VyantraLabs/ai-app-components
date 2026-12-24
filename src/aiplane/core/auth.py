@@ -20,11 +20,12 @@ log = logging.getLogger(__name__)
 async def verified_identity(verifier: TokenVerifier, token: str) -> Identity:
     try:
         identity = await verifier.verify(token)
-    except PermissionError:
+    except PermissionError:  # an OSError subclass: a verifier must raise it only for a rejected token, never for an unreadable key file
         raise HTTPException(401, "invalid token") from None
     except Exception as exc:  # noqa: BLE001 - the host's port; CancelledError is not an Exception
         log.warning("token not checked error=%s", type(exc).__name__)
         identity = None
-    if not isinstance(identity, Identity):  # a verifier that answers nothing must not reach a handler
+    # a verifier that answers nothing, or a blank id, must not reach a handler: tenants sharing " " would see each other's data
+    if not isinstance(identity, Identity) or not identity.tenant_id.strip() or not identity.user_id.strip():
         raise HTTPException(503, "token could not be checked", headers={"Retry-After": "5"})
     return identity

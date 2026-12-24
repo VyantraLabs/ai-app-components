@@ -25,4 +25,4 @@ async def test_start_job(status, make, caplog):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as http:
         response = await http.post("/v1/jobs", json=body, headers={"authorization": f"Bearer {TOKEN}"})
     check_outcome(response, status, caplog)
-    assert created == [] and not vars(temporal).get("started")
+    assert created == [] and temporal.start_calls == []

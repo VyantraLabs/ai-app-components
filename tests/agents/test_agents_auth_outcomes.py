@@ -4,7 +4,10 @@ from fastapi.testclient import TestClient
 from support.auth_cases import TOKEN, cases, check_outcome, debug
 
 from aiplane.agents import AgentDeps, AgentRuntime, create_app
-from aiplane.core.adapters.memory import InMemoryPrincipalResolver
+from aiplane.core.adapters.memory import (
+    InMemoryPrincipalResolver,
+    InMemoryTokenVerifier,
+)
 from aiplane.core.llm import FakeLLM
 from aiplane.limiter import InMemoryTokenLimiter
 
@@ -23,3 +26,12 @@ def test_chat(cfg, status, make, caplog):
     )
     check_outcome(response, status, caplog)
     assert llm.calls == []
+
+
+def test_a_caller_without_a_token_gets_401_before_the_body_is_checked(cfg):
+    runtime = AgentRuntime(AgentDeps(
+        llm=FakeLLM(lambda m, model, schema: "x"), limiter=InMemoryTokenLimiter(), config=cfg,
+        retriever=FakeRetriever(), principals=InMemoryPrincipalResolver({}),
+    ))
+    response = TestClient(create_app(runtime, InMemoryTokenVerifier({}))).post("/v1/chat/turns", json={"nonsense": 1})
+    assert response.status_code == 401
