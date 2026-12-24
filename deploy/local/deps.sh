@@ -6,6 +6,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 guard
 case "${1:-}" in
   up)
+    kc apply -f "$HERE/deps/00-namespace.yaml"
+    # Same dynamic config (fairness) as a self-hosted server and compose.
+    kc -n aiplane-deps create configmap temporal-dynamicconfig \
+      --from-file=dynamicconfig.yaml="$REPO/deploy/temporal/dynamicconfig.yaml" --dry-run=client -o yaml | kc apply -f -
     kc apply -f "$HERE/deps/"
     broker="${CENTRIFUGO_BROKER:-valkey}"
     case "$broker" in valkey|redis) ;; *) echo "CENTRIFUGO_BROKER must be valkey or redis" >&2; exit 2;; esac
@@ -13,7 +17,7 @@ case "${1:-}" in
     for w in statefulset/postgres deploy/valkey deploy/redis deploy/temporal deploy/nats deploy/centrifugo deploy/minio; do
       kc -n aiplane-deps rollout status "$w" --timeout=300s
     done
-    kc -n aiplane-deps wait --for=condition=complete job/minio-init --timeout=300s ;;
+    kc -n aiplane-deps wait --for=condition=complete job/minio-init job/temporal-ns-init --timeout=300s ;;
   down) kc delete ns aiplane-deps --ignore-not-found ;;   # also deletes the PVCs (data)
   status) kc -n aiplane-deps get pods,svc,pvc,job ;;
   *) echo "usage: deps.sh up|down|status" >&2; exit 2 ;;

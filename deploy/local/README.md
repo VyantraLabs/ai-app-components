@@ -27,8 +27,13 @@ itself (not `aiplane-` prefixed by us, no compose label); that is the only devia
 Known limits
 - Docker Desktop kernel 6.10.14-linuxkit has no Landlock: only the seccomp layer of the parse sandbox runs here (the pod starts because Landlock is not required with `parseSlots` 1 and no token env).
 - MinIO keeps its data in an emptyDir: scaling it to 0 loses the bucket; `smoke/lib.sh` `ensure_bucket` re-creates it.
-- Temporal is the compose `start-dev` server (in-memory; restart loses workflows). Fairness is on for every
-  queue: `start-dev` cannot take the per-queue constraints of `deploy/temporal/dynamicconfig.yaml`.
+- Temporal is the real server (`temporalio/server:1.33.0`, all services in one pod) on the PostgreSQL above:
+  databases `temporal` and `temporal_visibility`, schema applied by an idempotent init container
+  (`admin-tools:1.33.0`), `default` namespace made by the `temporal-ns-init` Job. Workflows survive a pod restart
+  (proved by deleting the pod mid-workflow). Dynamic config is `deploy/temporal/dynamicconfig.yaml` (ConfigMap
+  `temporal-dynamicconfig`, made by `deps.sh up`), so fairness is per queue as on a real server. No web UI here
+  (the server image has none); `numHistoryShards` is 4 and cannot change without wiping the databases.
+  `deps.sh down` deletes the Postgres PVC and with it the workflows.
 - Postgres data lives on a local-path PVC and is deleted by `deps.sh down`; MinIO is emptyDir.
 - Images are loaded into the worker only. `build.sh` gained an optional `ONLY="name ..."` filter.
 - Disk is tight: `build-images.sh` refuses below 10 GB (slim) / 16 GB (parse) free.
