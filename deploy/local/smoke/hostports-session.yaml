@@ -1,0 +1,13 @@
+# Extra values for shapes that serve chat sessions (E, G): shapes/local.yaml's host ports plus `session_context`.
+# aiplane has no HTTP adapter for that port, so the audience is pinned with StaticSessionContext to the members of the stub's
+# session s-acme (alice, bob), as deploy/stubhost/README.md says. A gap, recorded in deploy/local/smoke/README.md.
+files:
+  hostPorts: |
+    token_verifier:     {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080",
+                         auth_header: ["Authorization", {secret_ref: host-api/token}]}
+    principal_resolver: {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080"}
+    document_source:    {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080"}
+    result_sink:        {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080"}
+    notification_sink:  {adapter: http, base_url: "http://stubhost.{{ .Release.Namespace }}.svc:8080"}
+    session_context:    {adapter: plugin, class: "aiplane.agents:StaticSessionContext",
+                         options: {context: null, audience: [alice, bob]}}
