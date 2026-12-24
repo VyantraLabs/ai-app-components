@@ -12,6 +12,7 @@ from datetime import timedelta
 from typing import Annotated, Any
 from uuid import uuid4
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, ValidationError
 from temporalio.client import Client, WorkflowExecutionStatus, WorkflowHandle
@@ -46,6 +47,17 @@ STATUS_QUERY_TIMEOUT = timedelta(seconds=2)  # the query needs a worker; none ma
 _KEY = re.compile(r"^[A-Za-z0-9._\-]{1,128}$")
 
 
+async def verify_token(token_verifier: TokenVerifier, token: str) -> Identity:
+    """401 for a rejected token; 503 (try again) when the host could not answer, which is not the caller's fault."""
+    try:
+        return await token_verifier.verify(token)
+    except PermissionError:
+        raise HTTPException(401, "invalid token") from None
+    except (httpx.HTTPError, ValueError) as exc:  # the host is down or sent junk
+        log.warning("token not checked error=%s", type(exc).__name__)
+        raise HTTPException(503, "token could not be checked", headers={"Retry-After": "5"}) from None
+
+
 class JobCreate(BaseModel):
     type: str
     idempotency_key: str
@@ -78,10 +90,7 @@ def create_app(
     async def identity(authorization: str | None = Header(default=None)) -> Identity:
         if not authorization or not authorization.lower().startswith("bearer "):
             raise HTTPException(401, "missing bearer token")
-        try:
-            return await token_verifier.verify(authorization[7:].strip())
-        except PermissionError:
-            raise HTTPException(401, "invalid token") from None
+        return await verify_token(token_verifier, authorization[7:].strip())
 
     Who = Annotated[Identity, Depends(identity)]
 

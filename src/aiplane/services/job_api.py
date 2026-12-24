@@ -25,7 +25,7 @@ from ..connectors.errors import InvalidArguments, RateLimitExceeded, UpstreamErr
 from ..core.access import NotSessionMember, require_member
 from ..core.models import Identity
 from ..core.ports import SessionAudience, TokenVerifier
-from ..genflow.api import create_app
+from ..genflow.api import create_app, verify_token
 from ..genflow.source_sync import ensure_schedule, remove_schedule, schedule_id
 from . import compose, jobwatch
 from .compose import Resources
@@ -99,10 +99,7 @@ def bearer_caller(token_verifier: TokenVerifier) -> Callable[..., Awaitable[tupl
         if not authorization or not authorization.lower().startswith("bearer "):
             raise HTTPException(401, "missing bearer token")
         token = authorization[7:].strip()
-        try:
-            return await token_verifier.verify(token), token
-        except PermissionError:
-            raise HTTPException(401, "invalid token") from None
+        return await verify_token(token_verifier, token), token
 
     return caller
 
