@@ -1015,3 +1015,10 @@ def test_the_parse_worker_needs_hostPorts_because_fetch_and_parse_calls_the_host
     from aiplane.services import worker
 
     assert "host_ports_path" in worker.REQUIRED
+
+
+def test_job_api_image_has_boto3_for_staged_bytes():
+    """With config.stagingS3Bucket the job API opens the staging bucket (compose.with_staged_bytes_in_s3 imports boto3
+    at start-up, only where connectors give it source routes); its image used to crash-loop without it."""
+    result = import_with_only(IMAGE_MODULES["job-api"], build_lines()["job-api"], then="importlib.import_module('boto3')")
+    assert result.returncode == 0, result.stderr[-600:]

@@ -44,6 +44,37 @@ smoke)   # SMOKE_STEPS="f e b c" (default) runs them in this order; a subset re-
   case "$S" in *" c "*) ;; *) echo "SMOKE ($S) PASS"; exit 0 ;; esac
   SMOKE_CACHE=${SMOKE_CACHE:-valkey} "$PY" "$SMOKE/smoke_c.py" $NS 2>&1 | grep -v '^$' | grep -v InsecureKeyLength | grep -v "return self._jws" || { echo "SMOKE C FAIL"; exit 1; }
   echo "SMOKE ($S) PASS" ;;
+redis|valkey)   # portability 1: `redis` swaps the cache (job API/workers/bridge/chat) and Centrifugo's broker to redis and runs the whole smoke
+  # with valkey scaled to 0; `valkey` swaps everything back.
+  to=$1; from=valkey; [ "$to" = valkey ] && from=redis
+  cli() { kc -n aiplane-deps exec deploy/$1 -- redis-cli "${@:2}" 2>/dev/null; }
+  echo "-- keys before: $from=$(cli $from dbsize) $to=$(cli $to dbsize)"
+  deps_scale 1 $to
+  CENTRIFUGO_BROKER=$to "$REPO/deploy/local/deps.sh" up >/dev/null
+  echo "-- centrifugo engine address: $(kc -n aiplane-deps get deploy centrifugo -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="CENTRIFUGO_ENGINE_REDIS_ADDRESS")].value}')"
+  kc -n aiplane-deps logs deploy/centrifugo --tail=40 2>&1 | grep -E "engine|Centrifugo" | head -3 | cut -c1-200
+  secret $NS aiplane-redis url=redis://$to.aiplane-deps.svc:6379
+  hm upgrade aiplane "$REPO/deploy/helm/aiplane" -n $NS --wait --timeout 8m "${HELM_ARGS[@]}" >/dev/null
+  kc -n $NS rollout restart $(kc -n $NS get deploy -o name | grep -v stubhost) >/dev/null   # a Secret is read at pod start
+  for d in $(kc -n $NS get deploy -o name | grep -v stubhost); do kc -n $NS rollout status $d --timeout=300s >/dev/null; done
+  for d in $(kc -n $NS get deploy -o name | grep -v stubhost); do kc -n $NS get $d -o jsonpath='{.metadata.name}: REDIS_URL secret={.spec.template.spec.containers[0].env[?(@.name=="AIPLANE_REDIS_URL")].valueFrom.secretKeyRef.name}{"\n"}'; done
+  echo "-- redis url in the secret now points at: $(kc -n $NS get secret aiplane-redis -o jsonpath='{.data.url}' | base64 -d | sed 's#redis://##')"
+  echo "-- scaling $from to 0 for the whole smoke"; deps_scale 0 $from
+  kc get deploy -n aiplane-deps --no-headers | awk '{print "   deps:", $1, $2}'
+  SMOKE_CACHE=$to "$0" smoke
+  echo "-- keys after: $to=$(cli $to dbsize) (jobwatch keys: $(cli $to keys 'aiplane:jobwatch*' | wc -l | tr -d ' '), centrifugo keys: $(cli $to keys 'centrifugo.*' | wc -l | tr -d ' '))"
+  echo "-- $from stays at 0 replicas until the next step restores it"; ;;
+connectors)   # the sync workflows register only where connectors are configured: add a manifest (never approved, never called) and the job role
+  db_secret $NS job $DB
+  hm upgrade aiplane "$REPO/deploy/helm/aiplane" -n $NS --wait --timeout 8m "${HELM_ARGS[@]}" \
+    --set-file 'files.connectorManifests.m365\.yaml'="$REPO/config/connectors/m365.yaml" | grep -E "^(STATUS|REVISION)" | tr '\n' ' '; echo
+  kc -n $NS logs deploy/aiplane-worker-ingest --tail=200 2>&1 | grep -i -E "connector|manifest|sync" | head -5 | cut -c1-200 || true ;;
+staging)   # portability 2 and 3 (sync path): staged bytes in MinIO during a sync, gone after commit, hostile document rejected
+  "$PY" "$SMOKE/staging_check.py" $NS $DB ;;
+sandbox)   # portability 3: the parse pod's sandbox report and a hostile document through pack_ingest
+  "$PY" "$SMOKE/sandbox_check.py" $NS ;;
+netpol)    # portability 4
+  "$PY" "$SMOKE/netpol_check.py" $NS ;;
 down)
   shape_down $NS $DB ;;
 *) echo "step not written yet" >&2; exit 2 ;;

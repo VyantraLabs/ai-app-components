@@ -26,7 +26,7 @@ def worker_pods() -> list[str]:
 
 async def main() -> None:
     key = f"kill-{int(time.time())}"
-    art = {"artifact_id": "a1", "tenant_id": "acme", "type": "note", "language": "en", "content": {"title": "Hello", "body": "World"}}
+    art = {"artifact_id": "a1", "tenant_id": "acme", "type": "note", "language": "en", "content": {"title": "Hello", "body": f"World {key}"}}  # unique: the activity cache would answer a repeat at once
     with port_forward(NS, "svc/aiplane-job-api", 8080) as api, port_forward("aiplane-deps", "svc/temporal", 7233) as tport:
         job = call(api, "POST", "/v1/jobs", {"type": "translation", "idempotency_key": key, "inputs": {"artifacts": [art], "language": "fr"}})
         job_id = job["job_id"]

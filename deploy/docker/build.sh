@@ -10,7 +10,7 @@ build() {
     --label com.docker.compose.project=aiplane -t "aiplane-$1:$tag" .
 }
 build retrieval-api retrieval
-build job-api genflow,limiter,connectors
+build job-api genflow,limiter,connectors,staging
 build chat-api agents,retrieval,ctxbuild,limiter,realtime,connectors
 build worker genflow,retrieval,ctxbuild,limiter,bus,connectors
 # The pools that parse (parse, ingest): docling, torch and the models, far larger than the rest.
