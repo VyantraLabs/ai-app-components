@@ -6,8 +6,8 @@ far past the test); the worker is killed; a second worker takes over. Skips when
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -46,8 +46,8 @@ async def test_a_job_resumes_within_seconds_of_its_worker_being_killed(env, tmp_
     marker = tmp_path / "hung"
     address = env.client.service_client.config.target_host
     here = Path(__file__).parent
-    victim = subprocess.Popen(
-        [sys.executable, str(here / "lost_worker_main.py"), address, str(marker)],
+    victim = await asyncio.create_subprocess_exec(
+        sys.executable, str(here / "lost_worker_main.py"), address, str(marker),
         cwd=ROOT,
         env={**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), str(here)])},
     )
@@ -63,7 +63,7 @@ async def test_a_job_resumes_within_seconds_of_its_worker_being_killed(env, tmp_
             while not marker.exists():  # the victim is inside the model call
                 await asyncio.sleep(0.1)
         victim.kill()
-        victim.wait()
+        await victim.wait()
         killed = time.monotonic()
 
         deps = main.build_deps(main.FakeLLM(responder=main.default_responder))
@@ -75,7 +75,8 @@ async def test_a_job_resumes_within_seconds_of_its_worker_being_killed(env, tmp_
                 result = await handle.result()
         resumed = time.monotonic() - killed
     finally:
-        victim.kill()
+        with contextlib.suppress(ProcessLookupError):
+            victim.kill()
     print(f"\nresume after kill: {resumed:.1f} s")
     assert result.state == "completed"
     assert resumed < RESUME_LIMIT_S
