@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shape F (document pipeline: job API, worker-interactive/bulk/ingest/parse, retrieval API, staging bucket in MinIO) end to end.
 # NATS, Centrifugo and the second cache (redis) are scaled to 0 for the whole run (restored on exit). Events are off in this shape.
-# Usage: shape-f.sh      Needs `deploy/local/build-images.sh slim`, `parse` and `stubhost` first.
+# Usage: [F_KEEP=1] [F_EXTRA_HELM='--set ...'] shape-f.sh      Needs `deploy/local/build-images.sh slim`, `parse` and `stubhost` first.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"; guard
 NS=aiplane-shape-f; DB=aiplane_shape_f
@@ -24,5 +24,7 @@ kc -n $NS exec deploy/aiplane-worker-parse -- python -c "
 import asyncio; from aiplane.retrieval.isolated import check_sandbox
 print('check_sandbox (probe child, no document):', asyncio.run(check_sandbox()))"
 "$PY" "$SMOKE/smoke_f.py" $NS 2>&1 | grep -v '^$' || { echo "SMOKE F FAIL"; exit 1; }
+"$PY" "$SMOKE/smoke_pdf.py" $NS 2>&1 | grep -v '^$' || { echo "SMOKE PDF FAIL"; exit 1; }
+[ -z "${F_KEEP:-}" ] || { echo "-- F_KEEP set: shape F stays installed in $NS (database $DB)"; exit 0; }
 echo "-- worker-parse log lines of the run (no ids, no secrets expected):"; kc -n $NS logs deploy/aiplane-worker-parse --tail=6 2>&1 | cut -c1-200
 echo "-- uninstall"; shape_down $NS $DB

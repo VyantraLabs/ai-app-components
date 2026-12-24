@@ -121,6 +121,23 @@ async def test_pdf_fixtures_one_with_a_text_layer_one_image_only(base):
     assert b"BT" not in scan.data and b"harbour" not in scan.data  # nothing but pixels
 
 
+def test_the_text_pdf_is_structurally_valid():
+    """Docling (pypdfium2) rejects a PDF whose page tree or xref is wrong; the first version pointed /Kids at the wrong objects."""
+    import re
+
+    pdf = stubhost._pdf_text()
+    kids = [int(k) for k in re.findall(rb"(\d+) 0 R", re.search(rb"/Kids \[([^\]]*)\]", pdf).group(1))]
+    assert len(kids) == 2
+    for number in kids:
+        assert re.search(rb"\n%d 0 obj\n<< /Type /Page /Parent 2 0 R" % number, pdf)
+    table = re.search(rb"xref\n0 (\d+)\n(.*?)trailer", pdf, re.DOTALL)
+    entries = table.group(2).splitlines()[1:]
+    assert len(entries) == int(table.group(1)) - 1
+    for number, entry in enumerate(entries, 1):
+        assert pdf[int(entry[:10]):].startswith(b"%d 0 obj" % number)
+    assert int(re.search(rb"startxref\n(\d+)", pdf).group(1)) == pdf.index(b"xref\n")
+
+
 async def test_session_audience_needs_the_auth_header(base):
     context = HttpSessionContext(base)
     with pytest.raises(httpx.HTTPStatusError):

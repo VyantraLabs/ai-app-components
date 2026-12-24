@@ -95,7 +95,7 @@ def _pdf_text() -> bytes:
         stream = "\n".join(ops).encode()
         objs.append(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream))
         objs.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>" % len(objs))
-        kids.append(len(objs) + 1)
+        kids.append(len(objs))
     objs[1] = b"<< /Type /Pages /Count %d /Kids [%s] >>" % (len(pages), b" ".join(b"%d 0 R" % k for k in kids))
     out, offsets = bytearray(b"%PDF-1.4\n"), []
     for i, body in enumerate(objs, 1):
