@@ -1,3 +1,7 @@
+# Real Temporal server (all services in one process) on PostgreSQL in this namespace: databases `temporal`
+# and `temporal_visibility`. Server and admin-tools are pinned to the same release (1.33.0 = the server
+# inside the CLI image the compose file uses). Dynamic config comes from deploy/temporal/dynamicconfig.yaml
+# (deps.sh creates the ConfigMap temporal-dynamicconfig from it).
 apiVersion: v1
 kind: Service
 metadata: {name: temporal, namespace: aiplane-deps}
@@ -5,26 +9,113 @@ spec:
   selector: {app: temporal}
   ports:
     - {name: grpc, port: 7233, targetPort: 7233}
-    - {name: ui, port: 8233, targetPort: 8233}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: temporal-config, namespace: aiplane-deps}
+data:
+  config.yaml: |
+    log: {stdout: true, level: info}
+    persistence:
+      numHistoryShards: 4          # fixed for the life of the databases
+      defaultStore: default
+      visibilityStore: visibility
+      datastores:
+        default:
+          sql: &sql
+            pluginName: postgres12
+            databaseName: temporal
+            connectAddr: postgres.aiplane-deps.svc:5432
+            connectProtocol: tcp
+            user: aiplane
+            password: aiplane-dev
+            maxConns: 10
+            maxIdleConns: 5
+        visibility:
+          sql:
+            <<: *sql
+            databaseName: temporal_visibility
+    global:
+      membership: {maxJoinDuration: 30s, broadcastAddress: "127.0.0.1"}   # one pod, one process: loopback is enough
+    services:
+      frontend: {rpc: {grpcPort: 7233, membershipPort: 6933, bindOnIP: "0.0.0.0"}}
+      history:  {rpc: {grpcPort: 7234, membershipPort: 6934, bindOnIP: "0.0.0.0"}}
+      matching: {rpc: {grpcPort: 7235, membershipPort: 6935, bindOnIP: "0.0.0.0"}}
+      worker:   {rpc: {grpcPort: 7239, membershipPort: 6939, bindOnIP: "0.0.0.0"}}
+    clusterMetadata:
+      enableGlobalNamespace: false
+      failoverVersionIncrement: 10
+      masterClusterName: active
+      currentClusterName: active
+      clusterInformation:
+        active: {enabled: true, initialFailoverVersion: 1, rpcName: frontend, rpcAddress: "127.0.0.1:7233"}
+    dcRedirectionPolicy: {policy: noop}
+    archival:
+      history: {state: disabled}
+      visibility: {state: disabled}
+    namespaceDefaults:
+      archival:
+        history: {state: disabled}
+        visibility: {state: disabled}
+    dynamicConfigClient: {filepath: /etc/temporal/dynamic/dynamicconfig.yaml, pollInterval: 10s}
+    publicClient: {hostPort: "127.0.0.1:7233"}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: temporal, namespace: aiplane-deps}
 spec:
   replicas: 1
+  strategy: {type: Recreate}
   selector: {matchLabels: {app: temporal}}
   template:
     metadata: {labels: {app: temporal}}
     spec:
+      initContainers:
+        # Idempotent: create the databases, set up the schema tables, apply pending schema versions.
+        - name: schema
+          image: temporalio/admin-tools:1.33.0
+          command: [sh, -ec]
+          args:
+            - |
+              T="temporal-sql-tool --plugin postgres12 --ep postgres.aiplane-deps.svc -p 5432 -u aiplane --pw aiplane-dev"
+              for pair in temporal:temporal temporal_visibility:visibility; do
+                db=${pair%%:*}; dir=/etc/temporal/schema/postgresql/v12/${pair##*:}/versioned
+                $T --db "$db" create-database 2>&1 || true
+                $T --db "$db" setup-schema -v 0.0 2>&1 || true
+                $T --db "$db" update-schema -d "$dir"
+              done
       containers:
         - name: temporal
-          image: temporalio/temporal:1.11.0
-          # Same as compose: dev server, in-memory state, fairness for every queue (start-dev cannot
-          # take the per-queue constraints of deploy/temporal/dynamicconfig.yaml).
-          args: [server, start-dev, --ip, 0.0.0.0, --dynamic-config-value, matching.enableFairness=true]
-          ports: [{containerPort: 7233}, {containerPort: 8233}]
+          image: temporalio/server:1.33.0
+          command: [temporal-server, --config-file, /etc/temporal/config/config.yaml, --allow-no-auth, start]
+          ports: [{containerPort: 7233}]
           readinessProbe:
-            exec: {command: [temporal, operator, cluster, health, --address, "127.0.0.1:7233"]}
+            grpc: {port: 7233}     # the frontend's standard gRPC health service
             periodSeconds: 5
-            timeoutSeconds: 5
-          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 1Gi}}
+            failureThreshold: 12
+          volumeMounts:
+            - {name: config, mountPath: /etc/temporal/config}
+            - {name: dynamic, mountPath: /etc/temporal/dynamic}
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 768Mi}}
+      volumes:
+        - {name: config, configMap: {name: temporal-config}}
+        - {name: dynamic, configMap: {name: temporal-dynamicconfig}}
+---
+# default namespace, created once the frontend answers; safe to re-run.
+apiVersion: batch/v1
+kind: Job
+metadata: {name: temporal-ns-init, namespace: aiplane-deps}
+spec:
+  backoffLimit: 30
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: ns
+          image: temporalio/admin-tools:1.33.0
+          command: [sh, -c]
+          args:
+            - |
+              A="--address temporal.aiplane-deps.svc:7233"
+              temporal operator namespace describe $A default >/dev/null 2>&1 \
+                || temporal operator namespace create $A --retention 72h default
