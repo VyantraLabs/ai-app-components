@@ -34,13 +34,16 @@ up)
   stage "4 bridge"
   echo "TIME_TO_READY_TOTAL_S=$(( $(now) - T0 ))"
   evidence $NS ;;
-smoke)
-  for s in f e; do "$PY" "$SMOKE/smoke_$s.py" $NS 2>&1 | grep -v '^$' | grep -v InsecureKeyLength | grep -v "return self._jws" || { echo "SMOKE $(echo $s | tr a-z A-Z) FAIL"; exit 1; }; done
-  kc -n $NS set env deploy/stubhost STUBHOST_GATEWAY_DELAY_S=40 >/dev/null; kc -n $NS rollout status deploy/stubhost --timeout=60s >/dev/null
-  "$PY" "$SMOKE/smoke_b.py" $NS 2>&1 | grep -v '^$' || { echo "SMOKE B FAIL"; exit 1; }
-  kc -n $NS set env deploy/stubhost STUBHOST_GATEWAY_DELAY_S=0 >/dev/null
+smoke)   # SMOKE_STEPS="f e b c" (default) runs them in this order; a subset re-runs just those
+  S=" ${SMOKE_STEPS:-f e b c} "
+  for s in f e; do case "$S" in *" $s "*) ;; *) continue ;; esac; "$PY" "$SMOKE/smoke_$s.py" $NS 2>&1 | grep -v '^$' | grep -v InsecureKeyLength | grep -v "return self._jws" || { echo "SMOKE $(echo $s | tr a-z A-Z) FAIL"; exit 1; }; done
+  case "$S" in *" b "*)
+    kc -n $NS set env deploy/stubhost STUBHOST_GATEWAY_DELAY_S=40 >/dev/null; kc -n $NS rollout status deploy/stubhost --timeout=60s >/dev/null
+    "$PY" "$SMOKE/smoke_b.py" $NS 2>&1 | grep -v '^$' || { echo "SMOKE B FAIL"; exit 1; }
+    kc -n $NS set env deploy/stubhost STUBHOST_GATEWAY_DELAY_S=0 >/dev/null ;; esac
+  case "$S" in *" c "*) ;; *) echo "SMOKE ($S) PASS"; exit 0 ;; esac
   SMOKE_CACHE=${SMOKE_CACHE:-valkey} "$PY" "$SMOKE/smoke_c.py" $NS 2>&1 | grep -v '^$' | grep -v InsecureKeyLength | grep -v "return self._jws" || { echo "SMOKE C FAIL"; exit 1; }
-  echo "SMOKE G (F+E+B+C) PASS" ;;
+  echo "SMOKE ($S) PASS" ;;
 down)
   shape_down $NS $DB ;;
 *) echo "step not written yet" >&2; exit 2 ;;

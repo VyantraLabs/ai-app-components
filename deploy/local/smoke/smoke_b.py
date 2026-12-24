@@ -51,7 +51,11 @@ async def main() -> None:
         print("killed", victim[0])
         timeline, last = [], None
         while time.time() - t_kill < 540:
-            st = call(api, "GET", f"/v1/jobs/{job_id}")
+            try:
+                st = call(api, "GET", f"/v1/jobs/{job_id}")
+            except (TimeoutError, OSError):   # the status is a Temporal query: it waits while no worker pod is up (the replacement is starting)
+                print(f"  t+{round(time.time() - t_kill):>3}s status query pending: no worker answers yet")
+                continue
             if st["state"] != last:
                 last = st["state"]
                 timeline.append((round(time.time() - t_kill), last, st["percent"]))
