@@ -1,0 +1,109 @@
+name: certify
+
+# Not on every push: the parse sandbox inside the chart's worker-parse pod, on a kind cluster on a GitHub runner
+# (amd64, a kernel with Landlock). Run it by hand, weekly, and for every release tag.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: certify-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  KIND_VERSION: "v0.33.0"
+  # sha256 of kind-linux-amd64 from the release's kind-linux-amd64.sha256sum
+  KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+  HELM_VERSION: "v4.3.3"
+  # sha256 of helm-v4.3.3-linux-amd64.tar.gz from get.helm.sh (the .sha256sum file)
+  HELM_SHA256: 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+  # parse memory limit of the kill step, in MiB: between the measured amd64 peaks of the scanned PDF and of `bigscan`
+  CERTIFY_MEM_LIMIT_MIB: "1900"
+  CERTIFY_MEASURE: "1"
+  PY: python3
+
+jobs:
+  certify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      # The runner has about 14 GB free; the amd64 parse image is about 2.5 GB, and kind holds a second copy.
+      - name: Free disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Kernel and Landlock
+        run: |
+          uname -r
+          cat /sys/kernel/security/lsm; echo
+          docker version --format '{{.Server.Version}} {{.Server.Arch}}'
+          nproc; free -m
+      - name: Install kind and helm (pinned, checksummed)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -sSfL -o "$RUNNER_TEMP/bin/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  $RUNNER_TEMP/bin/kind" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/kind"
+          curl -sSfL -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" linux-amd64/helm
+          mv "$RUNNER_TEMP/linux-amd64/helm" "$RUNNER_TEMP/bin/helm"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Versions
+        run: |
+          kind version; helm version --short; kubectl version --client
+      - name: Cluster, Calico, dependencies
+        run: |
+          deploy/local/up.sh
+          deploy/local/deps.sh up
+      - name: Build and load the amd64 images
+        run: |
+          time deploy/local/build-images.sh slim
+          time deploy/local/build-images.sh stubhost
+          time deploy/local/build-images.sh parse
+          df -h /
+      - name: Parse checks in the worker-parse pod
+        run: |
+          set -o pipefail
+          time deploy/local/certify/parse_checks.sh 2>&1 | tee parse_checks.log
+      - name: Landlock tests by name, on the runner
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --no-cache-dir -e ".[retrieval,dev]"
+          set -o pipefail
+          AIPLANE_REQUIRE_LANDLOCK=1 "$RUNNER_TEMP/venv/bin/pytest" -rA -p no:cacheprovider tests/retrieval/test_ret_sandbox.py | tee landlock.log
+          if grep -i '^SKIPPED.*landlock' landlock.log | grep -v 'this kernel has Landlock'; then echo "a Landlock test was skipped"; exit 1; fi
+      - name: Diagnostics
+        if: failure()
+        run: |
+          mkdir -p diag
+          kubectl get pods -A -o wide > diag/pods.txt 2>&1 || true
+          kubectl get events -A --sort-by=.lastTimestamp > diag/events.txt 2>&1 || true
+          kubectl describe pods -A > diag/describe.txt 2>&1 || true
+          for ns in aiplane-shape-f aiplane-deps; do
+            for p in $(kubectl -n "$ns" get pods -o name 2>/dev/null); do
+              kubectl -n "$ns" logs "$p" --all-containers --tail=300 > "diag/log-$ns-${p#pod/}.txt" 2>&1 || true
+            done
+          done
+          df -h / > diag/disk.txt; docker images > diag/images.txt 2>&1 || true
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: certify-diagnostics
+          path: |
+            diag
+            parse_checks.log
+            landlock.log
+          if-no-files-found: ignore
+      - name: Tear down
+        if: always()
+        run: kind delete cluster --name aiplane-local || true

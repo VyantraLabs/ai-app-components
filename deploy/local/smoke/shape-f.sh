@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shape F (document pipeline: job API, worker-interactive/bulk/ingest/parse, retrieval API, staging bucket in MinIO) end to end.
 # NATS, Centrifugo and the second cache (redis) are scaled to 0 for the whole run (restored on exit). Events are off in this shape.
-# Usage: [F_KEEP=1] [F_EXTRA_HELM='--set ...'] shape-f.sh      Needs `deploy/local/build-images.sh slim`, `parse` and `stubhost` first.
+# Usage: [F_KEEP=1] [F_MEASURE=1] [F_MEM_LIMIT_MIB=1900] [F_EXTRA_HELM='--set ...'] shape-f.sh      Needs `deploy/local/build-images.sh slim`, `parse` and `stubhost` first.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"; guard
 NS=aiplane-shape-f; DB=aiplane_shape_f
@@ -27,8 +27,10 @@ print('check_sandbox (probe child, no document):', asyncio.run(check_sandbox()))
 "$PY" "$SMOKE/smoke_pdf.py" $NS 2>&1 | grep -v '^$' || { echo "SMOKE PDF FAIL"; exit 1; }
 # Memory kill: peaks measured here (RSS+swap of the parse child's group): docx 50 MiB, pptx 55, text PDF 1204, scanned PDF with OCR 1643,
 # `bigscan` (a 4960x7016 px page) 2121. The limit goes between the scan and bigscan; the pod's own limit (4Gi) is never reached.
-echo "-- parse memory limit lowered to 1900 MiB (config.parseMemoryMib)"
-shape_upgrade document-pipeline $NS ${F_EXTRA_HELM:-} --set config.parseMemoryMib=1900
+[ -z "${F_MEASURE:-}" ] || "$PY" "$SMOKE/memory_check.py" $NS measure board roadmap memo scan bigscan 2>&1 | grep -v '^$' | grep -v '^  job'
+LIMIT=${F_MEM_LIMIT_MIB:-1900}
+echo "-- parse memory limit lowered to $LIMIT MiB (config.parseMemoryMib)"
+shape_upgrade document-pipeline $NS ${F_EXTRA_HELM:-} --set config.parseMemoryMib=$LIMIT
 "$PY" "$SMOKE/memory_check.py" $NS kill bigscan scan 2>&1 | grep -v '^$' | grep -v '^  job' || { echo "MEMORY CHECK FAIL"; exit 1; }
 [ -z "${F_KEEP:-}" ] || { echo "-- F_KEEP set: shape F stays installed in $NS (database $DB)"; exit 0; }
 echo "-- worker-parse log lines of the run (no ids, no secrets expected):"; kc -n $NS logs deploy/aiplane-worker-parse --tail=6 2>&1 | cut -c1-200

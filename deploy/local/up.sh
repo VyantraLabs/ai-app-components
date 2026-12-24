@@ -4,8 +4,8 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 CALICO_VERSION=v3.32.4
 
-avail_gb=$(df -g /System/Volumes/Data 2>/dev/null | awk 'NR==2{print $4}' || echo 99)
-[ "${avail_gb:-99}" -ge 8 ] || { echo "refusing: only ${avail_gb} GB free (< 8)" >&2; exit 3; }
+avail_gb=$(free_gb)
+[ "$avail_gb" -ge 8 ] || { echo "refusing: only ${avail_gb} GB free (< 8)" >&2; exit 3; }
 
 if kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
   echo "cluster $CLUSTER exists, skipping create"

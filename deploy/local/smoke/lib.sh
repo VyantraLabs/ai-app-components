@@ -2,7 +2,7 @@
 export PYTHONDONTWRITEBYTECODE=1   # deploy/ is scanned as text by tests/deploy: no .pyc may land in it
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
 SMOKE="$HERE/smoke"
-PY="$REPO/.venv/bin/python"
+PY="${PY:-$REPO/.venv/bin/python}"   # a CI runner sets PY=python3 (the smoke scripts use the standard library only)
 SHAPES_DIR="$REPO/deploy/helm/aiplane/shapes"
 ROLES="aiplane_owner aiplane_retrieval aiplane_chat aiplane_job aiplane_worker aiplane_parse"
 pw() { echo "$1-dev"; }                                    # role password

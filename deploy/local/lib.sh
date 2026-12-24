@@ -17,3 +17,6 @@ guard() {
 }
 kc() { kubectl --context "$CTX" "$@"; }
 hm() { helm --kube-context "$CTX" "$@"; }
+
+# GB free where Docker keeps its data: the Data volume on macOS, / elsewhere (a CI runner).
+free_gb() { df -Pk "$([ -d /System/Volumes/Data ] && echo /System/Volumes/Data || echo /)" | awk 'NR==2{print int($4/1048576)}'; }

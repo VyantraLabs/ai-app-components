@@ -9,7 +9,6 @@ guard
 TAG=local
 cd "$REPO"
 
-free_gb() { df -g /System/Volumes/Data | awk 'NR==2{print $4}'; }
 need() { [ "$(free_gb)" -ge "$1" ] || { echo "refusing: $(free_gb) GB free, need >= $1 before this step" >&2; exit 3; }; }
 load() { kind load docker-image --name "$CLUSTER" --nodes "$CLUSTER-worker" "$@"; }
 
