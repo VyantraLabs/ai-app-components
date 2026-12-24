@@ -167,7 +167,7 @@ async def _heartbeating(work: Awaitable[T], detail: str) -> T:
 
 
 async def _model_call(*args: Any, **kwargs: Any) -> CallResult:
-    """A model call can wait minutes on a slow gateway; heartbeating tells Temporal the worker is alive,
+    """A model call can wait a long time on a slow gateway; heartbeating tells Temporal the worker is alive,
     so a killed one is noticed at once. The detail carries no prompt or reply."""
     return await _heartbeating(structured_call(*args, **kwargs), "model_call")
 

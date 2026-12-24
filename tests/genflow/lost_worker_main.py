@@ -9,7 +9,7 @@ import asyncio
 import sys
 from pathlib import Path
 
-from conftest import default_responder
+from support.genflow_stubs import default_responder, give_audience
 from temporalio.client import Client
 from temporalio.contrib.pydantic import pydantic_data_converter
 
@@ -34,8 +34,6 @@ class HangingOnce(FakeLLM):
 
 
 def build_deps(llm: FakeLLM):
-    from conftest import give_audience
-
     stack = make_fake_stack(load_config("config/default.yaml", CONFIG_PATH), llm)
     give_audience(stack)
     return stack.deps

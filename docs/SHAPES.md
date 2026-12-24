@@ -64,6 +64,7 @@ Run every block from the repository root, in order. The cluster and its dependen
 export CTX=kind-aiplane-local NS=aiplane DB=aiplane_demo
 export SHAPE=retrieval-only        # a file name in deploy/helm/aiplane/shapes/ without .yaml
 export EXTRA=""                    # E and G: EXTRA="-f deploy/local/smoke/hostports-session.yaml"
+export ALICE_TOKEN=dev-alice CAROL_TOKEN=dev-carol   # the stub host's fixed dev tokens (deploy/stubhost), not credentials
 kc() { kubectl --context "$CTX" "$@"; }
 psql_su() { kc -n aiplane-deps exec -i postgres-0 -- psql -U aiplane -v ON_ERROR_STOP=1 -q "$@"; }
 ```
@@ -111,25 +112,25 @@ Check it answers. The token `dev-alice` belongs to tenant `acme` (stub host). Sh
 ```bash step=check-retrieval-api
 kubectl --context $CTX -n $NS port-forward svc/aiplane-retrieval-api 8081:8080 >/dev/null & PF=$!; sleep 3
 curl -s -o /dev/null -w "readyz %{http_code}\n" localhost:8081/readyz
-curl -s -w "\nsearch %{http_code}\n" -X POST localhost:8081/v1/search -H 'authorization: Bearer dev-alice' -H 'content-type: application/json' -d '{"query":"salary bands","k":3}'
+curl -s -w "\nsearch %{http_code}\n" -X POST localhost:8081/v1/search -H "authorization: Bearer $ALICE_TOKEN" -H 'content-type: application/json' -d '{"query":"salary bands","k":3}'
 kill $PF
 ```
 
 ```bash step=check-job-api
 kubectl --context $CTX -n $NS port-forward svc/aiplane-job-api 8082:8080 >/dev/null & PF=$!; sleep 3
 curl -s -o /dev/null -w "readyz %{http_code}\n" localhost:8082/readyz
-curl -s -w "\njob %{http_code}\n" -X POST localhost:8082/v1/jobs -H 'authorization: Bearer dev-alice' -H 'content-type: application/json' \
+curl -s -w "\njob %{http_code}\n" -X POST localhost:8082/v1/jobs -H "authorization: Bearer $ALICE_TOKEN" -H 'content-type: application/json' \
   -d '{"type":"translation","idempotency_key":"doc-check","inputs":{"artifacts":[{"artifact_id":"a1","tenant_id":"acme","type":"note","language":"en","content":{"title":"Hello","body":"World"}}],"language":"fr"}}'
-curl -s -w "\nstatus %{http_code}\n" localhost:8082/v1/jobs/acme:translation:doc-check -H 'authorization: Bearer dev-alice'
+curl -s -w "\nstatus %{http_code}\n" localhost:8082/v1/jobs/acme:translation:doc-check -H "authorization: Bearer $ALICE_TOKEN"
 kill $PF
 ```
 
 ```bash step=check-chat-api
 kubectl --context $CTX -n $NS port-forward svc/aiplane-chat-api 8083:8080 >/dev/null & PF=$!; sleep 3
 curl -s -o /dev/null -w "readyz %{http_code}\n" localhost:8083/readyz
-curl -s -w "\nchat %{http_code}\n" -X POST localhost:8083/v1/chat/turns -H 'authorization: Bearer dev-alice' -H 'content-type: application/json' \
+curl -s -w "\nchat %{http_code}\n" -X POST localhost:8083/v1/chat/turns -H "authorization: Bearer $ALICE_TOKEN" -H 'content-type: application/json' \
   -d '{"conversation_id":"c1","session_id":"s-acme","message":"hello"}'
-curl -s -w "\nnon-member %{http_code}\n" -X POST localhost:8083/v1/chat/turns -H 'authorization: Bearer dev-carol' -H 'content-type: application/json' \
+curl -s -w "\nnon-member %{http_code}\n" -X POST localhost:8083/v1/chat/turns -H "authorization: Bearer $CAROL_TOKEN" -H 'content-type: application/json' \
   -d '{"conversation_id":"c2","session_id":"s-acme","message":"hello"}'
 kill $PF
 ```
