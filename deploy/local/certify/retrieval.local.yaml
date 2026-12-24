@@ -1,0 +1,17 @@
+# Certification config for the local kind cluster (deploy/local/certify/retrieval.sh): shape A and the stub host's public dev tokens.
+# Adopters copy this file and replace URLs, tokens, documents and the chaos selectors (tests/certify/README.md).
+shape: "A retrieval-only (kind-aiplane-local)"
+tokens:
+  authorised: dev-alice      # acme, group:finance
+  unauthorised: dev-bob      # acme, no group:finance
+  other_tenant: dev-carol    # globex
+# documents: omitted, so the default seed contract is the stub host's (acme notes, acme salaries restricted to group:finance, globex notes)
+chaos:
+  kind: kubectl
+  context: kind-aiplane-local    # the only context this file lets the suite touch
+  targets:
+    retrieval: {namespace: aiplane-shape-a, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=retrieval-api"}
+    postgres: {namespace: aiplane-deps, selector: "app=postgres"}
+  ready_timeout_s: 180
+recovery_s: 90
+# upgrade: not configured here (no local recipe yet), so the upgrade check reports "not certified"
