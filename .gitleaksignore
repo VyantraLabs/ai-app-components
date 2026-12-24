@@ -1,0 +1,7 @@
+# Historical findings in commit 19af3e3: curl examples carrying the stub host's documented dev tokens (dev-alice, dev-carol).
+# They are fixed test fixtures of deploy/stubhost, not credentials. The docs now use $ALICE_TOKEN and $CAROL_TOKEN.
+19af3e31953ec7d79c0f715247480a7726eb95f4:docs/SHAPES.md:curl-auth-header:113
+19af3e31953ec7d79c0f715247480a7726eb95f4:docs/SHAPES.md:curl-auth-header:120
+19af3e31953ec7d79c0f715247480a7726eb95f4:docs/SHAPES.md:curl-auth-header:123
+19af3e31953ec7d79c0f715247480a7726eb95f4:docs/SHAPES.md:curl-auth-header:129
+19af3e31953ec7d79c0f715247480a7726eb95f4:docs/SHAPES.md:curl-auth-header:132
