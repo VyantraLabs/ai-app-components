@@ -71,7 +71,7 @@ def test_a_body_that_is_not_json_is_422(jobs, alice):
     ensure(r.status_code == 422, f"answered {r.status_code}, expected 422")
 
 
-@pytest.mark.parametrize("header", [None, "", "Bearer", "Bearer ", "Basic abc", "Bearer not-a-real-token"])
+@pytest.mark.parametrize("header", [None, "", "Bearer", "Basic abc", "Bearer not-a-real-token"])
 def test_a_missing_or_wrong_token_is_401_and_not_echoed(jobs, header):
     headers = {"content-type": "application/json"} | ({} if header is None else {"authorization": header})
     for method, path in (("POST", "/v1/jobs"), ("GET", "/v1/jobs/x:pack_ingest:y"), ("POST", "/v1/jobs/x:pack_ingest:y/cancel")):

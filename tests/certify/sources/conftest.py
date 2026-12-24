@@ -53,3 +53,9 @@ def ingested(jobs, retr, alice, carol):
     chunks = {(d.tenant, d.doc_id): chunk_ids(retr, alice if d.tenant == "a" else carol, d) for d in (*A_DOCS, B_DOC)}
     ensure(all(chunks.values()), f"documents with no chunk after ingest: {sorted(k for k, v in chunks.items() if not v)}")
     return chunks
+
+
+def pytest_collection_modifyitems(items):
+    """The first parse of a fresh deployment is the only one that really parses (results are cached by content): the check that kills
+    worker-parse in the middle of it runs before anything ingests."""
+    items.sort(key=lambda i: "first_parse" not in i.name)
