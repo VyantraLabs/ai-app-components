@@ -3,7 +3,7 @@
 Black-box checks that run against a DEPLOYED component through its public API only. Configured by URL and tokens, so an adopter runs
 the same suite against their own cluster. Framework: `src/aiplane/certify/`. Suites: `tests/certify/<component>/`.
 
-Implemented: `retrieval`. Not yet: jobs, real-time, connectors, agents, sources and parsing, speech.
+Implemented: `retrieval`, `speech` (library mode plus the transcript route). Not yet: jobs, real-time, connectors, agents, sources and parsing.
 
 ## Run it
 
@@ -20,6 +20,8 @@ Reads flags, then environment, then the file (flags win). Tokens belong in the e
 Output: `<out>/<component>-<UTC date and time>.md` and `.json`: aiplane version of the suite, deployed version and shape as you state
 them, URL, verdict, every check with category and outcome, and a list of everything not certified with its reason. Tokens are never written.
 Exit code: 0 certified, 1 failed, 3 not certified, 2 usage.
+
+Speech: `deploy/local/certify/speech.sh` (shape B with `components.job-api.database=true`; config `speech.local.yaml`).
 
 Local kind cluster, shape A, with the stub host's tokens (dev-alice, dev-bob, dev-carol): `deploy/local/certify/retrieval.sh` (config:
 `deploy/local/certify/retrieval.local.yaml`).
@@ -90,6 +92,41 @@ tenant's token) and waits for it; your host's `document_source` must serve the d
 
 Search is read-only: "no lost or duplicated work" is checked as no wrong or duplicated results. The gateway, reranker and the
 host's token verifier are not exercised on their own.
+
+## Speech checks: library mode and deployed mode
+
+Speech has no service of its own: it is a library (`aiplane.speech`) inside the host, with engines behind ports. The suite therefore has two modes,
+told apart by the file name (the report shows it in every check id):
+
+- `test_certify_speech_library_*`: LIBRARY mode. Needs no URL. Drives `LiveTranscriber`, `CorrectedPass` and the stores with the bundled FAKE engines
+  (`FakeSpeechEngine`, `FakeBatchEngine`), an in-memory store and a recording publisher. No LiveKit, WhisperX or cloud service is contacted.
+  Proves the event contract (finals vs interims, order, deterministic ids, the hold, exclusion, retraction, history clear), tenant isolation of events and
+  storage, restart and publisher-outage replay without lost or duplicated rows, engine failure and timeout handling, and the corrected pass.
+  Your own engine: `--speech-engine-module my.module`, which must expose `make_engine()` returning a `SpeechEngine` that, once started, yields results for a short
+  audio sample it brings itself; the check runs it through `LiveTranscriber` and requires unique, ordered, timestamped finals. Without it: not certified.
+  `speech.pg_url` plus the chaos target `postgres` adds a check that restarts PostgreSQL under a writing transcriber (scratch tenant, removed afterwards).
+- `test_certify_speech_deployed_*`: DEPLOYED mode, HTTP only, `--url` is the job API (with the PostgreSQL URL set, so `/v1/sessions/{id}/transcript` exists).
+  Needs the three stub-host identities and the seed contract below. Chaos target `speech` is the job-api pod.
+
+Seed contract (the `speech:` section of the config; defaults are the stub host's sessions): tenant acme session `s-acme` (alice and bob are in its audience) holds
+live finals "Welcome everyone to the board meeting" and "The budget was approved by the committee", a final later taken back by an exclusion span, and a corrected-pass
+row; tenant globex holds a decoy under the same id `s-acme` and one final in `s-globex` (carol). `s-empty` has no audience. The chart has no segment writer role: the
+seed is the host's transcriber writing to the store (`deploy/local/certify/speech_seed.py`, run as a Job with the owner role, a FAKE engine).
+
+| route / port | file | proves |
+| --- | --- | --- |
+| `GET /v1/sessions/{id}/transcript` | deployed functional | exactly the live primary finals in start order, documented fields only, deterministic ids, no excluded/corrected/retracted row; 401 matrix without echo; 403 `not_a_session_member`; unknown session looks like a forbidden one; 405/404; no text in error bodies; 403 `no_transcript_channel` only with `speech.no_channel_token` |
+| same | deployed isolation | other tenant 403 on a session, reads only its own (positive controls), decoy of the same session id invisible, tenant/user hints ignored, non-member of a same-tenant session refused |
+| same | deployed resilience | kill the job-api pod and restart PostgreSQL under load: every answer is exactly the seeded transcript (ids and texts) or a clean failure; same ids before and after |
+| same | deployed upgrade | transcripts and refusals identical across the hooks |
+| `/readyz` | deployed individual | no Centrifugo, NATS or MinIO check; the route works with no engine and no realtime service |
+| `LiveTranscriber`, `CorrectedPass`, stores | library functional | see above |
+| tenant, session | library isolation | same session id under two tenants: events, bus subjects, rows, offsets, names, exclusions and history clears stay in their tenant |
+| restart, outage | library resilience | die in the hold then replay: one row, published once; replay of acknowledged offsets: nothing changes; publisher outage: nothing lost or acknowledged, delivered once after; PostgreSQL restart (optional) |
+
+Not covered: a real LiveKit room (token never logged: reported not certified), any real STT or WhisperX engine, the real Centrifugo publish path and `history_remove`,
+a session with members and no segments (the stub host has none), a user whose role lacks the transcript channel (the stub host has none), same-tenant non-member
+with a member of the same tenant's other session (the stub's only populated acme session holds both users).
 
 ## Adding a component suite
 
