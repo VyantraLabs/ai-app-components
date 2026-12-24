@@ -1,0 +1,24 @@
+# Certification config for the local kind cluster (deploy/local/certify/sources.sh): shape F and the stub host's public dev tokens.
+# Adopters copy this file and replace URLs, tokens and the chaos selectors (tests/certify/README.md). The documents the suite
+# ingests (notes, salaries, board, roadmap, memo, scan, hostile, and globex notes) must be served by your host: see
+# tests/certify/sources/sources_kit.py for the table.
+shape: "F document-pipeline (kind-aiplane-local)"
+urls:
+  retrieval: "http://127.0.0.1:__RETRIEVAL_PORT__"   # the job API is --url
+tokens:
+  authorised: dev-alice      # acme, group:finance and group:eng, source_admin
+  unauthorised: dev-bob      # acme, group:eng
+  other_tenant: dev-carol    # globex
+chaos:
+  kind: kubectl
+  context: kind-aiplane-local    # the only context this file lets the suite touch
+  targets:
+    worker-parse: {namespace: aiplane-shape-f, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=worker-parse"}
+    worker-ingest: {namespace: aiplane-shape-f, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=worker-ingest"}
+    job-api: {namespace: aiplane-shape-f, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=job-api"}
+    postgres: {namespace: aiplane-deps, selector: "app=postgres"}
+    temporal: {namespace: aiplane-deps, selector: "app=temporal"}
+    cache: {namespace: aiplane-deps, selector: "app=valkey"}
+  ready_timeout_s: 240
+recovery_s: 120
+# upgrade: not configured here (no local recipe yet), so the upgrade check reports "not certified"
