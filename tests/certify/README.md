@@ -3,7 +3,7 @@
 Black-box checks that run against a DEPLOYED component through its public API only. Configured by URL and tokens, so an adopter runs
 the same suite against their own cluster. Framework: `src/aiplane/certify/`. Suites: `tests/certify/<component>/`.
 
-Implemented: `retrieval`. Not yet: jobs, real-time, connectors, agents, sources and parsing, speech.
+Implemented: `retrieval`, `sources` (sources and parsing, shape F). Not yet: jobs, real-time, connectors, agents, speech.
 
 ## Run it
 
@@ -90,6 +90,30 @@ tenant's token) and waits for it; your host's `document_source` must serve the d
 
 Search is read-only: "no lost or duplicated work" is checked as no wrong or duplicated results. The gateway, reranker and the
 host's token verifier are not exercised on their own.
+
+## Sources and parsing checks (`--component sources`)
+
+`--url` is the job API; the retrieval API goes in the config as `urls.retrieval` (parsing results are read through search). The suite
+seeds itself through the job API (`pack_ingest` as the authorised user and the other tenant); your host's `document_source` must serve the
+documents in the table at the top of `tests/certify/sources/sources_kit.py` (notes, salaries, board docx, roadmap pptx, memo text PDF,
+scan image-only PDF, hostile pptx, and the other tenant's notes; `deploy/stubhost` serves them). Local recipe: `deploy/local/certify/sources.sh`
+(config `sources.local.yaml`; chaos targets `worker-parse`, `worker-ingest`, `job-api`, `postgres`, `temporal`, `cache`).
+
+| area | category | proves |
+| --- | --- | --- |
+| `POST /v1/jobs` pack_ingest, `GET /v1/jobs/{id}`, cancel, retry-item | functional | 202 fields, completed at 100 percent with every item done; same key is the same job; 422 for unknown type, bad key, missing or wrong `doc_ids`, non-JSON; 401 for every bad header without echoing the token; 404 unknown job on every job route; retry-item 409 on a pack_ingest job; cancel ends `cancelled`; correlation id validated |
+| parsing, read through search | functional | markdown, docx, pptx, text PDF (page anchors 1 and 2, heading path), scanned PDF (OCR text found), outlines; re-ingest gives identical chunk ids, none duplicated |
+| hostile and unknown documents | functional | the hostile pptx item fails with `ParseLimitExceeded`, the items next to it finish (`completed_with_gaps`), it has no outline, the next document parses; an unknown id fails alone; all items failing is `failed` |
+| `/v1/sources*` | functional | only where the routes are mounted (connector manifests): upload, storage, verify_at_query, connector+mirror, http, unknown kind, bad options, extra fields, empty uri all 422; assigned needs a source admin; loopback, private, metadata and look-alike hosts refused; 401; unknown source 404 for three identities. Otherwise "not certified: routes not mounted" |
+| access and tenants | isolation | each document's host ACL decides who finds it (alice all, bob not salaries or scan, positive control for every miss); `k=1` still returns a permitted passage; the other tenant finds none of tenant a (control: its own notes); same document id in two tenants stays two documents; ingesting as bob or as the other tenant cannot widen or move a document; jobs are visible to their creator only (same 404 as unknown); someone else's idempotency key is 409 or a separate job; tenant/user in the body ignored |
+| kill worker-parse (during the first parse), worker-ingest, job-api; restart PostgreSQL, Temporal, cache | resilience | the job finishes `completed`, each of the six items present once and done, chunk ids identical to a clean ingest, same key still the same job, access rules unchanged |
+| upgrade | upgrade | chunks and what the unauthorised user sees identical across the hooks; re-ingest on the new version changes nothing |
+| readiness | individual | neither API depends on NATS, Centrifugo or a bridge |
+
+Not certified, always: staging bytes lifecycle (the bucket is not a public API), the orphan sweep (no route, 7 day threshold), and a sync, freeze or
+cross-tenant check of a registered source (needs a connector the deployment can open; the suite never writes source rows itself). Parse results are
+cached by document content: only the first ingest of a fresh deployment really parses, so the kill-during-parse check is real only there (on a warm
+deployment it reports "not certified: the job was over before it could be disturbed").
 
 ## Adding a component suite
 
