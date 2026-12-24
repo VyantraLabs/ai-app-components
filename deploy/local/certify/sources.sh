@@ -44,6 +44,7 @@ if [ -z "${SKIP_ROUTES:-}" ]; then
   echo "== run 3: F plus the m365 connector manifest, so /v1/sources is mounted (chaos off)"
   db_secret $NS job $DB
   shape_upgrade document-pipeline $NS --set-file 'files.connectorManifests.m365\.yaml'="$REPO/config/connectors/m365.yaml"
-  for _ in $(seq 60); do curl -fs "http://127.0.0.1:$JPORT/readyz" >/dev/null 2>&1 && break; sleep 2; done
+  pkill -f "port-forward svc/aiplane-job-api $JPORT:8080" || true   # bound to the old pod: the loop reconnects to the new one
+  sleep 3; for _ in $(seq 60); do curl -fs "http://127.0.0.1:$JPORT/readyz" >/dev/null 2>&1 && break; sleep 2; done
   certify --config "$NOCHAOS" --shape "F document-pipeline plus connector manifest (source routes mounted)" || echo "exit $?"
 fi
