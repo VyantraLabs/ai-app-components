@@ -99,6 +99,28 @@ async def test_session_audience_through_the_real_adapter(base):
     await context.aclose()
 
 
+async def test_sessions_for_the_fail_closed_checks(base):
+    """s-empty exists with nobody in it; s-broken answers 500; both are what the chat API must refuse."""
+    context = HttpSessionContext(base, auth_header=AUTH)
+    assert await context.audience("acme", "s-empty") == []
+    with pytest.raises(httpx.HTTPStatusError):  # a 5xx is a failure, never an empty audience
+        await context.audience("acme", "s-broken")
+    await context.aclose()
+
+
+async def test_pdf_fixtures_one_with_a_text_layer_one_image_only(base):
+    from aiplane.core.adapters.http import HttpDocumentSource
+
+    source = HttpDocumentSource(base, auth_header=AUTH)
+    text, scan = await source.fetch("acme", "memo"), await source.fetch("acme", "scan")
+    await source.aclose()
+    assert text.acl_principals == [] and scan.acl_principals == ["group:finance"]
+    assert text.media_type == scan.media_type == "application/pdf"
+    assert text.data.startswith(b"%PDF-") and b"Quarterly harbour inspection" in text.data
+    assert scan.data.startswith(b"%PDF-") and b"/Image" in scan.data
+    assert b"BT" not in scan.data and b"harbour" not in scan.data  # nothing but pixels
+
+
 async def test_session_audience_needs_the_auth_header(base):
     context = HttpSessionContext(base)
     with pytest.raises(httpx.HTTPStatusError):

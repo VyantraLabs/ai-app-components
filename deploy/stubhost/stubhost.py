@@ -27,7 +27,9 @@ TOKENS = {
 }
 GROUPS = {("acme", "alice"): ["finance", "eng"], ("acme", "bob"): ["eng"], ("globex", "carol"): ["ops"]}
 # (tenant, session) -> user ids; alice and bob share a session, carol has her own.
-SESSIONS = {("acme", "s-acme"): ["alice", "bob"], ("globex", "s-globex"): ["carol"]}
+# s-empty exists with nobody in it; s-broken answers 500 (see do_GET); any other name is 404. All three must make the chat API refuse.
+SESSIONS = {("acme", "s-acme"): ["alice", "bob"], ("globex", "s-globex"): ["carol"], ("acme", "s-empty"): []}
+BROKEN_SESSIONS = {("acme", "s-broken")}
 
 
 def principals(tenant: str, user: str) -> list[str]:
@@ -77,13 +79,55 @@ def _pptx(rows: int = 0) -> bytes:
     return out.getvalue()
 
 
-_MD, _DOCX, _PPTX = "text/markdown", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+def _pdf_text() -> bytes:
+    """Two pages with a real text layer (Helvetica, no fonts or libraries needed): headings and paragraphs."""
+    pages = [
+        [(18, "Harbour Report"), (11, "Quarterly harbour inspection found no cracks in the east pier."), (11, "Mooring chains were replaced in March.")],
+        [(18, "Findings"), (11, "The crane certificate expires in November."), (11, "Night lighting passed the audit.")],
+    ]
+    objs: list[bytes] = [b"<< /Type /Catalog /Pages 2 0 R >>", b"", b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    kids = []
+    for lines in pages:
+        y, ops = 760, []
+        for size, text in lines:
+            ops.append(f"BT /F1 {size} Tf 72 {y} Td ({text}) Tj ET")
+            y -= size * 2.4
+        stream = "\n".join(ops).encode()
+        objs.append(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream))
+        objs.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>" % len(objs))
+        kids.append(len(objs) + 1)
+    objs[1] = b"<< /Type /Pages /Count %d /Kids [%s] >>" % (len(pages), b" ".join(b"%d 0 R" % k for k in kids))
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for i, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (i, body)
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    return bytes(out + b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref))
+
+
+def _pdf_scanned() -> bytes:
+    """One page that is only a bitmap of text (needs OCR): Pillow, which python-pptx already brings."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("L", (1240, 700), 255)
+    draw, font = ImageDraw.Draw(image), ImageFont.load_default(size=56)
+    for i, line in enumerate(["Scanned Memo", "Lighthouse lamp replacement", "approved by the finance committee"]):
+        draw.text((60, 60 + i * 130), line, fill=0, font=font)
+    out = io.BytesIO()
+    image.save(out, "PDF", resolution=150.0)
+    return out.getvalue()
+
+
+_MD, _DOCX, _PPTX, _PDF = "text/markdown", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/pdf"
 # (tenant, doc_id) -> (filename, media_type, acl_principals, content builder). An empty acl is tenant-wide.
 DOCUMENTS = {
     ("acme", "notes"): ("notes.md", _MD, [], lambda: b"# Notes\n\nThe team lunch is on Friday.\n"),
     ("acme", "salaries"): ("salaries.md", _MD, ["group:finance"], lambda: b"# Salaries\n\nThe salary bands are confidential.\n"),
     ("acme", "board"): ("board.docx", _DOCX, [], _docx),
     ("acme", "roadmap"): ("roadmap.pptx", _PPTX, ["group:eng"], _pptx),
+    ("acme", "memo"): ("memo.pdf", _PDF, [], _pdf_text),
+    ("acme", "scan"): ("scan.pdf", _PDF, ["group:finance"], _pdf_scanned),
     ("acme", "hostile"): ("hostile.pptx", _PPTX, [], lambda: _pptx(rows=17000)),
     ("globex", "notes"): ("notes.md", _MD, [], lambda: b"# Globex notes\n\nOnly globex sees this.\n"),
 }
@@ -170,6 +214,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._cache[key] = DOCUMENTS[key][3]()
             return self._reply(200, self._cache[key], DOCUMENTS[key][1])
         if parts[0] == "sessions" and len(parts) == 4 and parts[3] == "audience":
+            if (parts[1], parts[2]) in BROKEN_SESSIONS:
+                return self._reply(500, {})
             members = SESSIONS.get((parts[1], parts[2]))
             if members is None:
                 return self._reply(404, {})
