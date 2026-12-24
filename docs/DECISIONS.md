@@ -864,3 +864,24 @@ Decision: the package exports load on first access (PEP 562 module `__getattr__`
 ## 2026-12-24 job-api image gets the staging extra
 
 Decision: the job-api image installs the `staging` extra (boto3; optional group `staging` in `pyproject.toml`, `deploy/docker/build.sh`, and the entrypoints table row in this file). With connectors and a staging bucket configured, job-api opens the staging bucket at start-up and crash-looped on the missing import.
+
+## 2026-12-24 T70 Model calls heartbeat; job status falls back to Temporal describe
+
+Decision:
+- Model-call activities heartbeat every 5 s and carry a 15 s heartbeat timeout (`genflow/policies.py`), so Temporal notices a killed worker after about 15 s instead of the 300 s activity timeout. Measured on kind: kill to completion 18, 19, 21, 23 s (the replacement attempt starts 16.7 to 17.1 s after the kill; history shows attempt 2 with a heartbeat-timeout failure of attempt 1).
+- `GET /v1/jobs/{id}` queries the workflow with a 2 s timeout; if no worker answers it returns the server's own record (`describe`: state, and for a finished run the result refs) with `source: "describe"` and no items or progress. Measured with no worker pod up: 2.1 to 2.4 s.
+- No job-status table in PostgreSQL. Storing the full status there is a later item (T75).
+
+## 2026-12-24 T69 One switch for the job-api database
+
+Decision: `components.job-api.database` gives job-api its PostgreSQL URL (`AIPLANE_PG_URL` from Secret `aiplane-job-db`) and its PostgreSQL egress rule together; connector manifests imply it. The chart cannot see an optional Secret, so the Secret alone changes nothing, and a URL without egress (pod running, never Ready) can no longer be rendered. Checked on kind for shapes B and F: Secret present and no switch gives a Ready pod serving `/v1/jobs` and no transcript route (404); with the switch the transcript route answers 200 to a member and 403 to a non-member.
+
+## 2026-12-24 T71 HttpSessionContext fails closed
+
+Decision: the `http` adapter of the `session_context` port (`GET {base}/sessions/{tenant}/{session}/audience`) fails closed.
+- 404, an empty audience or a missing or empty id give no audience: the API answers 403 `not_a_session_member`.
+- A 5xx, a timeout, a malformed body or an answer for another tenant or session gives 503 and no model call.
+- No caching: every check asks the host.
+- A `base_url` with userinfo is refused at construction; ids `.` and `..` are refused.
+- The chat API also answers 503, not 401, when the host cannot verify the token (the verifier raising anything but `PermissionError`); only a rejected token is 401.
+Checked on kind (shape E): an empty session and an unknown session give 403, a session whose lookup answers 500 gives 503, the stub scaled to 0 gives 503; the stub's `/seen` shows no gateway chat request for any of them.
