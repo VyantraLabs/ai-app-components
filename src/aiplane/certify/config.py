@@ -64,10 +64,11 @@ class CertifyConfig(BaseModel):
     documents: list[Document] = Field(default_factory=lambda: list(STUB_DOCUMENTS))
     chaos: ChaosConfig = Field(default_factory=ChaosConfig)
     upgrade: UpgradeConfig = Field(default_factory=UpgradeConfig)
+    options: dict[str, str] = Field(default_factory=dict)   # component-specific settings; a key containing "secret" is redacted from reasons
     recovery_s: float = 90   # how long after a kill or restart requests may keep failing
 
     def secrets(self) -> list[str]:
-        return [t for t in self.tokens.model_dump().values() if t]
+        return [t for t in self.tokens.model_dump().values() if t] + [v for k, v in self.options.items() if "secret" in k and v]
 
 
 def load_config(component: str, file: Path | None, env: dict[str, str], flags: dict[str, Any]) -> CertifyConfig:

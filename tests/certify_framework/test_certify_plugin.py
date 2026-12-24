@@ -39,12 +39,15 @@ def test_xfail():
 
 def test_leaks_token():
     raise RuntimeError("calling with s3cret-token failed")
+
+def test_leaks_option_secret():
+    raise RuntimeError("signing with hmac-key at nats://x failed")
 '''
 
 
 @pytest.fixture
 def results(pytester):
-    cfg = pytester.makefile(".json", cfg='{"tokens": {"authorised": "s3cret-token"}}')
+    cfg = pytester.makefile(".json", cfg='{"tokens": {"authorised": "s3cret-token"}, "options": {"token_secret": "hmac-key", "nats_url": "nats://x"}}')
     pytester.makepyfile(test_suite=SUITE)
     out = pytester.path / "results.json"
     pytester.runpytest_inprocess("-p", "aiplane.certify.plugin", "--certify-config", str(cfg), "--certify-results", str(out))
@@ -56,7 +59,7 @@ def test_each_outcome_is_mapped(results):
     assert got == {
         "test_ok": "passed", "test_noted": "passed", "test_bad": "failed", "test_skip": "not_certified",
         "test_hook_missing": "not_certified", "test_setup_error": "failed", "test_xfail": "failed",
-        "test_leaks_token": "failed",
+        "test_leaks_token": "failed", "test_leaks_option_secret": "failed",
     }
 
 
@@ -71,6 +74,11 @@ def test_skip_reason_and_category_are_kept(results):
 
 def test_token_is_redacted_from_a_failure_reason(results):
     assert "s3cret-token" not in results["test_leaks_token"]["reason"]
+
+
+def test_option_secrets_are_redacted_but_plain_options_are_not(results):
+    reason = results["test_leaks_option_secret"]["reason"]
+    assert "hmac-key" not in reason and "nats://x" in reason
 
 
 def check(outcome):
