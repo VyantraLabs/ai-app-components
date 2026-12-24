@@ -1,0 +1,22 @@
+# Certification config for the local kind cluster (deploy/local/certify/jobs.sh): shape B, the stub host's public dev tokens.
+# Adopters copy this file and replace URLs, tokens, sessions, hooks and the chaos selectors (tests/certify/jobs/README.md).
+shape: "B durable-jobs (kind-aiplane-local)"
+tokens:
+  authorised: dev-alice      # acme, member of session s-acme
+  unauthorised: dev-bob      # acme, also a member of s-acme, but not the creator of alice's personal jobs
+  other_tenant: dev-carol    # globex
+sessions: {shared: s-acme, closed: s-empty}   # s-acme: alice and bob; s-empty: nobody
+model_delay: ["deploy/local/certify/stub-delay.sh", "aiplane-shape-b", "{seconds}"]
+chaos:
+  kind: kubectl
+  context: kind-aiplane-local    # the only context this file lets the suite touch
+  targets:
+    worker_bulk: {namespace: aiplane-shape-b, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=worker-bulk"}
+    job_api: {namespace: aiplane-shape-b, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=job-api"}
+    host: {namespace: aiplane-shape-b, selector: "app=stubhost"}
+    temporal: {namespace: aiplane-deps, selector: "app=temporal"}
+    postgres: {namespace: aiplane-deps, selector: "app=postgres"}
+    cache: {namespace: aiplane-deps, selector: "app=valkey"}
+  ready_timeout_s: 180
+recovery_s: 90
+# urls.seen and urls.jobs are set by jobs.sh (port-forwards). upgrade: not configured (no local recipe yet): "not certified"
