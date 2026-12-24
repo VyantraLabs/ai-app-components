@@ -65,6 +65,7 @@ class CertifyConfig(BaseModel):
     chaos: ChaosConfig = Field(default_factory=ChaosConfig)
     upgrade: UpgradeConfig = Field(default_factory=UpgradeConfig)
     recovery_s: float = 90   # how long after a kill or restart requests may keep failing
+    options: dict[str, Any] = Field(default_factory=dict)   # per-suite settings, documented by the suite (tests/certify/<component>/)
 
     def secrets(self) -> list[str]:
         return [t for t in self.tokens.model_dump().values() if t]
@@ -82,6 +83,8 @@ def load_config(component: str, file: Path | None, env: dict[str, str], flags: d
                 data.setdefault("urls", {})[component] = value
             elif name == "jobs_url":
                 data.setdefault("urls", {})["jobs"] = value
+            elif name == "connector_module":
+                data.setdefault("options", {})[name] = value
             elif name.endswith("token"):
                 data.setdefault("tokens", {})[name.removesuffix("_token") or "authorised"] = value
             else:

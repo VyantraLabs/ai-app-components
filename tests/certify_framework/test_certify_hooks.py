@@ -94,3 +94,16 @@ def test_upgrade_hook_runs_the_command_and_a_failure_is_an_error(tmp_path):
     assert marker.exists()
     with pytest.raises(RuntimeError, match="exited 3"):
         Upgrade(UpgradeConfig(prepare_old=["sh", "-c", "exit 3"])).prepare_old()
+
+
+def test_logs_reads_every_pod_of_the_target_with_the_pinned_context():
+    c, fake = chaos([pods(("1", True, False), ("2", True, False))])
+    c.logs("retrieval")
+    reads = [a for a in fake.calls if "logs" in a]
+    assert [a[a.index("logs") + 1] for a in reads] == ["p-1", "p-2"]
+    assert all(a[:3] == ["kubectl", "--context", "kind-aiplane-local"] for a in reads)
+
+
+def test_no_chaos_cannot_read_logs():
+    with pytest.raises(NotCertifiable, match="no chaos hook"):
+        NoChaos().logs("retrieval")

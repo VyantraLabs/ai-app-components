@@ -39,12 +39,15 @@ def test_xfail():
 
 def test_leaks_token():
     raise RuntimeError("calling with s3cret-token failed")
+
+def test_leaks_declared_secret():
+    raise RuntimeError("upstream said fake-upstream-key")
 '''
 
 
 @pytest.fixture
 def results(pytester):
-    cfg = pytester.makefile(".json", cfg='{"tokens": {"authorised": "s3cret-token"}}')
+    cfg = pytester.makefile(".json", cfg='{"tokens": {"authorised": "s3cret-token"}, "options": {"secrets": ["fake-upstream-key"]}}')
     pytester.makepyfile(test_suite=SUITE)
     out = pytester.path / "results.json"
     pytester.runpytest_inprocess("-p", "aiplane.certify.plugin", "--certify-config", str(cfg), "--certify-results", str(out))
@@ -56,7 +59,7 @@ def test_each_outcome_is_mapped(results):
     assert got == {
         "test_ok": "passed", "test_noted": "passed", "test_bad": "failed", "test_skip": "not_certified",
         "test_hook_missing": "not_certified", "test_setup_error": "failed", "test_xfail": "failed",
-        "test_leaks_token": "failed",
+        "test_leaks_token": "failed", "test_leaks_declared_secret": "failed",
     }
 
 
@@ -71,6 +74,10 @@ def test_skip_reason_and_category_are_kept(results):
 
 def test_token_is_redacted_from_a_failure_reason(results):
     assert "s3cret-token" not in results["test_leaks_token"]["reason"]
+
+
+def test_a_secret_a_suite_declares_is_redacted_too(results):
+    assert "fake-upstream-key" not in results["test_leaks_declared_secret"]["reason"]
 
 
 def check(outcome):

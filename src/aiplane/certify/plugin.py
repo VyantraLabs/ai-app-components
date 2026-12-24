@@ -26,8 +26,9 @@ def pytest_configure(config: pytest.Config) -> None:
     config._certify = {"checks": {}, "secrets": []}  # type: ignore[attr-defined]
     path = config.getoption("--certify-config")
     if path:
-        tokens = json.loads(Path(path).read_text()).get("tokens", {})
-        config._certify["secrets"] = [t for t in tokens.values() if t]  # type: ignore[attr-defined]
+        loaded = json.loads(Path(path).read_text())
+        extra = loaded.get("options", {}).get("secrets", [])   # strings a suite declares must never appear anywhere
+        config._certify["secrets"] = [t for t in [*loaded.get("tokens", {}).values(), *extra] if t]  # type: ignore[attr-defined]
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
