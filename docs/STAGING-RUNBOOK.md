@@ -211,7 +211,7 @@ The chart reads only references; create these in `$NS` **before** `helm install`
 | `aiplane-chat-db` | `url` | chat-api | yes |
 | `aiplane-worker-db` | `url` | worker-interactive, -bulk, -ingest | yes |
 | `aiplane-parse-db` | `url` | worker-parse only (role `aiplane_parse`, not optional) | yes, before the upgrade that brings T53; a missing Secret leaves the pod in `CreateContainerConfigError` |
-| `aiplane-job-db` | `url` | job-api (`optional`) | **only with connector manifests.** Without them the job API's postgres egress rule is not rendered (`networkpolicies.yaml`), so a job API that was given a DSN would fail its `pg` readiness check. Do not create it for the first staging install. |
+| `aiplane-job-db` | `url` | job-api (`optional`) | **only with connector manifests or `components.job-api.database=true`.** Without either the chart neither injects the DSN nor renders the job API's postgres egress rule, so the Secret is ignored. Do not create it for the first staging install. |
 | `aiplane-redis` | `url` | job-api, chat-api, workers, bridge | yes |
 | `aiplane-nats` | `url` | workers, bridge | yes |
 | `aiplane-gateway` | `api-key` | retrieval-api, chat-api, interactive/bulk/ingest workers (all `optional`) | if the gateway wants a key |
