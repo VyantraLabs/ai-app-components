@@ -66,6 +66,11 @@ components:
   worker-parse:
     enabled: false
     replicas: 1
+    # Local only: the kind node has 8 GB, the chart's 2 CPU / 4Gi request does not schedule next to the dependencies.
+    # The limits stay as the chart sets them, so the parse child still has its 3072 MiB (config.parseMemoryMib) to use.
+    resources:
+      requests: {cpu: 500m, memory: 1Gi}
+      limits: {cpu: 2, memory: 4Gi}
   bridge:
     enabled: false
     replicas: 1

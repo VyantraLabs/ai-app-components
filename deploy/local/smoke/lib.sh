@@ -86,8 +86,16 @@ deps_scale() {
   for d in "$@"; do
     [ "$d" = postgres ] && target=statefulset/postgres || target=deploy/$d
     if [ "$n" -gt 0 ]; then kc -n aiplane-deps rollout status "$target" --timeout=180s >/dev/null
+      if [ "$d" = minio ]; then ensure_bucket; fi
     else for _ in $(seq 60); do [ -z "$(kc -n aiplane-deps get pods -l "app=${d}" --no-headers 2>/dev/null)" ] && break; sleep 1; done; fi
   done
+}
+
+# MinIO keeps its data in an emptyDir: a restart (scale 0 -> 1) loses the bucket the deps' minio-init Job made once. Make it again.
+ensure_bucket() {
+  kc -n aiplane-deps delete job minio-init --ignore-not-found >/dev/null
+  kc apply -f "$REPO/deploy/local/deps/minio.yaml" >/dev/null
+  kc -n aiplane-deps wait --for=condition=complete job/minio-init --timeout=120s >/dev/null
 }
 
 # helm install of a shape; prints TIME_TO_READY_S. $1 shape file, $2 namespace, rest = extra helm args
