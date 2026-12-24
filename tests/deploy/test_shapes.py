@@ -205,3 +205,12 @@ def test_every_host_port_points_at_the_stub_host_root():
     [files] = [d for d in docs("retrieval-only") if d["metadata"]["name"] == "aiplane-files"]
     ports = yaml.safe_load(files["data"]["host-ports.yaml"])
     assert {p["base_url"] for p in ports.values()} == {"http://stubhost.aiplane.svc:8080"}
+
+
+def test_a_parse_pool_installed_first_gets_the_gateway_url_the_worker_requires():
+    """STAGING-RUNBOOK order: worker-parse goes first, alone. Every worker pool needs AIPLANE_GATEWAY_URL at start-up
+    (services/worker.py REQUIRED), but only components with gateway egress used to bring it into the ConfigMap."""
+    out = render(extra=["--set", "components.worker-parse.enabled=true"])
+    assert out.returncode == 0, out.stderr
+    found = [d for d in yaml.safe_load_all(out.stdout) if d]
+    assert "AIPLANE_GATEWAY_URL" in env_names(found)

@@ -3,6 +3,7 @@ push a job event through NATS -> the deployed bridge -> Centrifugo, receive it, 
 reconnect with recovery and receive the missed message. Usage: smoke_c.py <namespace>. Dev secrets are the public ones of deploy/local/deps/centrifugo.yaml."""
 import asyncio
 import json
+import os
 import sys
 import time
 
@@ -18,6 +19,7 @@ from aiplane.services import jobwatch
 from _k8s import check, port_forward
 
 NS = sys.argv[1]
+CACHE = os.environ.get("SMOKE_CACHE", "valkey")   # the cache service the job API side of the contract writes to (G swaps it for redis)
 ALICE = Identity(tenant_id="acme", user_id="alice", roles=["member"])
 CHANNEL = user_channel("acme", "alice")
 JOB = f"smoke-{int(time.time())}"
@@ -64,7 +66,7 @@ async def main() -> None:
     except PermissionError:
         check(True, "issuer refuses a subscription token for another tenant's channel")
     with port_forward("aiplane-deps", "svc/centrifugo", 8000) as cport, port_forward("aiplane-deps", "svc/nats", 4222) as nport, \
-            port_forward("aiplane-deps", "svc/valkey", 6379) as rport:
+            port_forward("aiplane-deps", f"svc/{CACHE}", 6379) as rport:
         r = aioredis.from_url(f"redis://127.0.0.1:{rport}")
         await jobwatch.remember(r)(ALICE, JOB, "run-1")  # the job API's side of the contract: who asked for this job
         bus = await NatsBus.connect(f"nats://127.0.0.1:{nport}")

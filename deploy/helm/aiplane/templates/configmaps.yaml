@@ -15,7 +15,8 @@ data:
   AIPLANE_TEMPORAL_NAMESPACE: {{ . | quote }}
   {{- end }}
   {{- end }}
-  {{- if include "aiplane.uses" (dict "root" . "target" "gateway") }}
+  {{- /* worker-parse has no gateway egress, but every worker pool requires the URL at start-up (services/worker.py REQUIRED). */}}
+  {{- if or (include "aiplane.uses" (dict "root" . "target" "gateway")) (index .Values.components "worker-parse").enabled }}
   {{- with tpl (toString .Values.config.gatewayUrl) . }}
   AIPLANE_GATEWAY_URL: {{ . | quote }}
   {{- end }}
