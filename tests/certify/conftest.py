@@ -5,7 +5,7 @@ A run without it (plain `pytest tests`) skips every check: a skip is "not certif
 import pytest
 
 from aiplane.certify.config import CertifyConfig
-from aiplane.certify.hooks import Upgrade, make_chaos
+from aiplane.certify.hooks import ModelDelay, Upgrade, make_chaos
 
 
 @pytest.fixture(scope="session")
@@ -25,3 +25,8 @@ def chaos(cfg):
 @pytest.fixture(scope="session")
 def upgrade(cfg):
     return Upgrade(cfg.upgrade)
+
+
+@pytest.fixture(scope="session")
+def model_delay(cfg):
+    return ModelDelay(cfg.model_delay)

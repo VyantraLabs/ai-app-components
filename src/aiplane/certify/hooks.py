@@ -98,5 +98,20 @@ class Upgrade:
         self._run("upgrade")
 
 
+class ModelDelay:
+    """Adopter command that makes every model call take `seconds` (0 restores normal), so a job runs long enough to be disturbed.
+    argv is a list; the text `{seconds}` in an argument is replaced. The command returns once the new delay is in force."""
+
+    def __init__(self, argv: list[str] | None):
+        self._argv = argv
+
+    def set(self, seconds: int) -> None:
+        if not self._argv:
+            raise NotCertifiable("no model_delay hook configured: nothing can hold a model call open while a pod is killed")
+        code = subprocess.run([a.replace("{seconds}", str(seconds)) for a in self._argv], capture_output=True, timeout=300, check=False).returncode
+        if code:
+            raise RuntimeError(f"model_delay hook exited {code}")
+
+
 def make_chaos(cfg: CertifyConfig) -> Chaos:
     return KubectlChaos(cfg.chaos) if cfg.chaos.kind == "kubectl" else NoChaos()
