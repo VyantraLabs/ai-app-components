@@ -106,11 +106,12 @@ def _pdf_text() -> bytes:
     return bytes(out + b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref))
 
 
-def _pdf_scanned() -> bytes:
-    """One page that is only a bitmap of text (needs OCR): Pillow, which python-pptx already brings."""
+def _pdf_scanned(size: tuple[int, int] = (1240, 700)) -> bytes:
+    """One page that is only a bitmap of text (needs OCR): Pillow, which python-pptx already brings.
+    A big `size` is small on the wire (white pixels compress) and large once decoded, like the hostile pptx."""
     from PIL import Image, ImageDraw, ImageFont
 
-    image = Image.new("L", (1240, 700), 255)
+    image = Image.new("L", size, 255)
     draw, font = ImageDraw.Draw(image), ImageFont.load_default(size=56)
     for i, line in enumerate(["Scanned Memo", "Lighthouse lamp replacement", "approved by the finance committee"]):
         draw.text((60, 60 + i * 130), line, fill=0, font=font)
@@ -128,6 +129,7 @@ DOCUMENTS = {
     ("acme", "roadmap"): ("roadmap.pptx", _PPTX, ["group:eng"], _pptx),
     ("acme", "memo"): ("memo.pdf", _PDF, [], _pdf_text),
     ("acme", "scan"): ("scan.pdf", _PDF, ["group:finance"], _pdf_scanned),
+    ("acme", "bigscan"): ("bigscan.pdf", _PDF, [], lambda: _pdf_scanned((4960, 7016))),   # A4 at 600 dpi: the parse-memory test document
     ("acme", "hostile"): ("hostile.pptx", _PPTX, [], lambda: _pptx(rows=17000)),
     ("globex", "notes"): ("notes.md", _MD, [], lambda: b"# Globex notes\n\nOnly globex sees this.\n"),
 }
