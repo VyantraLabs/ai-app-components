@@ -8,6 +8,7 @@ import uuid
 from dataclasses import dataclass
 
 import httpx
+from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
 from aiplane.certify import ensure
@@ -75,11 +76,22 @@ class Listener:
 
     def __init__(self, ws_url: str, secret: str, tenant: str, user: str):
         self.channel = user_channel(tenant, user)
-        self.ws = connect(ws_url, open_timeout=10)
+        self.ws = self._connect(ws_url)
         self.ws.send(json.dumps({"id": 1, "connect": {"token": jwt(secret, {"sub": user}), "name": "certify"}}))
         self.ws.send(json.dumps({"id": 2, "subscribe": {"channel": self.channel, "token": jwt(secret, {"sub": user, "channel": self.channel})}}))
         self.pushes: list[dict] = []
         self._until(lambda m: m.get("id") == 2, 10, "the subscription was not confirmed")
+
+    @staticmethod
+    def _connect(ws_url: str):
+        """Up to 3 attempts at the handshake only: a `kubectl port-forward` tunnel sometimes drops the first upgrade. Everything after it is not retried."""
+        for attempt in range(3):
+            try:
+                return connect(ws_url, open_timeout=10)
+            except (OSError, WebSocketException):
+                if attempt == 2:
+                    raise
+                time.sleep(1)
 
     def _until(self, done, timeout_s: float, why: str) -> None:
         deadline = time.monotonic() + timeout_s
