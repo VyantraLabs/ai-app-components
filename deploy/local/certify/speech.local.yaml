@@ -1,0 +1,19 @@
+# Certification config for the local kind cluster (deploy/local/certify/speech.sh): shape B (job API) with the transcript route on.
+# Deployed mode: tokens are the stub host's public dev tokens. Library mode needs none. PGPORT is filled in by the script.
+# Adopters copy this file and replace URL, tokens, the speech section (texts, session ids) and the chaos selectors (tests/certify/README.md).
+shape: "B durable-jobs + components.job-api.database=true (kind-aiplane-local)"
+tokens:
+  authorised: dev-alice      # acme, in s-acme
+  unauthorised: dev-bob      # acme, in s-acme too (the stub has no session where alice is a member and bob is not)
+  other_tenant: dev-carol    # globex, in s-globex
+speech:
+  pg_url: "postgresql://aiplane_owner:aiplane_owner-dev@127.0.0.1:PGPORT/aiplane_shape_speech"   # public dev value; library-mode scratch sessions only
+chaos:
+  kind: kubectl
+  context: kind-aiplane-local    # the only context this file lets the suite touch
+  targets:
+    speech: {namespace: aiplane-shape-speech, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=job-api"}
+    postgres: {namespace: aiplane-deps, selector: "app=postgres"}
+  ready_timeout_s: 180
+recovery_s: 90
+# upgrade: not configured here (no local recipe yet), so the upgrade check reports "not certified"
