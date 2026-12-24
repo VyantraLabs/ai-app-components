@@ -73,6 +73,8 @@ Per-platform files differ only in: workload-identity pod label (Azure), the Serv
 
 ### Deployment shapes
 
+Which shape fits a use, the exact commands, the database roles and what the local kind run measured: `docs/SHAPES.md`.
+
 `deploy/helm/aiplane/shapes/` installs only what a use needs. `local.yaml` is the on-premises, no-cloud base (local images `docker.io/library/aiplane-<name>:dev` with `pullPolicy: Never`, plain Secrets, dependencies at `*.aiplane-deps.svc`, the stub host at `stubhost.<release namespace>.svc:8080`) and turns every component off; a shape file turns on its own. Shape files are additive, so any combination works.
 
 ```
@@ -238,7 +240,7 @@ Run by hand:
 - `vaults` is in no image (see above).
 - A worker or bridge that cannot reach NATS takes about two minutes to exit, and does not stop on SIGTERM during that time (it was killed after the 15 s stop timeout).
 - The tiktoken cache is read-only at run time, so a tokenizer missing from it is downloaded and then fails to be written; tiktoken's error is caught and the estimate is used (read from the source, not run).
-- The chart was never installed. Digest pinning, `scheduling` and the staged upgrade sequence were rendered and tested offline only. No server-side validation, so CRD schemas (KEDA, External Secrets), NetworkPolicy behaviour, probes under default-deny and hook ordering are untested.
+- The chart was installed on a local kind cluster (v0.2.0, shapes A to G, see `docs/SHAPES.md` and `docs/RELEASE-0.1.md` section 5), never on a cloud cluster. Digest pinning, `scheduling` and the staged upgrade sequence were rendered and tested offline only. No server-side validation, so CRD schemas (KEDA, External Secrets), NetworkPolicy behaviour, probes under default-deny and hook ordering are untested.
 - The ExternalSecret hook: `before-hook-creation` deletes and recreates it on every upgrade, which recreates the Secret it owns. Pods already running keep their environment, but a pod started during that gap could fail to find the Secret. Not observed, only reasoned from the hook and operator documentation.
 - KEDA: trigger type `temporal` and the metadata names `endpoint`, `namespace`, `taskQueue`, `queueTypes`, `targetQueueSize`, `activationTargetQueueSize` were read from https://keda.sh/docs/latest/scalers/temporal/ on 2026-12-18. The minimum KEDA version that ships the scaler and the effect of `queueTypes: workflow,activity` on scaling were not checked.
 - ExternalSecret `apiVersion: external-secrets.io/v1` was read from the External Secrets docs; the installed operator version may not serve it.

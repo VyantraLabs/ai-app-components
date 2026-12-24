@@ -837,3 +837,30 @@ Consequences:
 Observed on a GitHub `ubuntu-latest` runner on 2026-12-23: kernel 7.0.0-1024-azure, `landlock` listed in `/sys/kernel/security/lsm`, `sandbox._landlock_abi()` = 8 (probe run 51244731821). The `test` job sets `AIPLANE_REQUIRE_LANDLOCK=1`, so the Landlock tests cannot skip.
 
 Consequence: a future runner image without Landlock turns CI red on purpose.
+
+## 2026-12-24 Job events can be switched off: AIPLANE_EVENTS=on|off
+
+Decision: `AIPLANE_EVENTS=off` sends job events to a `NullBus` (`services/compose.py`); it logs `job events disabled: no bus configured` once, at WARNING. No fixed contract is touched.
+
+- The worker drops `nats_url` from its required settings when events are off. A missing NATS URL with events on is still refused in production.
+- The bridge refuses `AIPLANE_EVENTS=off`.
+- Chart: `config.events` (default on) renders `off` only while the bridge is disabled. Job-only shapes (`durable-jobs`, `document-pipeline`) set it off, so they need no NATS Secret and no NATS egress.
+
+Consequence: an install where the host consumes job events from NATS itself must keep `config.events` on. Reverse this if a consumer other than the bridge becomes part of the chart.
+
+## 2026-12-24 Deployment shapes
+
+Decision:
+- Each component is enabled individually in the chart. Shape files under `deploy/helm/aiplane/shapes/` merge as a union (`-f a -f b`); `shapes/local.yaml` turns everything off first.
+- `allowWorkersWithoutParse` (default false) lets a shape without `worker-parse` install workers; `durable-jobs` sets it.
+- `migrate` does not create service roles: the DBA role SQL runs first (`docs/STAGING-RUNBOOK.md`).
+
+See `docs/SHAPES.md`.
+
+## 2026-12-24 aiplane.agents exports load lazily
+
+Decision: the package exports load on first access (PEP 562 module `__getattr__`), so slim images such as the bridge, which has no fastapi, can load `session_context` from the shared host ports without importing the chat service. This addresses the open item "Bridge image cannot load the shipped `session_context` plugin" in `docs/RELEASE-0.1.md` section 3; whether the bridge loads such a plugin in a pod was not separately checked.
+
+## 2026-12-24 job-api image gets the staging extra
+
+Decision: the job-api image installs the `staging` extra (boto3; optional group `staging` in `pyproject.toml`, `deploy/docker/build.sh`, and the entrypoints table row in this file). With connectors and a staging bucket configured, job-api opens the staging bucket at start-up and crash-looped on the missing import.
