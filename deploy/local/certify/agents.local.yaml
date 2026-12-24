@@ -1,0 +1,27 @@
+# Certification config for the local kind cluster (deploy/local/certify/agents.sh): shape E (chat) and the stub host's public dev values.
+# Ports match agents.sh (chat 18190, gateway observer 18191, Centrifugo 18192). Adopters copy this file and replace URLs, tokens,
+# sessions, documents and the chaos selectors (tests/certify/README.md).
+shape: "E chat (kind-aiplane-local)"
+urls:
+  gateway_seen: http://127.0.0.1:18191/seen            # the stub host doubles as the model gateway; its /seen lists what the gateway received
+  realtime: ws://127.0.0.1:18192/connection/websocket   # Centrifugo
+tokens:
+  authorised: dev-alice      # acme, group:finance, member of s-acme
+  unauthorised: dev-bob      # acme, no group:finance, member of s-acme
+  other_tenant: dev-carol    # globex, member of s-globex
+  realtime_secret: dev-token-secret-change-me   # the local Centrifugo's public dev token secret
+# documents and chat: omitted, so the defaults are the stub host's (docs and sessions of deploy/stubhost)
+chaos:
+  kind: kubectl
+  context: kind-aiplane-local    # the only context this file lets the suite touch
+  targets:
+    chat: {namespace: aiplane-shape-e, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=chat-api"}
+    retrieval: {namespace: aiplane-shape-e, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=retrieval-api"}
+    bridge: {namespace: aiplane-shape-e, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=bridge"}
+    host: {namespace: aiplane-shape-e, selector: "app=stubhost"}
+    postgres: {namespace: aiplane-deps, selector: "app=postgres"}
+    cache: {namespace: aiplane-deps, selector: "app=valkey"}
+    centrifugo: {namespace: aiplane-deps, selector: "app=centrifugo"}
+  ready_timeout_s: 180
+recovery_s: 90
+# upgrade: not configured here (no local recipe yet), so the upgrade check reports "not certified"
