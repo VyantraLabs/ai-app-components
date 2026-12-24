@@ -1,4 +1,4 @@
-"""Reference connector for the library-mode certification (`python -m aiplane.certify --component connectors --connector-module wiki_connector`).
+"""Reference connector for the library-mode certification (`python3 -m aiplane.certify --component connectors --connector-module wiki_connector`).
 
 A made-up wiki service ("wiki.example.com", never contacted: the transport below answers in process) behind a declarative REST
 manifest. It shows what an adopter's module must expose: MANIFEST, SAMPLE_CALLS, fake_transport(). Adopters point the same flag at their

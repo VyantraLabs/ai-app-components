@@ -4,7 +4,7 @@
 connectors suite against, and the model for an adopter's own module:
 
 ```
-PYTHONPATH=deploy/stubconnector python -m aiplane.certify --component connectors --connector-module wiki_connector
+PYTHONPATH=deploy/stubconnector python3 -m aiplane.certify --component connectors --connector-module wiki_connector
 ```
 
 A module must expose `MANIFEST` (a `ConnectorManifest`), `SAMPLE_CALLS` (valid arguments for every operation) and
