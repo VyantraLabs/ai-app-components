@@ -57,12 +57,15 @@ components:
   worker-interactive:
     enabled: false
     replicas: 1
+    resources: {requests: {cpu: 100m, memory: 256Mi}}   # local only: the 8 GB node must hold a rolling-update surge pod too; limits stay the chart's
   worker-bulk:
     enabled: false
     replicas: 1
+    resources: {requests: {cpu: 100m, memory: 256Mi}}   # local only: the 8 GB node must hold a rolling-update surge pod too; limits stay the chart's
   worker-ingest:
     enabled: false
     replicas: 1
+    resources: {requests: {cpu: 100m, memory: 256Mi}}   # local only: the 8 GB node must hold a rolling-update surge pod too; limits stay the chart's
   worker-parse:
     enabled: false
     replicas: 1
