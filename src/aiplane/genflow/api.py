@@ -8,12 +8,13 @@ who a job belongs to: its session, whose members may start, read or steer it, or
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from typing import Annotated, Any
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, ValidationError
-from temporalio.client import Client, WorkflowHandle
+from temporalio.client import Client, WorkflowExecutionStatus, WorkflowHandle
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
@@ -41,6 +42,7 @@ _INPUT_MODELS: dict[str, type[BaseModel]] = {
     "TranslateWorkflow": TranslateInput,
 }
 log = logging.getLogger(__name__)
+STATUS_QUERY_TIMEOUT = timedelta(seconds=2)  # the query needs a worker; none may be up
 _KEY = re.compile(r"^[A-Za-z0-9._\-]{1,128}$")
 
 
@@ -95,17 +97,41 @@ def create_app(
     async def recorded_memo(handle: WorkflowHandle) -> Any:
         return await (await handle.describe()).memo()
 
-    async def owned_handle(job_id: str, who: Identity) -> tuple[WorkflowHandle, JobStatus]:
-        """Handle for a job the caller may see, or 404. Never reveals that another job exists."""
+    async def recorded_status(handle: WorkflowHandle, job_id: str, who: Identity) -> JobStatus:
+        """What the server alone knows of a run (no worker needed): its state, and for a finished
+        one the result's state and artifact ids. Items and progress live in the workflow only."""
+        job_type = job_id.removeprefix(f"{who.tenant_id}:")
+        if job_type.count(":") != 1 or job_type.split(":")[0] not in routes:
+            raise HTTPException(404, "job not found")  # the id of another tenant whose id starts with ours
+        execution = (await handle.describe(rpc_timeout=STATUS_QUERY_TIMEOUT)).status
+        state, percent, refs = "running", 0, []
+        if execution == WorkflowExecutionStatus.COMPLETED:
+            result = await handle.result(rpc_timeout=STATUS_QUERY_TIMEOUT)
+            state, percent = result["state"], 100
+            refs = result.get("artifact_ids") or ([result["artifact_id"]] if result.get("artifact_id") else [])
+        elif execution == WorkflowExecutionStatus.CANCELED:
+            state = "cancelled"
+        elif execution != WorkflowExecutionStatus.RUNNING:
+            state = "failed"
+        return JobStatus(
+            job_id=job_id, type=job_type.split(":")[0], tenant_id=who.tenant_id, state=state,  # type: ignore[arg-type]
+            percent=percent, result_refs=refs,
+        )
+
+    async def owned_handle(job_id: str, who: Identity) -> tuple[WorkflowHandle, JobStatus, bool]:
+        """Handle for a job the caller may see, or 404. Never reveals that another job exists. The flag
+        says the status came from the server's record because the worker's query did not answer."""
         if not job_id.startswith(f"{who.tenant_id}:"):
             raise HTTPException(404, "job not found")
         handle = client.get_workflow_handle(job_id)
+        recorded = False
         try:
-            status = await handle.query("status", result_type=JobStatus)
+            status = await handle.query("status", result_type=JobStatus, rpc_timeout=STATUS_QUERY_TIMEOUT)
         except RPCError as exc:
             if exc.status == RPCStatusCode.NOT_FOUND:
                 raise HTTPException(404, "job not found") from None
-            raise
+            log.warning("job status query failed, answering from the record tenant=%s status=%s", who.tenant_id, exc.status.name)
+            status, recorded = await recorded_status(handle, job_id, who), True
         if status.tenant_id != who.tenant_id:
             raise HTTPException(404, "job not found")
         memo = await recorded_memo(handle)
@@ -115,7 +141,7 @@ def create_app(
             await member(who, memo["session_id"], HTTPException(404, "job not found"))
         elif not who.user_id or memo.get("user_id") != who.user_id:
             raise HTTPException(404, "job not found")
-        return handle, status
+        return handle, status, recorded
 
     @app.post("/v1/jobs", status_code=202)
     async def create_job(body: JobCreate, who: Who) -> dict[str, Any]:
@@ -175,12 +201,13 @@ def create_app(
 
     @app.get("/v1/jobs/{job_id}")
     async def get_job(job_id: str, who: Who) -> dict[str, Any]:
-        _, status = await owned_handle(job_id, who)
-        return {**status.model_dump(mode="json"), "events_job_id": event_job_id(job_id)}
+        _, status, recorded = await owned_handle(job_id, who)
+        # `source` appears only on an answer from the server's record; it holds no items or progress
+        return {**status.model_dump(mode="json"), "events_job_id": event_job_id(job_id), **({"source": "describe"} if recorded else {})}
 
     @app.post("/v1/jobs/{job_id}/cancel", status_code=202)
     async def cancel_job(job_id: str, who: Who) -> dict[str, Any]:
-        handle, _ = await owned_handle(job_id, who)
+        handle, _, _ = await owned_handle(job_id, who)
         await handle.signal("cancel")
         return {"job_id": job_id, "requested": "cancel"}
 
@@ -188,7 +215,7 @@ def create_app(
     async def retry_item(
         job_id: str, body: RetryItem, who: Who
     ) -> dict[str, Any]:
-        handle, status = await owned_handle(job_id, who)
+        handle, status, _ = await owned_handle(job_id, who)
         if routes.get(status.type, ("",))[0] != "MapReduceWorkflow":
             raise HTTPException(409, "retry-item is supported for map_reduce jobs only")
         if not any(i.item_id == body.item_id and i.state == "failed" for i in status.items):

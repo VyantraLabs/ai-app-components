@@ -4,6 +4,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+from temporalio.client import WorkflowExecutionStatus
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
@@ -19,15 +20,21 @@ class FakeHandle:
         if rec is None:
             raise RPCError("workflow not found", RPCStatusCode.NOT_FOUND, b"")
         assert name == "status"
+        if self.client.query_down:  # no worker up: the query waits until the caller gives up
+            raise RPCError("deadline exceeded", RPCStatusCode.DEADLINE_EXCEEDED, b"")
         return rec["status"]
 
     async def describe(self, **_: Any) -> Any:
-        memo = self.client.workflows[self.id]["memo"]
+        rec = self.client.workflows[self.id]
+        memo = rec["memo"]
 
         async def read() -> dict[str, Any]:  # as WorkflowExecutionDescription.memo()
             return dict(memo)
 
-        return SimpleNamespace(memo=read)
+        return SimpleNamespace(memo=read, status=rec.get("execution_status", WorkflowExecutionStatus.RUNNING))
+
+    async def result(self, **_: Any) -> Any:
+        return self.client.workflows[self.id]["result"]
 
     async def signal(self, name: str, arg: Any = None, **_: Any) -> None:
         self.client.workflows[self.id]["signals"].append((name, arg))
@@ -38,6 +45,7 @@ class FakeTemporalClient:
         self.workflows: dict[str, dict[str, Any]] = {}
         self.schedules: dict[str, Any] = {}
         self.start_calls: list[dict[str, Any]] = []
+        self.query_down = False
 
     async def start_workflow(self, workflow: str, arg: Any, *, id: str, task_queue: str, **kw: Any):
         self.start_calls.append({"workflow": workflow, "arg": arg, "id": id,
