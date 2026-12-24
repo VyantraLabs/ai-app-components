@@ -1,0 +1,93 @@
+"""The plugin's one job: pytest outcomes become passed / failed / not certified, and only a pass counts."""
+import json
+
+import pytest
+
+from aiplane.certify.report import verdict
+
+SUITE = '''
+import pytest
+from aiplane.certify import NotCertifiable, ensure
+
+pytestmark = pytest.mark.certify("functional")
+
+def test_ok():
+    pass
+
+def test_noted(record_property):
+    record_property("note", "3 clean failures")
+
+def test_bad():
+    ensure(False, "wrong count 3")
+
+def test_skip():
+    pytest.skip("no widget")
+
+def test_hook_missing():
+    raise NotCertifiable("no chaos hook configured")
+
+@pytest.fixture
+def broken():
+    raise RuntimeError("fixture broke")
+
+def test_setup_error(broken):
+    pass
+
+@pytest.mark.xfail(reason="later")
+def test_xfail():
+    assert False
+
+def test_leaks_token():
+    raise RuntimeError("calling with s3cret-token failed")
+'''
+
+
+@pytest.fixture
+def results(pytester):
+    cfg = pytester.makefile(".json", cfg='{"tokens": {"authorised": "s3cret-token"}}')
+    pytester.makepyfile(test_suite=SUITE)
+    out = pytester.path / "results.json"
+    pytester.runpytest_inprocess("-p", "aiplane.certify.plugin", "--certify-config", str(cfg), "--certify-results", str(out))
+    return {c["id"].split("::")[-1]: c for c in json.loads(out.read_text())}
+
+
+def test_each_outcome_is_mapped(results):
+    got = {k: v["outcome"] for k, v in results.items()}
+    assert got == {
+        "test_ok": "passed", "test_noted": "passed", "test_bad": "failed", "test_skip": "not_certified",
+        "test_hook_missing": "not_certified", "test_setup_error": "failed", "test_xfail": "failed",
+        "test_leaks_token": "failed",
+    }
+
+
+def test_skip_reason_and_category_are_kept(results):
+    assert results["test_skip"]["reason"] == "no widget"
+    assert results["test_hook_missing"]["reason"] == "no chaos hook configured"
+    assert results["test_bad"]["reason"] == "wrong count 3"
+    assert results["test_noted"]["reason"] == "3 clean failures"
+    assert results["test_ok"]["reason"] == ""
+    assert results["test_ok"]["category"] == "functional"
+
+
+def test_token_is_redacted_from_a_failure_reason(results):
+    assert "s3cret-token" not in results["test_leaks_token"]["reason"]
+
+
+def check(outcome):
+    return {"outcome": outcome}
+
+
+def test_certified_only_when_every_check_passed():
+    assert verdict([check("passed"), check("passed")]) == "certified"
+
+
+def test_a_not_certified_check_is_never_a_pass():
+    assert verdict([check("passed"), check("not_certified")]) == "not certified"
+
+
+def test_a_failure_wins_over_not_certified():
+    assert verdict([check("not_certified"), check("failed"), check("passed")]) == "failed"
+
+
+def test_nothing_ran_is_not_certified():
+    assert verdict([]) == "not certified"
