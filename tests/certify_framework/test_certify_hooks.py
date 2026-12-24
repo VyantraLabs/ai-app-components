@@ -94,3 +94,17 @@ def test_upgrade_hook_runs_the_command_and_a_failure_is_an_error(tmp_path):
     assert marker.exists()
     with pytest.raises(RuntimeError, match="exited 3"):
         Upgrade(UpgradeConfig(prepare_old=["sh", "-c", "exit 3"])).prepare_old()
+
+
+def test_scale_sets_replicas_on_the_selector_and_waits_for_the_pods():
+    c, fake = chaos([pods(("1", True, True)), pods()])
+    c.scale("retrieval", 0)
+    cmd = next(a for a in fake.calls if "scale" in a)
+    assert cmd == ["kubectl", "--context", "kind-aiplane-local", "-n", "ns", "scale", "deployment", "-l", "a=b", "--replicas=0"]
+    c, _ = chaos([pods(("1", False, False)), pods(("1", True, False))])
+    c.scale("retrieval", 1)
+
+
+def test_no_chaos_cannot_scale():
+    with pytest.raises(NotCertifiable):
+        NoChaos().scale("stub", 0)

@@ -64,3 +64,9 @@ def test_seed_fails_when_a_job_does_not_complete():
 
     with pytest.raises(RuntimeError, match="failed"):
         run_seed(seed_cfg("http://jobs"), transport=httpx.MockTransport(handler), sleep=lambda s: None)
+
+
+def test_the_realtime_secret_is_a_secret_and_the_chat_defaults_are_the_stub_hosts():
+    from aiplane.certify.config import CertifyConfig
+    cfg = CertifyConfig(component="agents", tokens={"realtime_secret": "s3cret"})
+    assert cfg.secrets() == ["s3cret"] and cfg.chat.session == "s-acme" and cfg.chat.broken_session == "s-broken"
