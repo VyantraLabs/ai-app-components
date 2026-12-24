@@ -62,7 +62,10 @@ async def sync(temporal: Client, s3, source_id: str, during=None) -> tuple[objec
             hook_done = True
             await asyncio.to_thread(during)
         await asyncio.sleep(0.5)
-    return await result, samples
+    out = await result
+    st = await handle.query(SourceSyncWorkflow.status)
+    print("  JobStatus items:", [(i.item_id[:40], i.state, i.error) for i in st.items])
+    return out, samples
 
 
 async def main() -> None:
@@ -84,7 +87,7 @@ async def main() -> None:
         print("  ai_source_staging after commit:", rows())
         check("src_" in " ".join(await asyncio.to_thread(search, rport, "dev-alice", "Revenue grew third quarter")), "the document is searchable by alice (doc id src_...)")
 
-        print("-- case 2: hostile.pptx (zip of 15000 x 60 empty cells): parse limit -> item rejected")
+        print("-- case 2: hostile.pptx (zip of 17000 x 60 empty cells): parse limit -> item rejected")
         sid = await register(pport, "hostile")
         result, samples = await sync(temporal, s3, sid)
         print("  workflow result:", result.state, result.outcome.counts if result.outcome else result.error)
@@ -95,7 +98,11 @@ async def main() -> None:
 
         print("-- case 3: roadmap.pptx, the gateway disappears while the item is staged: the commit fails after its retries")
         sid = await register(pport, "roadmap")
-        down = lambda: kubectl("-n", NS, "scale", "deploy/stubhost", "--replicas=0")  # noqa: E731
+        def down() -> None:   # PID 1 ignores SIGTERM: scale to 0 AND kill the pod at once, so the in-flight embedding call fails
+            kubectl("-n", NS, "scale", "deploy/stubhost", "--replicas=0")
+            kubectl("-n", NS, "delete", "pod", "-l", "app=stubhost", "--grace-period=0", "--force", "--wait=false")
+
+
         result, samples = await sync(temporal, s3, sid, during=down)
         print("  workflow result:", result.state, (result.outcome.counts if result.outcome else None), "error:", result.error)
         print("  samples:", [(t, len(ks)) for t, ks in samples])

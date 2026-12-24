@@ -64,7 +64,9 @@ def _pptx(rows: int = 0) -> bytes:
         slide_xml = src.read("ppt/slides/slide1.xml")
     table = (
         '<p:graphicFrame xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
-        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphic><a:graphicData '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        '<p:nvGraphicFramePr><p:cNvPr id="99" name="grid"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+        '<p:xfrm><a:off x="0" y="0"/><a:ext cx="1" cy="1"/></p:xfrm><a:graphic><a:graphicData '
         'uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl>' + grid + "</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
     ).encode()
     changed = re.sub(rb"</p:spTree>", table + b"</p:spTree>", slide_xml, count=1)
@@ -82,7 +84,7 @@ DOCUMENTS = {
     ("acme", "salaries"): ("salaries.md", _MD, ["group:finance"], lambda: b"# Salaries\n\nThe salary bands are confidential.\n"),
     ("acme", "board"): ("board.docx", _DOCX, [], _docx),
     ("acme", "roadmap"): ("roadmap.pptx", _PPTX, ["group:eng"], _pptx),
-    ("acme", "hostile"): ("hostile.pptx", _PPTX, [], lambda: _pptx(rows=15000)),
+    ("acme", "hostile"): ("hostile.pptx", _PPTX, [], lambda: _pptx(rows=17000)),
     ("globex", "notes"): ("notes.md", _MD, [], lambda: b"# Globex notes\n\nOnly globex sees this.\n"),
 }
 

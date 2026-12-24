@@ -147,3 +147,17 @@ async def test_seen_lists_the_chat_requests_the_gateway_received(base):
         chats = (await client.get(f"{base}/seen")).json()["chat_requests"]
     assert chats[-1]["model"] == "model-x" and "SYS-MARK" in chats[-1]["text"] and "USER-MARK" in chats[-1]["text"]
     assert all("not recorded" not in c["text"] for c in chats)
+
+
+async def test_hostile_pptx_is_refused_by_the_parse_limits_not_by_a_parser_error(base):
+    """It must trip the element cap (ParseLimitExceeded). It once was a malformed graphicFrame that python-pptx
+    rejected with AttributeError, so a sandbox run showed a parser failure and never exercised the limit."""
+    from aiplane.core.adapters.http import HttpDocumentSource
+    from aiplane.retrieval.isolated import ParseLimitExceeded
+    from aiplane.retrieval.parsing import parser_for
+
+    source = HttpDocumentSource(base, auth_header=AUTH)
+    blob = await source.fetch("acme", "hostile")
+    await source.aclose()
+    with pytest.raises(ParseLimitExceeded):
+        parser_for(blob.media_type).parse(blob)
