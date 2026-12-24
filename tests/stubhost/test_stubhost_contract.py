@@ -134,7 +134,7 @@ def test_gateway_default_delay_and_dimension_are_settable():
 
 
 async def test_seen_lists_the_chat_requests_the_gateway_received(base):
-    import urllib.request
+    import httpx
 
     from aiplane.core.llm import GatewayLLMClient
     from aiplane.core.models import Message
@@ -143,7 +143,7 @@ async def test_seen_lists_the_chat_requests_the_gateway_received(base):
     await llm.chat([Message(role="system", content="SYS-MARK"), Message(role="user", content="USER-MARK")], "model-x")
     await llm.embed(["not recorded"], "text-embedding-3-small")
     await llm.aclose()
-    req = urllib.request.Request(f"{base}/seen", headers={"Authorization": AUTH[1]})
-    chats = json.load(urllib.request.urlopen(req))["chat_requests"]
+    async with httpx.AsyncClient(headers={AUTH[0]: AUTH[1]}) as client:
+        chats = (await client.get(f"{base}/seen")).json()["chat_requests"]
     assert chats[-1]["model"] == "model-x" and "SYS-MARK" in chats[-1]["text"] and "USER-MARK" in chats[-1]["text"]
     assert all("not recorded" not in c["text"] for c in chats)
