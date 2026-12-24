@@ -13,7 +13,7 @@ from aiplane.core.events import user_channel
 from aiplane.core.models import Identity
 from aiplane.realtime import RealtimeTokenIssuer
 
-from _k8s import check, port_forward
+from _k8s import check, kubectl, port_forward
 
 NS = sys.argv[1]
 QUESTION = "salary bands confidential team lunch Friday"
@@ -92,6 +92,31 @@ async def main() -> None:
             check(False, "bad token refused")
         except urllib.error.HTTPError as e:
             check(e.code == 401, "unknown token is refused with 401")
+        # --- fail closed (HttpSessionContext): no audience, unknown session, host error. Never an answer, never a model call.
+        for session, code, why in [("s-empty", 403, "a session with an empty audience"), ("s-unknown", 403, "a session the host does not know"),
+                                   ("s-broken", 503, "a session whose lookup answers 500")]:
+            before = len(seen(stub))
+            try:
+                await asyncio.to_thread(post_turn, chat, "dev-alice", f"conv-{session}", session)
+                check(False, f"{why} must be refused")
+            except urllib.error.HTTPError as e:
+                check(e.code == code, f"alice in {session} ({why}): HTTP {e.code}, expected {code}")
+            check(len(seen(stub)) == before, f"{session}: the stub's /seen shows NO gateway chat request for it")
+    # --- the whole host unavailable: scale the stub to 0. Token check and gateway die with it, so what is asserted is the status.
+    with port_forward(NS, "svc/aiplane-chat-api", 8080) as chat:
+        kubectl("-n", NS, "scale", "deploy/stubhost", "--replicas=0")
+        kubectl("-n", NS, "wait", "--for=delete", "pod", "-l", "app=stubhost", "--timeout=60s")
+        try:
+            await asyncio.to_thread(post_turn, chat, "dev-alice", "conv-down")
+            check(False, "chat must not answer while the host is down")
+        except urllib.error.HTTPError as e:
+            print(f"chat while the stub host is scaled to 0: HTTP {e.code}")
+            check(e.code == 503, "chat answers 503 while the host is unavailable")
+        finally:
+            kubectl("-n", NS, "scale", "deploy/stubhost", "--replicas=1")
+            kubectl("-n", NS, "rollout", "status", "deploy/stubhost", "--timeout=90s")
+    with port_forward(NS, "svc/stubhost", 8080) as stub:
+        check(seen(stub) == [], "the restarted stub has seen no gateway chat request, so none was made while it was down")
     print("SMOKE E PASS")
 
 

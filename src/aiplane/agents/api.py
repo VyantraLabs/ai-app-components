@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 
+import httpx
 from fastapi import FastAPI, Header, HTTPException
 
 from ..core.access import NotSessionMember
@@ -28,8 +29,11 @@ def create_app(runtime: AgentRuntime, token_verifier: TokenVerifier) -> FastAPI:
             raise HTTPException(status_code=401, detail="bearer token required")
         try:
             identity = await token_verifier.verify(token)
-        except Exception as exc:
+        except PermissionError as exc:
             raise HTTPException(status_code=401, detail="invalid token") from exc
+        except (httpx.HTTPError, ValueError) as exc:  # the host is down or sent junk: not the caller's fault, so not a 401
+            log.warning("token not checked error=%s", type(exc).__name__)
+            raise HTTPException(status_code=503, detail="token could not be checked") from None
         try:
             return await runtime.handle_turn(turn, identity)
         except NotSessionMember:
