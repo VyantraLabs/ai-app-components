@@ -214,3 +214,71 @@ async def test_sqlmap_documents_minimal_and_missing():
     d = S.SqlMappedDocumentSource(lambda: FakeConn([]), minimal, storage)
     with pytest.raises(KeyError):
         await d.fetch("t", "d")
+
+
+# ---------------------------------------------------------------- http session audience
+
+def audience_body(tenant="t", session="s", members=("u1", "u2")):
+    return {"tenant_id": tenant, "session_id": session, "audience": list(members)}
+
+
+def audience_adapter(handler):
+    return mk(H.HttpSessionContext, handler, auth_header=("x-key", "s"))
+
+
+async def test_http_session_audience_asks_with_tenant_and_the_header():
+    seen = []
+
+    def handler(req):
+        seen.append(req)
+        return httpx.Response(200, json=audience_body("t 1", "s/1"))
+
+    a = audience_adapter(handler)
+    assert await a.audience("t 1", "s/1") == ["u1", "u2"]
+    assert seen[0].url.raw_path == b"/api/sessions/t%201/s%2F1/audience" and seen[0].headers["x-key"] == "s"
+    assert await a.current("t 1", "s/1") is None  # the wire carries no live state
+
+
+@pytest.mark.parametrize("tenant,session", [("", "s"), ("t", "")])
+async def test_http_session_audience_refuses_a_missing_id_without_asking(tenant, session):
+    def handler(req):
+        raise AssertionError("the host must not be asked")
+
+    assert await audience_adapter(handler).audience(tenant, session) == []
+
+
+async def test_http_session_audience_unknown_session_is_empty():
+    assert await audience_adapter(lambda req: httpx.Response(404)).audience("t", "s") == []
+
+
+async def test_http_session_audience_empty_list_stays_empty():
+    a = audience_adapter(lambda req: httpx.Response(200, json=audience_body(members=())))
+    assert await a.audience("t", "s") == []
+
+
+@pytest.mark.parametrize("response", [
+    httpx.Response(500), httpx.Response(503), httpx.Response(401), httpx.Response(302, headers={"location": "http://x"}),
+    httpx.Response(204),
+    httpx.Response(200, content=b"not json"),
+    httpx.Response(200, json=["u1"]),
+    httpx.Response(200, json={"tenant_id": "t", "session_id": "s"}),
+    httpx.Response(200, json=audience_body(members=())| {"audience": "u1"}),
+    httpx.Response(200, json={"tenant_id": "t", "session_id": "s", "audience": ["u1", 7]}),
+    httpx.Response(200, json={"tenant_id": "t", "session_id": "s", "audience": ["u1", ""]}),
+    httpx.Response(200, json={"session_id": "s", "audience": ["u1"]}),
+    httpx.Response(200, json=audience_body("other-tenant")),
+    httpx.Response(200, json=audience_body(session="other-session")),
+])
+async def test_http_session_audience_fails_closed_on_anything_else(response):
+    with pytest.raises(Exception) as caught:
+        await audience_adapter(lambda req: response).audience("t", "s")
+    assert not isinstance(caught.value, KeyError)
+
+
+async def test_http_session_audience_times_out_as_an_error_with_no_secret():
+    def handler(req):
+        raise httpx.ReadTimeout("slow", request=req)
+
+    with pytest.raises(httpx.ReadTimeout) as caught:
+        await audience_adapter(handler).audience("t", "s")
+    assert "s" != str(caught.value) and "x-key" not in str(caught.value)

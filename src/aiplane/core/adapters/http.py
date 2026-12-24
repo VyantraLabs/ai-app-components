@@ -14,6 +14,9 @@ Contracts (all JSON; ids are URL-quoted; `auth_header` is an optional static
                          404 means the document does not exist.
     ResultSink           POST {base}/artifacts         body Artifact JSON
     NotificationSink     POST {base}/notifications     body JobEvent JSON
+    SessionAudience      GET  {base}/sessions/{tenant_id}/{session_id}/audience
+                         -> 200 {"tenant_id", "session_id", "audience": [user_id, ...]};
+                         404 means the session is unknown (no audience).
 
 Any other non-2xx status raises httpx.HTTPStatusError.
 """
@@ -94,3 +97,33 @@ class HttpNotificationSink(_HttpBase):
     async def notify(self, event: JobEvent) -> None:
         r = await self._client.post(f"{self._base}/notifications", json=event.model_dump(mode="json"))
         r.raise_for_status()
+
+
+class HttpSessionContext(_HttpBase):
+    """Session audience over REST. Fails closed: every doubt is an empty audience or an error, never a member.
+
+    No caching: membership is read from the host on every check, so a removed member is out at once.
+    """
+
+    async def current(self, tenant_id: str, session_id: str) -> None:
+        return None  # the wire has no live state; chat answers "session_context" questions as ungrounded
+
+    async def audience(self, tenant_id: str, session_id: str) -> list[str]:
+        if not tenant_id or not session_id:
+            return []
+        r = await self._client.get(f"{self._base}/sessions/{_q(tenant_id)}/{_q(session_id)}/audience")
+        if r.status_code == 404:
+            return []
+        r.raise_for_status()
+        if r.status_code != 200:
+            raise ValueError("session audience: unexpected status")
+        body = r.json()
+        members = body.get("audience") if isinstance(body, dict) else None
+        if not (
+            isinstance(members, list)
+            and all(isinstance(m, str) and m for m in members)
+            and body.get("tenant_id") == tenant_id  # members of another tenant's session are never ours
+            and body.get("session_id") == session_id
+        ):
+            raise ValueError("session audience: malformed or foreign response")
+        return members

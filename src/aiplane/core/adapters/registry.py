@@ -10,8 +10,9 @@ Spec shape (one entry per port, keys as in HostPorts):
 Adapters: "memory", "http" (options are the adapter's constructor arguments), "sqlmap"
 (principal_resolver and document_source only; `connect` and `storage` may be callables or
 "module:attr" strings) and "plugin" (importlib-loaded class). `tool_provider` is optional
-and defaults to an empty in-memory provider. `session_context` is an optional "plugin" entry for the
-agents' SessionContextSource, typically an adapter a domain pack provides.
+and defaults to an empty in-memory provider. `session_context` is optional, for the agents'
+SessionContextSource: an "http" entry (same options as the other http ports) or a "plugin" entry,
+typically an adapter a domain pack provides.
 """
 from __future__ import annotations
 
@@ -116,9 +117,12 @@ def _build_one(port: str, spec: dict[str, Any]) -> Any:
 
 
 def _build_session_context(spec: dict[str, Any]) -> Any:
-    if spec.get("adapter") != "plugin":
-        raise ValueError("session_context: only the plugin adapter exists")
-    obj = _load(spec["class"])(**spec.get("options", {}))
+    if spec.get("adapter") == "http":
+        obj = http.HttpSessionContext(**{k: v for k, v in spec.items() if k != "adapter"})
+    elif spec.get("adapter") == "plugin":
+        obj = _load(spec["class"])(**spec.get("options", {}))
+    else:
+        raise ValueError("session_context: the adapters are http and plugin")
     for method in ("current", "audience"):
         if not callable(getattr(obj, method, None)):
             raise TypeError(f"session_context: {type(obj).__name__} has no {method}(tenant_id, session_id)")

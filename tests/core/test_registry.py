@@ -138,3 +138,16 @@ async def test_the_meetings_context_source_has_no_audience_unless_the_host_gives
     assert await MeetingContextSource("fake_meetings_host:state").audience("t", "s") == []
     source = MeetingContextSource("fake_meetings_host:state", "fake_meetings_host:audience")
     assert await source.audience("t", "s") == ["u2", "u1"]
+
+
+async def test_hostports_selects_the_http_session_context():
+    spec = mem_spec()
+    spec["session_context"] = {
+        "adapter": "http", "base_url": "http://host/api", "auth_header": ("Authorization", "Bearer x"), "timeout_s": 3,
+    }
+    context = build_ports(spec).session_context
+    assert type(context).__name__ == "HttpSessionContext"
+    await context.aclose()
+    spec["session_context"] = {"adapter": "carrier-pigeon"}
+    with pytest.raises(ValueError, match="session_context"):
+        build_ports(spec)
