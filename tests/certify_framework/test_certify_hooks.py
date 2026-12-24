@@ -94,3 +94,16 @@ def test_upgrade_hook_runs_the_command_and_a_failure_is_an_error(tmp_path):
     assert marker.exists()
     with pytest.raises(RuntimeError, match="exited 3"):
         Upgrade(UpgradeConfig(prepare_old=["sh", "-c", "exit 3"])).prepare_old()
+
+
+def test_a_hard_kill_deletes_with_no_grace_period():
+    c, fake = chaos([pods(("1", True, False))])
+    c.kill_pod("retrieval", hard=True)
+    delete = next(a for a in fake.calls if "delete" in a)
+    assert "--grace-period=0" in delete and "--force" in delete
+
+
+def test_a_plain_kill_stays_graceful():
+    c, fake = chaos([pods(("1", True, False))])
+    c.kill_pod("retrieval")
+    assert "--force" not in next(a for a in fake.calls if "delete" in a)

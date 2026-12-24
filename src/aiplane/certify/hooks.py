@@ -15,7 +15,7 @@ from .config import CertifyConfig, ChaosConfig, UpgradeConfig
 
 
 class Chaos(Protocol):
-    def kill_pod(self, target: str) -> None: ...
+    def kill_pod(self, target: str, hard: bool = False) -> None: ...   # hard: SIGKILL, no graceful shutdown
     def restart_dependency(self, name: str) -> None: ...
     def wait_ready(self, target: str, timeout_s: float | None = None) -> None: ...
 
@@ -55,12 +55,13 @@ class KubectlChaos:
         out = self._kubectl(target, "get", "pods", "-l", self._target(target).selector, "-o", "json")
         return json.loads(out)["items"]
 
-    def kill_pod(self, target: str) -> None:
+    def kill_pod(self, target: str, hard: bool = False) -> None:
         pods = self._pods(target)
         if not pods:
             raise NotCertifiable(f"chaos target {target!r}: no pod matches its selector")
         self._after_kill[target] = ({p["metadata"]["uid"] for p in pods}, len(pods))
-        self._kubectl(target, "delete", "pod", *[p["metadata"]["name"] for p in pods], "--wait=false")
+        self._kubectl(target, "delete", "pod", *[p["metadata"]["name"] for p in pods], "--wait=false",
+                      *(["--grace-period=0", "--force"] if hard else []))
 
     def restart_dependency(self, name: str) -> None:
         self.kill_pod(name)
