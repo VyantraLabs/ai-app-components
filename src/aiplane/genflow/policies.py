@@ -33,7 +33,7 @@ NON_RETRYABLE_ERROR_TYPES = [
 MODEL_MAX_ATTEMPTS = 6
 BACKOFF = 2.0
 HEARTBEAT_INTERVAL_S = 5.0
-# A killed worker is noticed after this long, instead of at the start-to-close timeout (5 minutes).
+# A killed worker is noticed after this long, instead of at the start-to-close timeout (a five-minute limit).
 MODEL_HEARTBEAT_TIMEOUT = timedelta(seconds=15)
 
 
