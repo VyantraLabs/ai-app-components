@@ -108,3 +108,10 @@ def test_scale_sets_replicas_on_the_selector_and_waits_for_the_pods():
 def test_no_chaos_cannot_scale():
     with pytest.raises(NotCertifiable):
         NoChaos().scale("stub", 0)
+
+
+def test_scale_uses_the_workload_when_the_target_names_one():
+    cfg = CFG.model_copy(update={"targets": {"host": Target(namespace="ns", selector="app=h", workload="deployment/stubhost")}})
+    fake = Fake([pods()])
+    KubectlChaos(cfg, run=fake, sleep=lambda s: None).scale("host", 0)
+    assert ["scale", "deployment/stubhost", "--replicas=0"] == next(a for a in fake.calls if "scale" in a)[5:]

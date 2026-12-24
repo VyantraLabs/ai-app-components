@@ -14,6 +14,7 @@ import uuid
 import httpx
 import pytest
 from agents_kit import marker
+from websockets.exceptions import WebSocketException
 
 from aiplane.certify import ensure
 
@@ -135,7 +136,7 @@ def test_the_answer_is_delivered_again_after_centrifugo_returns(chat, alice, cfg
             body = chat.answer(alice, f"{cfg.chat.question} {marker()}", cfg.chat.session)
             push = lst.wait_push(10)
             break
-        except (OSError, AssertionError, httpx.TransportError):   # a restarted server may need a moment before it accepts subscribers
+        except (OSError, AssertionError, httpx.TransportError, WebSocketException):   # a restarted server may need a moment before it accepts subscribers
             ensure(time.monotonic() < deadline, f"no answer arrived over the real-time channel within {cfg.recovery_s:.0f}s of Centrifugo returning")
             time.sleep(2)
     ensure(push["payload"]["answer"]["text"] == body["text"], "the pushed answer differs from the HTTP answer")

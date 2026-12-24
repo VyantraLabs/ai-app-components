@@ -40,7 +40,8 @@ class Tokens(BaseModel):
 
 class Target(BaseModel):
     namespace: str
-    selector: str
+    selector: str                    # the target's pods
+    workload: str | None = None      # "deployment/name": what `scale` changes, when the deployment's own labels are not the selector
 
 
 class ChaosConfig(BaseModel):

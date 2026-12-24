@@ -69,7 +69,9 @@ class KubectlChaos:
 
     def scale(self, target: str, replicas: int) -> None:
         """Set the replicas of the target's deployments (0 = an outage you control) and wait until that many pods are ready."""
-        self._kubectl(target, "scale", "deployment", "-l", self._target(target).selector, f"--replicas={replicas}")
+        t = self._target(target)
+        what = [t.workload] if t.workload else ["deployment", "-l", t.selector]
+        self._kubectl(target, "scale", *what, f"--replicas={replicas}")
         self._after_kill[target] = (set(), replicas)
         self.wait_ready(target)
 

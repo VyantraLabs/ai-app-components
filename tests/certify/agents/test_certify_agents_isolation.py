@@ -71,10 +71,11 @@ def test_the_model_never_sees_another_tenants_documents(chat, alice, carol, seen
     docs_b = [d.phrase for d in cfg.documents if d.tenant == "b"]
     if not docs_b:
         raise NotCertifiable("the seed contract has no tenant-b document")
-    _, theirs = asked(chat, seen, carol, f"{docs_b[0]} {cfg.chat.question}", cfg.chat.other_tenant_session)
+    words = " ".join(reversed(docs_b[0].rstrip(".").split()))   # the document's words, not its phrase: the question alone cannot hold the text
+    _, theirs = asked(chat, seen, carol, f"{words} {cfg.chat.question}", cfg.chat.other_tenant_session)
     ensure(has(theirs, docs_b[0]), "control: tenant b's own prompt does not hold tenant b's document")
     ensure(not any(has(theirs, p) for p in visible + secret_texts), "tenant b's prompt holds tenant a's text")
-    _, ours = asked(chat, seen, alice, f"{docs_b[0]} {cfg.chat.question}", cfg.chat.session)
+    _, ours = asked(chat, seen, alice, f"{words} {cfg.chat.question}", cfg.chat.session)
     ensure(has(ours, visible[0]), "control: tenant a's own prompt does not hold tenant a's document")
     ensure(not has(ours, docs_b[0]), "tenant a's prompt holds tenant b's text")
 

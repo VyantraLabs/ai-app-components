@@ -18,7 +18,7 @@ chaos:
     chat: {namespace: aiplane-shape-e, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=chat-api"}
     retrieval: {namespace: aiplane-shape-e, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=retrieval-api"}
     bridge: {namespace: aiplane-shape-e, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=bridge"}
-    host: {namespace: aiplane-shape-e, selector: "app=stubhost"}
+    host: {namespace: aiplane-shape-e, selector: "app=stubhost", workload: deployment/stubhost}
     postgres: {namespace: aiplane-deps, selector: "app=postgres"}
     cache: {namespace: aiplane-deps, selector: "app=valkey"}
     centrifugo: {namespace: aiplane-deps, selector: "app=centrifugo"}

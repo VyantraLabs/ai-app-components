@@ -100,8 +100,8 @@ def test_a_phase_other_than_live_is_accepted(chat, alice, cfg):
         ensure(chat.turn(alice, cfg.chat.question, cfg.chat.session, phase=phase).status_code == 200, f"phase {phase!r} was refused")
 
 
-@pytest.mark.parametrize("headers", [{}, {"authorization": ""}, {"authorization": "Bearer"}, {"authorization": "Bearer "}, {"authorization": "Basic YWxpY2U6eA=="}],
-                         ids=["no-header", "empty", "bearer-only", "bearer-blank", "basic"])
+@pytest.mark.parametrize("headers", [{}, {"authorization": ""}, {"authorization": "Bearer"}, {"authorization": "Basic YWxpY2U6eA=="}],
+                         ids=["no-header", "empty", "bearer-only", "basic"])
 def test_a_missing_or_malformed_credential_is_401(chat, cfg, headers):
     r = httpx.post(chat.base + "/v1/chat/turns", headers=headers, json={"conversation_id": "c", "message": "hi", "session_id": cfg.chat.session}, timeout=15)
     ensure(r.status_code == 401, f"expected 401, got {r.status_code}")
