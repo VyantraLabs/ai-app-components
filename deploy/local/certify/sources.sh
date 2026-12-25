@@ -36,15 +36,17 @@ forward aiplane-job-api "$JPORT"; forward aiplane-retrieval-api "$RPORT"
 for _ in $(seq 60); do curl -fs "http://127.0.0.1:$JPORT/healthz" >/dev/null 2>&1 && curl -fs "http://127.0.0.1:$RPORT/healthz" >/dev/null 2>&1 && break; sleep 1; done
 CONF=$(mktemp); TMPS+=("$CONF"); sed "s/__RETRIEVAL_PORT__/$RPORT/" "$HERE/certify/sources.local.yaml" > "$CONF"
 certify() { PYTHONPATH="$REPO/src" "$PY" -m aiplane.certify --component sources --url "http://127.0.0.1:$JPORT" --out "$OUT" "$@"; }
-echo "== run 1: chaos hook on"; certify --config "$CONF" || echo "exit $?"
 NOCHAOS=$(mktemp); TMPS+=("$NOCHAOS"); sed 's/kind: kubectl/kind: none/' "$CONF" > "$NOCHAOS"
+if [ -z "${ONLY_ROUTES:-}" ]; then
+echo "== run 1: chaos hook on"; certify --config "$CONF" || echo "exit $?"
 echo "== run 2: chaos hook off (resilience must be reported not certified)"; certify --config "$NOCHAOS" || echo "exit $?"
+fi
 if [ -z "${SKIP_ROUTES:-}" ]; then
   # Not shape F as shipped: /v1/sources is mounted only with connector manifests (and the job role's database Secret). Never approved or called.
   echo "== run 3: F plus the m365 connector manifest, so /v1/sources is mounted (chaos off)"
   db_secret $NS job $DB
   shape_upgrade document-pipeline $NS --set-file 'files.connectorManifests.m365\.yaml'="$REPO/config/connectors/m365.yaml"
-  pkill -f "port-forward svc/aiplane-job-api $JPORT:8080" || true   # bound to the old pod: the loop reconnects to the new one
+  pkill -f "port-forward svc/aiplane-(job|retrieval)-api (${JPORT}|${RPORT}):8080" || true   # bound to the old pods: the loops reconnect to the new ones
   sleep 3; for _ in $(seq 60); do curl -fs "http://127.0.0.1:$JPORT/readyz" >/dev/null 2>&1 && break; sleep 2; done
   certify --config "$NOCHAOS" --shape "F document-pipeline plus connector manifest (source routes mounted)" || echo "exit $?"
 fi
