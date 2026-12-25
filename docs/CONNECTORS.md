@@ -29,7 +29,32 @@ Every path, success or failure, writes exactly one `AuditRecord`. `detail` is a 
 
 Circuit breaker: opens after `breaker_threshold` consecutive timeouts, network errors, 5xx or 429 (4xx answers count as the upstream being up). After `breaker_cooldown_s` one probe request is let through (half-open); success closes it, failure reopens it. Authorisation-required and policy denials never trip it.
 
-Audit sink failures are logged and counted in `harness.audit_failures`; they do not fail the call.
+The `AuditSink` record above is best effort: its failures are logged and counted in `harness.audit_failures` and do not fail the call. The compliance record is the call ledger below.
+
+### Call ledger: intent before, outcome after
+
+A call that reaches the external step (it passed admission, arguments, confirmation, rate limit and breaker) writes two rows to `ai_connector_calls` (`aiplane.connectors.calls`), sharing a `call_id`:
+
+- `intent`, written first: tenant, user, connection, connector, operation, kind, correlation id, call id, time. No arguments, results or credentials. If the write fails, no credential is read and no request is sent; the caller gets `AuditUnavailable` (the job API answers 503 with `Retry-After: 5`). Calls refused earlier make no intent: they have only the best-effort `AuditSink` record.
+- `outcome`, written after the call: `ok`, `error`, `timeout`... with the same `detail` codes, bytes and duration. If the write fails, the result is still returned. The outcome is written to `OutcomeSpool` (one fsynced file per call in `AIPLANE_CONNECTOR_OUTCOME_SPOOL_DIR`, which must be a volume that outlives the pod; default is a directory under the system temp dir, which does not) and replayed every `AIPLANE_CONNECTOR_AUDIT_SWEEP_INTERVAL_S` (60) by `harness.drain_outcomes()`. The write is idempotent on `(tenant_id, call_id)`. The call is never re-run.
+
+An intent with no outcome for `AIPLANE_CONNECTOR_INTENT_ALERT_AFTER_S` (default 900) is logged once per process per call at ERROR: `connector_intent_without_outcome call_id=<id> tenant=<tenant> age_s=<n>`. It means the process died or was cancelled mid-call, or the outcome is still queued on a pod that cannot reach PostgreSQL. The same list as SQL:
+
+```sql
+SELECT i.tenant_id, i.call_id, now() - to_timestamp(i.ts) AS age
+FROM ai_connector_calls i
+WHERE i.phase = 'intent' AND i.ts < extract(epoch FROM now()) - 900
+  AND NOT EXISTS (SELECT 1 FROM ai_connector_calls o
+                  WHERE o.tenant_id = i.tenant_id AND o.call_id = i.call_id AND o.phase = 'outcome');
+```
+
+Alert rule (Loki/LogQL style; adapt to your log pipeline; fire on any match):
+
+```
+sum(count_over_time({app=~"aiplane-.*"} |= "connector_intent_without_outcome" [15m])) > 0
+```
+
+The sweep reads the ledger across tenants through the `aiplane.sweep` setting, which the SELECT policy accepts; only the ledger table has that policy. Cancelling a request mid-call leaves an intent without an outcome by design: the alert reports it.
 
 ## Wiring
 

@@ -15,7 +15,7 @@ from aiplane.connectors.contracts import (
     ConnectorDenied,
     ConnectorError,
 )
-from aiplane.connectors.errors import RateLimitExceeded, UpstreamError
+from aiplane.connectors.errors import AuditUnavailable, RateLimitExceeded, UpstreamError
 from aiplane.genflow.source_sync import schedule_id
 from aiplane.retrieval.sources import (
     ConnectorItemAdapter,
@@ -207,6 +207,13 @@ async def test_a_link_the_caller_cannot_open_stores_nothing(http, world, error, 
     r = await register(http)
     assert r.status_code == code and "SECRET" not in r.text
     assert await world.store.list_sources("t1") == [] and world.temporal.schedules == {}
+
+
+async def test_an_unwritable_audit_intent_is_a_503_with_retry_after(http, world):
+    world.harness.fail_ops["resolve_link"] = AuditUnavailable("SECRET")
+    r = await register(http)
+    assert r.status_code == 503 and r.headers["Retry-After"] == "5" and "SECRET" not in r.text
+    assert await world.store.list_sources("t1") == []
 
 
 async def test_authorization_required_returns_the_url(http, world):

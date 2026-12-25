@@ -18,6 +18,7 @@ _CHUNKS = ("ai_documents", "ai_sections", "ai_chunks")
 _CONNECTOR_TABLES = {
     "ai_connections": _WRITE,
     "ai_connector_audit": ("SELECT", "INSERT"),  # append-only: no UPDATE or DELETE, ever
+    "ai_connector_calls": ("SELECT", "INSERT"),  # the call ledger: append-only too
     "ai_manifest_approvals": _READ,  # approving is an admin act (`python -m aiplane.services.approve`)
 }
 
@@ -33,6 +34,7 @@ ROLE_GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "ai_sources": _UPSERT,
         "ai_connections": _READ,
         "ai_connector_audit": _CONNECTOR_TABLES["ai_connector_audit"],
+        "ai_connector_calls": _CONNECTOR_TABLES["ai_connector_calls"],
         "ai_manifest_approvals": _READ,
         "ai_segments": _READ,  # the transcript route
         "ai_excluded_spans": _READ,

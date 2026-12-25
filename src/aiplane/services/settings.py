@@ -61,6 +61,9 @@ class Settings(BaseModel):
     connector_manifest_dir: Path | None = None
     connector_approval_ttl_s: float = 60.0
     connector_mcp_check_interval_s: float = 3600.0
+    connector_intent_alert_after_s: float = 900.0  # an intent with no outcome this long is logged at ERROR
+    connector_audit_sweep_interval_s: float = 60.0  # outcome retry and stale-intent check
+    connector_outcome_spool_dir: Path | None = None  # unwritten outcomes; mount a volume that outlives the pod
     source_admin_roles: str = ""  # comma-separated roles that may schedule sources with assigned access
     secret_store: Literal["env", "file", "azure_keyvault", "aws_secrets_manager", "vault"] = "env"
     secret_file_path: Path | None = None
@@ -134,6 +137,9 @@ _TABLE: tuple[tuple[str, str, Callable[[str], Any], str], ...] = (
     ("connector_manifest_dir", "AIPLANE_CONNECTOR_MANIFEST_DIR", Path, "a path"),
     ("connector_approval_ttl_s", "AIPLANE_CONNECTOR_APPROVAL_TTL_S", float, "a number"),
     ("connector_mcp_check_interval_s", "AIPLANE_CONNECTOR_MCP_CHECK_INTERVAL_S", _interval, "a number above 0"),
+    ("connector_intent_alert_after_s", "AIPLANE_CONNECTOR_INTENT_ALERT_AFTER_S", _interval, "a number above 0"),
+    ("connector_audit_sweep_interval_s", "AIPLANE_CONNECTOR_AUDIT_SWEEP_INTERVAL_S", _interval, "a number above 0"),
+    ("connector_outcome_spool_dir", "AIPLANE_CONNECTOR_OUTCOME_SPOOL_DIR", Path, "a path"),
     ("source_admin_roles", "AIPLANE_SOURCE_ADMIN_ROLES", str, "a comma-separated list of roles"),
     (
         "secret_store", "AIPLANE_SECRET_STORE",

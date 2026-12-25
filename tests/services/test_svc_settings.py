@@ -68,6 +68,7 @@ def test_defaults_and_ignored_variables():
     assert (s.worker_graceful_shutdown_interactive_s, s.worker_graceful_shutdown_bulk_s,
             s.worker_graceful_shutdown_ingest_s) == (100, 570, 570)
     assert s.connector_approval_ttl_s == 60.0 and s.connector_mcp_check_interval_s == 3600.0
+    assert (s.connector_intent_alert_after_s, s.connector_audit_sweep_interval_s, s.connector_outcome_spool_dir) == (900.0, 60.0, None)
     assert (s.parse_timeout_s, s.parse_memory_mib, s.parse_slots) == (180, 3072, 1)
 
 
