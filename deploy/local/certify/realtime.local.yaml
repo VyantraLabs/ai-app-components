@@ -1,0 +1,20 @@
+# Certification config for the local kind cluster (deploy/local/certify/realtime.sh): shape C (the bridge) and the dependencies' public dev values.
+# The script replaces @CENTRIFUGO@, @NATS@ and @CACHE@ with the local port-forward ports. Adopters copy this file and replace URLs, secret and selectors.
+shape: "C realtime (kind-aiplane-local)"
+urls:
+  realtime: ws://127.0.0.1:@CENTRIFUGO@/connection/websocket
+options:
+  nats_url: nats://127.0.0.1:@NATS@
+  cache_url: redis://127.0.0.1:@CACHE@
+  token_secret: dev-token-secret-change-me   # CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY of deploy/local/deps/centrifugo.yaml (the public dev value)
+chaos:
+  kind: kubectl
+  context: kind-aiplane-local    # the only context this file lets the suite touch
+  targets:
+    bridge: {namespace: aiplane-shape-c, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=bridge"}
+    centrifugo: {namespace: aiplane-deps, selector: "app=centrifugo"}
+    nats: {namespace: aiplane-deps, selector: "app=nats"}
+    cache: {namespace: aiplane-deps, selector: "app=valkey"}
+  ready_timeout_s: 180
+recovery_s: 90
+# upgrade: not configured here (no local recipe yet), so the upgrade check reports "not certified"

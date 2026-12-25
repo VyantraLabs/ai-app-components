@@ -3,7 +3,7 @@
 Black-box checks that run against a DEPLOYED component through its public API only. Configured by URL and tokens, so an adopter runs
 the same suite against their own cluster. Framework: `src/aiplane/certify/`. Suites: `tests/certify/<component>/`.
 
-Implemented: `retrieval`, `jobs`, `agents` (chat), `sources` (sources and parsing, shape F), `connectors`, `speech` (library mode plus the transcript route). Not yet: real-time.
+Implemented: `retrieval`, `jobs`, `agents` (chat), `sources` (sources and parsing, shape F), `connectors`, `speech` (library mode plus the transcript route), `realtime` (shape C).
 
 ## Run it
 
@@ -198,6 +198,38 @@ seed is the host's transcriber writing to the store (`deploy/local/certify/speec
 Not covered: a real LiveKit room (token never logged: reported not certified), any real STT or WhisperX engine, the real Centrifugo publish path and `history_remove`,
 a session with members and no segments (the stub host has none), a user whose role lacks the transcript channel (the stub host has none), same-tenant non-member
 with a member of the same tenant's other session (the stub's only populated acme session holds both users).
+
+## Real-time checks (shape C: bridge, Centrifugo, NATS, cache)
+
+Shape C has no public token endpoint, no event endpoint and no seed path: the bridge consumes NATS and talks to Centrifugo. The suite
+therefore plays the host, from `docs/REALTIME.md`: it signs connection and subscription JWTs with your Centrifugo HMAC secret, writes the
+job API's "who asked" record to the cache, publishes job events on `ai.{tenant}.job.{job}.{kind}`, and reads the WebSocket. Pre-minted tokens
+cannot work (channels, ids and expiry vary per check). Needs `websockets`, `nats-py`, `redis`, `pyjwt` (extras `dev`, `bus`, `limiter`, `realtime`).
+
+```yaml
+urls: {realtime: "wss://realtime.example.com/connection/websocket"}   # or --url
+options:
+  nats_url: "nats://..."          # the NATS the bridge subscribes to
+  cache_url: "redis://..."        # the cache the bridge reads job watchers from (and Centrifugo's engine, usually)
+  token_secret: "..."             # Centrifugo client.token.hmac_secret_key (a key containing "secret" is redacted from reasons)
+chaos: {kind: kubectl, context: ..., targets: {bridge: ..., centrifugo: ..., nats: ..., cache: ...}}
+```
+
+Each check uses run-unique tenant, user and job ids, so a re-run on a live deployment never meets the last run's history. An end-to-end
+delivery runs first (session fixture): a deployment that does not deliver at all fails every check, so no "finds nothing" check passes vacuously.
+Local: `deploy/local/certify/realtime.sh`.
+
+| file | proves |
+| --- | --- |
+| functional | connect needs a valid connection token (none, garbage, wrong key, expired refused); subscribe needs a token, a durable user channel is recoverable; `job.progress`, `job.completed`, `job.failed` envelope `{channel, type, payload, ts}` and payload `{job_id, kind, percent, detail}`; 100 events in order exactly once; 3 watchers x 5 connections each get every event once, a bystander none; ignored inputs (no watcher, tenant in body differs from subject, non-JSON, a list, no kind, unknown kind, session and audit subjects) reach nobody; dropped connection recovers exactly the missed messages; a client cannot publish, and a non-subscriber cannot read history or presence; a connection token expires; ids with `. : * > # space / $ ~ é` and 77 to 200 characters deliver once on the documented channel; 1,000 connections each get 3 of 3 events once |
+| isolation | a token opens its own channel only (same user id in another tenant, another user, a session channel for the user channel); forged tokens (other key, alg none, connection token as subscription token, expired) refused; same job id and user id in two tenants stay apart; a same-tenant user who did not ask gets nothing; ids that look like names (`u.v`, `t.user.u`, ...) never collide. Each ends with a good event the same client does get |
+| resilience | reconnect storm (200 clients) after killing Centrifugo: every client has exactly the events published while healthy, once, in order; reconnects report recovered; events published while Centrifugo is DOWN (strict); bridge pod kill mid-stream (20 events/s): no duplicate, none lost before the kill or after it resumed; events published while the bridge is DOWN (strict); NATS restart: resumes, once; cache restart: a missed message is recovered or reported `recovered: false` (never silently lost), a job started before the restart still notifies its user (strict), delivery resumes once |
+| upgrade | history recovered exactly once and a running job's watch record still works after the hooks |
+| individual | one event reaches a client with only the four dependencies configured (the local recipe also scales PostgreSQL, Temporal and MinIO to 0) |
+
+"Strict" checks measure what the documents do not promise: NATS core and the bridge keep nothing for a hop that is down, and a cache without
+persistence loses Centrifugo's history and the watch records. They fail on such a deployment; that is a finding, not a flake.
+Not certified here: the session channels under a role policy and member removal (they need the host's session port), browser SDKs, 5,000 connections.
 
 ## Adding a component suite
 

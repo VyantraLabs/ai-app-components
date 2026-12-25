@@ -894,3 +894,18 @@ Checked on kind (shape E): an empty session and an unknown session give 403, a s
 ## 2026-12-25 Certification
 
 Certification: tests/certify/<component> are black-box suites run by python -m aiplane.certify; a check that cannot run is not certified, never passed. Open decision: connector harness audit failures are swallowed (docs/CONNECTORS.md) which contradicts the contract; the connectors certification check for it stays failing until decided.
+
+## 2026-12-25 Connector audit: fail closed on intent, durable retry of outcome
+
+Status: accepted.
+
+Decision (the user's words): 'Audit decision: fail closed on the intent record (written before the external call; if it fails, no call is made and the caller gets an error). The outcome record is written after; if it fails, return the result and retry the outcome write durably, never re-run the call. An intent with no outcome after 15 minutes raises an alert.'
+
+Implementation:
+- `connectors/contracts.py` is untouched. `AuditRecord` has no call id and no phase, so the pair lives in a new module, `connectors/calls.py` (`CallIntent`, `CallOutcome`, `CallLedger`, `OutcomeSpool`), a new table `ai_connector_calls` and `PostgresCallLedger`. The existing `AuditSink` keeps its best-effort single record per request; the ledger is the compliance record for calls that reach the external step.
+- Intent is written after admission, rate limit and breaker, before the credential is read. Failure raises `AuditUnavailable` (a `ConnectorError`), outcome `error`/`audit_unavailable` in the `AuditSink`, the breaker is released, the job API answers 503 with `Retry-After: 5`.
+- Outcome failure is spooled to a file (fsynced temp file, rename, directory fsync) and replayed by a sweep every 60 s; the table's primary key `(tenant_id, call_id, phase)` with `ON CONFLICT DO NOTHING` makes a replay a no-op. Why a file spool and not a pending table in PostgreSQL: the failure to survive is a PostgreSQL outage, and a queue in the same database fails with it. Why not an existing mechanism: nothing else in the codebase persists outside PostgreSQL and Temporal, and putting a Temporal workflow behind every connector call is far more than this needs. The spool is only as durable as its volume: production mounts one (`AIPLANE_CONNECTOR_OUTCOME_SPOOL_DIR`); the default under the temp dir survives a container restart only if the temp dir does.
+- Alert: `harness.alert_stale_intents()` runs in the same sweep, logs `connector_intent_without_outcome` at ERROR (call id, tenant, age, no secrets) once per process per call; threshold `AIPLANE_CONNECTOR_INTENT_ALERT_AFTER_S`, default 900. The SQL equivalent and an alert rule are in `docs/CONNECTORS.md`. No metrics library exists in the codebase, so the alert is a log line.
+- The stale query runs across tenants. The ledger's SELECT policy also accepts `aiplane.sweep = 'on'`, set only by that query, instead of a second database role.
+- Not covered: `complete_authorization` (the token-endpoint call of the authorisation-code flow) still writes only the `AuditSink` record.
+

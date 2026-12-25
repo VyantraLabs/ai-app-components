@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from importlib import resources
 from typing import Any
 
+from .calls import CallIntent, CallOutcome
 from .contracts import AuditRecord, Connection
 
 
@@ -172,6 +173,48 @@ class PostgresAuditSink(_Database):
             )
             for r in rows
         ]
+
+
+class PostgresCallLedger(_Database):
+    """Append-only call ledger. Needs INSERT and SELECT on `ai_connector_calls`, nothing more."""
+
+    async def intent(self, intent: CallIntent) -> None:
+        async with self.tx(intent.tenant_id) as conn:
+            await conn.execute(
+                "INSERT INTO ai_connector_calls (tenant_id, call_id, phase, ts, user_id, connection_id, connector,"
+                " operation, kind, correlation_id) VALUES (%s,%s,'intent',%s,%s,%s,%s,%s,%s,%s)",
+                (intent.tenant_id, intent.call_id, intent.ts, intent.user_id, intent.connection_id,
+                 intent.connector, intent.operation, intent.kind, intent.correlation_id),
+            )
+
+    async def outcome(self, outcome: CallOutcome) -> None:
+        async with self.tx(outcome.tenant_id) as conn:
+            await conn.execute(
+                "INSERT INTO ai_connector_calls (tenant_id, call_id, phase, ts, outcome, detail, result_bytes,"
+                " duration_ms) VALUES (%s,%s,'outcome',%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                (outcome.tenant_id, outcome.call_id, outcome.ts, outcome.outcome, outcome.detail,
+                 outcome.result_bytes, outcome.duration_ms),
+            )
+
+    async def stale_intents(self, older_than: float) -> list[tuple[str, str, float]]:
+        async with self.tx() as conn:
+            await conn.execute("SELECT set_config('aiplane.sweep', 'on', true)")
+            cur = await conn.execute(
+                "SELECT i.tenant_id, i.call_id, i.ts FROM ai_connector_calls i WHERE i.phase = 'intent' AND i.ts < %s"
+                " AND NOT EXISTS (SELECT 1 FROM ai_connector_calls o WHERE o.tenant_id = i.tenant_id"
+                " AND o.call_id = i.call_id AND o.phase = 'outcome') ORDER BY i.ts",
+                (older_than,),
+            )
+            return [(r[0], r[1], r[2]) for r in await cur.fetchall()]
+
+    async def rows(self, tenant_id: str) -> list[tuple[str, str]]:
+        """(call_id, phase) in write order, for operators and tests."""
+        async with self.tx(tenant_id) as conn:
+            cur = await conn.execute(
+                "SELECT call_id, phase FROM ai_connector_calls WHERE tenant_id = %s ORDER BY ts, phase DESC",
+                (tenant_id,),
+            )
+            return [(r[0], r[1]) for r in await cur.fetchall()]
 
 
 @asynccontextmanager

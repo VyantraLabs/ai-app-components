@@ -13,8 +13,14 @@ Generation of personal jobs goes through `generation_view()` (session artifacts 
 connector tools): organisation-identity connections an admin marked
 `settings["shared_in_artifacts"]`, search operations only, never a user token.
 
-Audit write failures are logged and swallowed so a broken sink cannot take connectors
-down; wire a sink that alerts on `audit_failures` if your compliance regime needs more.
+With a `ledger` (see `calls.py`), a call that reaches the external system is bracketed by an
+`intent` row written first, which fails closed (`AuditUnavailable`, no credential read, no
+request), and an `outcome` row written after, which on failure is spooled to disk and replayed
+by `drain_outcomes`; the call is never re-run. `alert_stale_intents` logs
+`connector_intent_without_outcome` at ERROR for an intent older than `intent_alert_after_s`.
+
+The `audit` sink still records every request, best effort: its write failures are logged and
+swallowed, and counted in `audit_failures`.
 """
 from __future__ import annotations
 
@@ -23,6 +29,7 @@ import inspect
 import json
 import logging
 import time
+import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -36,6 +43,7 @@ from ..core.ports import EventBus
 from .bindings import executor_for
 from .bindings.base import BindingExecutor, validate_args
 from .bindings.plugin import DEFAULT_PREFIXES
+from .calls import CallIntent, CallLedger, CallOutcome, OutcomeSpool
 from .contracts import (
     AuditRecord,
     AuditSink,
@@ -49,6 +57,7 @@ from .contracts import (
 )
 from .egress import EgressGuard, Resolver, guarded_client
 from .errors import (
+    AuditUnavailable,
     CircuitOpen,
     ConnectorTimeout,
     InvalidArguments,
@@ -149,7 +158,14 @@ class DefaultConnectorHarness:
         breaker_threshold: int = 5,
         breaker_cooldown_s: float = 30,
         plugin_prefixes: tuple[str, ...] = DEFAULT_PREFIXES,
+        ledger: CallLedger | None = None,
+        spool: OutcomeSpool | None = None,
+        intent_alert_after_s: float = 900,
     ):
+        if ledger is not None and spool is None:
+            raise ValueError("a call ledger needs an outcome spool: outcomes must survive a ledger outage")
+        self._ledger, self._spool, self._alert_after = ledger, spool, intent_alert_after_s
+        self._alerted: set[tuple[str, str]] = set()
         self._manifests, self._connections, self._broker, self._audit = manifests, connections, broker, audit
         self._transport, self._resolver, self._clock = transport, resolver, clock
         self._verifier = confirmation_verifier
@@ -160,6 +176,7 @@ class DefaultConnectorHarness:
         self._windows: dict[tuple[str, str], deque[float]] = {}
         self._breakers: dict[tuple[str, str], _Breaker] = {}
         self.audit_failures = 0
+        self.outcomes_lost = 0
 
     async def aclose(self) -> None:
         for _, client in self._clients.values():
@@ -256,6 +273,7 @@ class DefaultConnectorHarness:
                 else:
                     breaker.abort()
             await self._record(identity, connection_id, operation, state, ahash, outcome, code, 0, started)
+            await self._write_outcome(identity, state, outcome, code, 0, started)
             if isinstance(exc, ConnectorError):
                 raise
             log.error("connector internal error type=%s", type(exc).__name__)
@@ -264,6 +282,7 @@ class DefaultConnectorHarness:
             breaker.success()
         size = len(result.content) if result.content else len(result.model_dump_json(exclude={"raw", "content"}))
         await self._record(identity, connection_id, operation, state, ahash, "ok", "", size, started)
+        await self._write_outcome(identity, state, "ok", "", size, started)
         return result if include_raw else result.model_copy(update={"raw": None})
 
     # ------------------------------------------------------------ pipeline
@@ -288,6 +307,7 @@ class DefaultConnectorHarness:
         if not breaker.admit(self._clock(), self._threshold, self._cooldown):
             raise CircuitOpen("circuit open")
         state["breaker"] = breaker
+        await self._write_intent(identity, conn, operation, op.kind, state)  # before any credential is read
         token = None
         if manifest.auth_mode != "none":
             token = await self._broker.access_token(manifest, conn, identity, user_token=user_token)
@@ -428,6 +448,8 @@ class DefaultConnectorHarness:
             return "circuit_open", "circuit_open"
         if isinstance(exc, ConnectorTimeout):
             return "timeout", "timeout"
+        if isinstance(exc, AuditUnavailable):
+            return "error", "audit_unavailable"
         if isinstance(exc, RateLimitExceeded):
             return "denied", "rate_limited"
         if isinstance(exc, InvalidArguments):
@@ -441,6 +463,67 @@ class DefaultConnectorHarness:
         if isinstance(exc, ConnectorError):
             return "error", type(exc).__name__.lower()
         return "error", "internal"
+
+    async def _write_intent(
+        self, identity: Identity, conn: Connection, operation: str, kind: str, state: dict[str, Any]
+    ) -> None:
+        if self._ledger is None:
+            return
+        intent = CallIntent(
+            call_id=uuid.uuid4().hex, ts=self._clock(), tenant_id=identity.tenant_id, user_id=identity.user_id,
+            connection_id=conn.connection_id, connector=conn.connector, operation=operation, kind=kind,  # type: ignore[arg-type]
+            correlation_id=correlation.current.get(),
+        )
+        try:
+            await self._ledger.intent(intent)
+        except Exception as exc:  # noqa: BLE001 - fail closed: whatever the ledger raised, no call is made
+            self.audit_failures += 1
+            log.error("call intent write failed type=%s", type(exc).__name__)
+            raise AuditUnavailable("audit unavailable: the call was not made") from None
+        state["call_id"] = intent.call_id
+
+    async def _write_outcome(
+        self, identity: Identity, state: dict[str, Any], outcome: str, code: str, size: int, started: float
+    ) -> None:
+        call_id = state.get("call_id")
+        if self._ledger is None or call_id is None:
+            return
+        now = self._clock()
+        record = CallOutcome(
+            call_id=call_id, ts=now, tenant_id=identity.tenant_id, outcome=outcome,  # type: ignore[arg-type]
+            detail=code, result_bytes=size, duration_ms=max(0, int((now - started) * 1000)),
+        )
+        try:
+            await self._ledger.outcome(record)
+            return
+        except Exception as exc:  # noqa: BLE001 - the call already ran: keep the result, queue the record
+            self.audit_failures += 1
+            log.error("call outcome write failed, queued type=%s", type(exc).__name__)
+        try:
+            assert self._spool is not None
+            self._spool.put(record)
+        except OSError as exc:
+            self.outcomes_lost += 1
+            log.error("call outcome could not be queued call_id=%s type=%s", call_id, type(exc).__name__)
+
+    async def drain_outcomes(self) -> int:
+        """Replay queued outcomes into the ledger. Call it on a timer; returns how many were written."""
+        if self._ledger is None or self._spool is None:
+            return 0
+        return await self._spool.drain(self._ledger)
+
+    async def alert_stale_intents(self) -> int:
+        """Log each intent older than the threshold that has no outcome (once per process). Returns the count of new alerts."""
+        if self._ledger is None:
+            return 0
+        now = self._clock()
+        fresh = 0
+        for tenant_id, call_id, ts in await self._ledger.stale_intents(now - self._alert_after):
+            if (tenant_id, call_id) not in self._alerted:
+                self._alerted.add((tenant_id, call_id))
+                fresh += 1
+                log.error("connector_intent_without_outcome call_id=%s tenant=%s age_s=%d", call_id, tenant_id, now - ts)
+        return fresh
 
     async def _record(
         self, identity: Identity, connection_id: str, operation: str, state: dict[str, Any],

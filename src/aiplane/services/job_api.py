@@ -21,7 +21,12 @@ from ..connectors.contracts import (
     ConnectorError,
     ConnectorHarness,
 )
-from ..connectors.errors import InvalidArguments, RateLimitExceeded, UpstreamError
+from ..connectors.errors import (
+    AuditUnavailable,
+    InvalidArguments,
+    RateLimitExceeded,
+    UpstreamError,
+)
 from ..core.access import NotSessionMember, require_member
 from ..core.auth import verified_identity
 from ..core.models import Identity
@@ -226,6 +231,8 @@ def source_router(
             raise HTTPException(502, "the source system did not answer") from None
         except RateLimitExceeded:
             raise HTTPException(429, "too many requests to the source system") from None
+        except AuditUnavailable:
+            raise HTTPException(503, "audit unavailable, try again", headers={"Retry-After": "5"}) from None
         except InvalidArguments:
             raise HTTPException(422, "the link is not valid for this connector") from None
         except ConnectorError:
