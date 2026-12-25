@@ -108,3 +108,12 @@ def test_a_failure_wins_over_not_certified():
 
 def test_nothing_ran_is_not_certified():
     assert verdict([]) == "not certified"
+
+
+def test_a_deselected_test_is_not_a_check(pytester):
+    """`-k` (PYTEST_ADDOPTS) selects a subset: what it leaves out is not reported as failed."""
+    cfg = pytester.makefile(".json", cfg="{}")
+    pytester.makepyfile(test_suite="def test_a(): pass\ndef test_b(): pass\n")
+    out = pytester.path / "results.json"
+    pytester.runpytest_inprocess("-p", "aiplane.certify.plugin", "--certify-config", str(cfg), "--certify-results", str(out), "-k", "test_a")
+    assert [c["id"].split("::")[-1] for c in json.loads(out.read_text())] == ["test_a"]
