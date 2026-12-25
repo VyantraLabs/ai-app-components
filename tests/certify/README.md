@@ -104,6 +104,7 @@ Config (`options:` in the file; tokens as above: authorised = tenant A source ad
 | option | meaning |
 | --- | --- |
 | `connection_id`, `other_connection_id` | a tenant A connection (roles include the members' role) and a tenant B connection, both approved and configured |
+| `link` | optional: a SharePoint or Google Drive link; sources are then registered as mirrored links (any member; the connector is chosen by the link's host: `m365`, `google_workspace`). Needed to exercise tenant B, which has no source administrator. Without it, connector items (`connector://...`, administrators only) are used |
 | `operation`, `args` | a read operation of that connector that returns file content (`connector://<connection>/<operation>?<args>` is the item the suite registers) |
 | `secrets` | strings (upstream credentials) that must never appear in a response or a pod log. Without them those two checks are not certified |
 | `audit_rows` | argv of a command that prints the audit table, one row per line: `tenant\|user\|connection\|operation\|outcome\|detail`. There is no public audit API; without it the audit, positive-control and no-duplicates checks are not certified |
@@ -122,6 +123,14 @@ Config (`options:` in the file; tokens as above: authorised = tenant A source ad
 Your module for library mode exposes `MANIFEST`, `SAMPLE_CALLS` (arguments per operation) and `fake_transport()` (an
 `httpx.AsyncBaseTransport` answering the sample calls like your upstream, no network); `CONNECTION_SETTINGS` optional. Reference:
 `deploy/stubconnector/wiki_connector.py`. The suite replaces your OAuth with its own credential broker: your OAuth flows are not exercised.
+
+Deployment settings the suite needs: `files.connectorManifests`, approvals (`python -m aiplane.services.approve`), the connections in
+PostgreSQL, the credentials in the secret store, and `config.sourceAdminRoles` naming the authorised user's role (assigned access is refused
+without it). Local values: `deploy/local/certify/connectors.values.yaml`, seed Job `connectors_seed.py`.
+
+Finding (open, check left failing): while PostgreSQL restarts under load, a connector call can be answered although its audit record could
+not be written (the harness logs `audit sink failed` and swallows it, by documented design). The PostgreSQL restart check reports it as
+`audit rows lost` in about one run in three. A fix is a design decision (fail the call when the audit write fails), not a one-line change.
 
 Not certifiable locally (always reported, never passed): a registration that succeeds, sync, freeze on a registered source and a 204
 authorisation need a connector upstream the job API can reach. The egress guard accepts only https, port 443 and public addresses,
