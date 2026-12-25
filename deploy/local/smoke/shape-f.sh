@@ -21,8 +21,8 @@ evidence $NS
 echo "-- worker-parse start-up (sandbox self-report, Landlock status on this kernel):"
 kc -n $NS logs deploy/aiplane-worker-parse 2>&1 | grep -i -E "sandbox|landlock|seccomp|ready|started|polling" | head -8 | cut -c1-240 || true
 kc -n $NS exec deploy/aiplane-worker-parse -- python -c "
-import asyncio; from aiplane.retrieval.isolated import check_sandbox
-print('check_sandbox (probe child, no document):', asyncio.run(check_sandbox()))"
+import asyncio, os; from aiplane.retrieval.isolated import ParseLimits, check_sandbox
+print('check_sandbox (probe child, no document):', asyncio.run(check_sandbox(ParseLimits(slots=int(os.environ['AIPLANE_PARSE_SLOTS'])))))"
 "$PY" "$SMOKE/smoke_f.py" $NS 2>&1 | grep -v '^$' || { echo "SMOKE F FAIL"; exit 1; }
 "$PY" "$SMOKE/smoke_pdf.py" $NS 2>&1 | grep -v '^$' || { echo "SMOKE PDF FAIL"; exit 1; }
 # Memory kill: peaks measured here (RSS+swap of the parse child's group): docx 50 MiB, pptx 55, text PDF 1204, scanned PDF with OCR 1643,

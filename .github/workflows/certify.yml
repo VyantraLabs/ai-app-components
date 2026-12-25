@@ -23,9 +23,9 @@ env:
   HELM_VERSION: "v4.3.3"
   # sha256 of helm-v4.3.3-linux-amd64.tar.gz from get.helm.sh (the .sha256sum file)
   HELM_SHA256: 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
-  # parse memory limit of the kill step, in MiB: between the amd64 peaks measured on the runner (2026-12-24, run 51652678442):
-  # scanned PDF 2020, `bigscan` 2435 (text PDF 1652, docx 52, pptx 57)
-  CERTIFY_MEM_LIMIT_MIB: "2250"
+  # parse memory limit of the kill step, in MiB: between the amd64 peaks measured on the runner (2026-12-24, runs 51652678442, 51659113843):
+  # scanned PDF 2020 and 2127, `bigscan` 2435 and 2491 (text PDF 1652 and 1691, docx 52, pptx 57)
+  CERTIFY_MEM_LIMIT_MIB: "2300"
   CERTIFY_MEASURE: "1"
   PY: python3
 
@@ -89,6 +89,7 @@ jobs:
           kubectl get pods -A -o wide > diag/pods.txt 2>&1 || true
           kubectl get events -A --sort-by=.lastTimestamp > diag/events.txt 2>&1 || true
           kubectl describe pods -A > diag/describe.txt 2>&1 || true
+          kubectl describe nodes > diag/nodes.txt 2>&1 || true
           for ns in aiplane-shape-f aiplane-deps; do
             for p in $(kubectl -n "$ns" get pods -o name 2>/dev/null); do
               kubectl -n "$ns" logs "$p" --all-containers --tail=300 > "diag/log-$ns-${p#pod/}.txt" 2>&1 || true
