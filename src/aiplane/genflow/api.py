@@ -92,6 +92,14 @@ def create_app(
             log.warning("session membership not checked tenant=%s error=%s", who.tenant_id, type(exc).__name__)
             raise HTTPException(503, "session membership could not be checked", headers={"Retry-After": "5"}) from None
 
+    async def signal(handle: WorkflowHandle, name: str, *args: Any) -> None:
+        try:
+            await handle.signal(name, *args)
+        except RPCError as exc:
+            if exc.status == RPCStatusCode.NOT_FOUND:  # the run finished between the status read and the signal
+                raise HTTPException(409, "job already finished") from None
+            raise
+
     async def recorded_memo(handle: WorkflowHandle) -> Any:
         return await (await handle.describe()).memo()
 
@@ -206,7 +214,7 @@ def create_app(
     @app.post("/v1/jobs/{job_id}/cancel", status_code=202)
     async def cancel_job(job_id: str, who: Who) -> dict[str, Any]:
         handle, _, _ = await owned_handle(job_id, who)
-        await handle.signal("cancel")
+        await signal(handle, "cancel")
         return {"job_id": job_id, "requested": "cancel"}
 
     @app.post("/v1/jobs/{job_id}/retry-item", status_code=202)
@@ -218,7 +226,7 @@ def create_app(
             raise HTTPException(409, "retry-item is supported for map_reduce jobs only")
         if not any(i.item_id == body.item_id and i.state == "failed" for i in status.items):
             raise HTTPException(409, "item is not a failed item of this job")
-        await handle.signal("retry_item", body.item_id)
+        await signal(handle, "retry_item", body.item_id)
         return {"job_id": job_id, "requested": "retry", "item_id": body.item_id}
 
     return app

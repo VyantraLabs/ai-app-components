@@ -15,7 +15,7 @@ from .config import CertifyConfig, ChaosConfig, UpgradeConfig
 
 
 class Chaos(Protocol):
-    def kill_pod(self, target: str) -> None: ...
+    def kill_pod(self, target: str, hard: bool = False) -> None: ...   # hard: SIGKILL, no graceful shutdown
     def restart_dependency(self, name: str) -> None: ...
     def wait_ready(self, target: str, timeout_s: float | None = None) -> None: ...
 
@@ -55,12 +55,13 @@ class KubectlChaos:
         out = self._kubectl(target, "get", "pods", "-l", self._target(target).selector, "-o", "json")
         return json.loads(out)["items"]
 
-    def kill_pod(self, target: str) -> None:
+    def kill_pod(self, target: str, hard: bool = False) -> None:
         pods = self._pods(target)
         if not pods:
             raise NotCertifiable(f"chaos target {target!r}: no pod matches its selector")
         self._after_kill[target] = ({p["metadata"]["uid"] for p in pods}, len(pods))
-        self._kubectl(target, "delete", "pod", *[p["metadata"]["name"] for p in pods], "--wait=false")
+        self._kubectl(target, "delete", "pod", *[p["metadata"]["name"] for p in pods], "--wait=false",
+                      *(["--grace-period=0", "--force"] if hard else []))
 
     def restart_dependency(self, name: str) -> None:
         self.kill_pod(name)
@@ -95,6 +96,21 @@ class Upgrade:
 
     def upgrade(self) -> None:
         self._run("upgrade")
+
+
+class ModelDelay:
+    """Adopter command that makes every model call take `seconds` (0 restores normal), so a job runs long enough to be disturbed.
+    argv is a list; the text `{seconds}` in an argument is replaced. The command returns once the new delay is in force."""
+
+    def __init__(self, argv: list[str] | None):
+        self._argv = argv
+
+    def set(self, seconds: int) -> None:
+        if not self._argv:
+            raise NotCertifiable("no model_delay hook configured: nothing can hold a model call open while a pod is killed")
+        code = subprocess.run([a.replace("{seconds}", str(seconds)) for a in self._argv], capture_output=True, timeout=300, check=False).returncode
+        if code:
+            raise RuntimeError(f"model_delay hook exited {code}")
 
 
 def make_chaos(cfg: CertifyConfig) -> Chaos:

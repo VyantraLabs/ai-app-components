@@ -55,6 +55,13 @@ class UpgradeConfig(BaseModel):
     upgrade: list[str] | None = None
 
 
+class Sessions(BaseModel):
+    """Host sessions the jobs suite uses: `shared` has the authorised and the unauthorised user as members,
+    `closed` has neither."""
+    shared: str | None = None
+    closed: str | None = None
+
+
 class CertifyConfig(BaseModel):
     component: str
     shape: str = ""
@@ -64,6 +71,8 @@ class CertifyConfig(BaseModel):
     documents: list[Document] = Field(default_factory=lambda: list(STUB_DOCUMENTS))
     chaos: ChaosConfig = Field(default_factory=ChaosConfig)
     upgrade: UpgradeConfig = Field(default_factory=UpgradeConfig)
+    sessions: Sessions = Field(default_factory=Sessions)
+    model_delay: list[str] | None = None   # argv with {seconds}; see hooks.ModelDelay
     recovery_s: float = 90   # how long after a kill or restart requests may keep failing
 
     def secrets(self) -> list[str]:
