@@ -38,4 +38,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = [".", "tests"]
-markers = ["integration: needs external services (PostgreSQL, Temporal, Redis, a real secret vault)"]
+markers = [
+  "integration: needs external services (PostgreSQL, Temporal, Redis, a real secret vault)",
+  "certify(category): black-box certification check against a deployed component (tests/certify, python -m aiplane.certify)",
+]
