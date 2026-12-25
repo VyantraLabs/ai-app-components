@@ -32,7 +32,16 @@ class Api:
         return httpx.request(method, self.base + path, headers=h, timeout=self.timeout, **kw)
 
     def register(self, token: str | None, uri: str, **body) -> httpx.Response:
-        return self.call("POST", SOURCES, token, json={"kind": "connector", "uri": uri, "access_mode": "assigned", **body})
+        """A connector item with assigned access: only a source administrator may register one."""
+        return self.call("POST", SOURCES, token, json={"kind": "connector", "uri": uri, "access_mode": "assigned",
+                                                       "assigned_principals": ["group:certify"], **body})
+
+    def attempt(self, token: str | None, options: dict[str, Any], connection_id: str) -> httpx.Response:
+        """Register something through `connection_id`. With options.link: a mirrored link source (any signed-in member; the connector is
+        picked by the link's host: m365 for SharePoint, google_workspace for Google Drive). Otherwise a connector item (administrators)."""
+        if options.get("link"):
+            return self.call("POST", SOURCES, token, json={"kind": "link", "uri": options["link"], "connection_id": connection_id})
+        return self.register(token, connector_uri(options, connection_id))
 
 
 def connector_uri(options: dict[str, Any], connection_id: str) -> str:
@@ -41,6 +50,10 @@ def connector_uri(options: dict[str, Any], connection_id: str) -> str:
     if not op:
         raise NotCertifiable("options.operation is not configured (a fetch operation that returns file content)")
     return f"connector://{connection_id}/{op}?{urlencode(options.get('args', {}))}"
+
+
+def is_admin_refusal(r: httpx.Response) -> bool:
+    return r.status_code == 422 and "needs a source administrator" in r.text
 
 
 def option(options: dict[str, Any], name: str) -> Any:

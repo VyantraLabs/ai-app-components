@@ -13,6 +13,7 @@ from connectors_kit import (
     audit_rows,
     classify_registration,
     connector_uri,
+    is_admin_refusal,
     option,
 )
 
@@ -28,34 +29,37 @@ def answer(r) -> tuple[int, str]:
 
 def test_another_tenants_connection_looks_exactly_like_one_that_does_not_exist(api, routes, carol, alice, options, record_property):
     mine = option(options, "connection_id")   # tenant A's
-    foreign, unknown = api.register(carol, connector_uri(options, mine)), api.register(carol, connector_uri(options, UNKNOWN))
+    foreign, unknown = api.attempt(carol, options, mine), api.attempt(carol, options, UNKNOWN)
+    if is_admin_refusal(foreign):
+        raise NotCertifiable("tenant B has no source administrator, so connector items cannot reach its connections: set options.link")
     ensure(answer(foreign) == answer(unknown), "tenant B can tell tenant A's connection id from an unknown one")
-    ensure(classify_registration(foreign) == "refused", f"tenant B's attempt answered {foreign.status_code}, expected the documented 403")
-    # positive control: the party that owns the connection is not answered as 'not found'
-    if "audit_rows" in options:
-        before = audit_rows(options)
-        control = api.register(alice, connector_uri(options, mine))
-        new = audit_rows(options)[len(before):]
-        ensure(len(new) == 1 and new[0][:3] == ("acme", "alice", mine) and new[0][5] != "connection_not_found",
-               "the owner's own request was audited as 'connection not found': the control does not discriminate")
-        before = audit_rows(options)
-        api.register(carol, connector_uri(options, mine))
-        denied = audit_rows(options)[len(before):]
-        ensure(len(denied) == 1 and denied[0][5] == "connection_not_found" and denied[0][0] == "globex",
-               "tenant B's request for tenant A's connection was not recorded as 'connection not found' under tenant B")
-        record_property("note", f"owner's call {control.status_code}; tenant B's call refused as connection_not_found, audited under its own tenant")
-    elif classify_registration(api.register(alice, connector_uri(options, mine))) == "registered":
-        record_property("note", "the owner registers the item; the other tenant gets the not-found answer")
-    else:
-        raise NotCertifiable("no positive control: the upstream is unreachable and options.audit_rows is not configured, so the owner's "
-                             "request cannot be told apart from the refused one")
+    control = api.attempt(alice, options, mine)   # positive control: the owner is not answered as 'not found'
+    ensure(classify_registration(control) in ("registered", "refused"), f"the owner's request answered {control.status_code} with an undocumented body")
+    if answer(control) != answer(unknown):
+        record_property("note", f"tenant B: {foreign.status_code} like an unknown id; the owner: {control.status_code}")
+        return
+    if "audit_rows" not in options:
+        raise NotCertifiable("no positive control: the owner's answer equals the not-found answer and options.audit_rows is not configured")
+    before = audit_rows(options)
+    api.attempt(alice, options, mine)
+    owner = audit_rows(options)[len(before):]
+    ensure(len(owner) == 1 and owner[0][:3] == ("acme", "alice", mine) and owner[0][5] != "connection_not_found",
+           "the owner's own request was audited as 'connection not found': the control does not discriminate")
+    before = audit_rows(options)
+    api.attempt(carol, options, mine)
+    other = audit_rows(options)[len(before):]
+    ensure(len(other) == 1 and other[0][5] == "connection_not_found" and other[0][0] == "globex",
+           "tenant B's request for tenant A's connection was not recorded as 'connection not found' under tenant B")
+    record_property("note", "same answer; the audit shows the owner admitted and tenant B refused as connection_not_found under its own tenant")
 
 
 def test_the_other_tenant_can_use_its_own_connection(api, routes, carol, options):
-    r = api.register(carol, connector_uri(options, option(options, "other_connection_id")))
+    r = api.attempt(carol, options, option(options, "other_connection_id"))
+    if is_admin_refusal(r):
+        raise NotCertifiable("tenant B has no source administrator, so connector items cannot reach its connections: set options.link")
     ensure(classify_registration(r) in ("registered", "refused"), f"tenant B's own connection answered {r.status_code} with an undocumented body")
-    if "audit_rows" not in options and classify_registration(r) != "registered":
-        raise NotCertifiable("cannot tell the connection was admitted: upstream unreachable and options.audit_rows not configured")
+    ensure(answer(r) != answer(api.attempt(carol, options, UNKNOWN)) or "audit_rows" in options,
+           "tenant B's own connection is answered like an unknown one: its connection is not usable")
     if "audit_rows" in options:
         rows = [x for x in audit_rows(options) if x[0] == "globex" and x[2] == options["other_connection_id"]]
         ensure(rows and rows[-1][5] != "connection_not_found", "tenant B's own connection was refused as not found")
@@ -73,7 +77,7 @@ def test_a_member_is_refused_assigned_access_before_any_connector_call(api, rout
 
 
 def test_sources_are_visible_to_their_owner_only(api, routes, alice, bob, carol, options):
-    r = api.register(alice, connector_uri(options, option(options, "connection_id")))
+    r = api.attempt(alice, options, option(options, "connection_id"))
     if classify_registration(r) != "registered":
         raise NotCertifiable(f"no source to look for: registration answered {r.status_code} (needs a reachable upstream)")
     sid = r.json()["source_id"]
@@ -102,7 +106,7 @@ def test_credentials_and_tokens_never_appear_in_any_response(api, routes, alice,
     seen = []
     for token in (alice, bob, carol, "unknown"):
         for conn in (option(options, "connection_id"), option(options, "other_connection_id"), UNKNOWN):
-            seen.append(api.register(token, connector_uri(options, conn)))
+            seen.append(api.attempt(token, options, conn))
         seen.append(api.call("POST", AUTHORIZE, token, json={"state": "e30.e30", "code": "c"}))
         seen.append(api.call("GET", f"{SOURCES}/x", token))
     for r in seen:
@@ -117,7 +121,7 @@ def test_credentials_and_tokens_never_appear_in_the_pod_logs(api, routes, alice,
     if not options.get("secrets"):
         raise NotCertifiable("options.secrets is empty: give the upstream credentials the suite must never see")
     for token in (alice, bob):   # make the service log: admitted calls, refusals, an upstream failure
-        api.register(token, connector_uri(options, option(options, "connection_id")))
+        api.attempt(token, options, option(options, "connection_id"))
         api.call("POST", AUTHORIZE, token, json={"state": "e30.e30", "code": "code-in-a-log?"})
     text = chaos.logs("connectors")
     ensure(text.strip(), "the pod logs are empty: nothing was searched")

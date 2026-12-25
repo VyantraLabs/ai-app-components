@@ -1,5 +1,7 @@
 # Local overlay for deploy/local/certify/connectors.sh: the credentials of the fake upstream reach job-api as environment variables
 # (the `env` secret store: ref `acme-m365/client_id` is AIPLANE_SECRET_ACME_M365_CLIENT_ID). The values are fakes (Secret aiplane-connector-fake).
+config:
+  sourceAdminRoles: source_admin   # the stub host gives alice this role; assigned access (connector items) needs it
 components:
   job-api:
     secretEnv:

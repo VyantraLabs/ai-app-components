@@ -107,21 +107,31 @@ def test_an_unknown_source_is_404_on_every_route(api, routes, alice):
         ensure(r.status_code == 404 and r.json() == {"detail": "source not found"}, f"{method} {path}: expected the fixed 404, got {r.status_code}")
 
 
+def test_a_link_needs_a_known_connection_and_a_supported_host(api, routes, alice, options):
+    if not options.get("link"):
+        raise NotCertifiable("options.link is not configured (link sources are picked by host: SharePoint or Google Drive)")
+    for body, why in (({"kind": "link", "uri": options["link"]}, "a link source needs a connection_id"),
+                      ({"kind": "link", "uri": options["link"], "connection_id": "no-such-connection"}, "unknown connection"),
+                      ({"kind": "link", "uri": "https://example.invalid/x", "connection_id": options["connection_id"]}, "not supported by any connector"),
+                      ({"kind": "link", "uri": "http://contoso.sharepoint.com/x", "connection_id": options["connection_id"]}, "invalid link")):
+        r = api.call("POST", SOURCES, alice, json=body)
+        ensure(r.status_code == 422 and why in r.text, f"{why!r}: expected 422 with that text, got {r.status_code}")
+
+
 def test_registering_a_connector_item_gives_one_of_the_documented_answers(api, routes, alice, options, record_property):
-    r = api.register(alice, connector_uri(options, option(options, "connection_id")))
+    r = api.attempt(alice, options, option(options, "connection_id"))
     kind = classify_registration(r)
     ensure(kind != "other", f"registration answered {r.status_code} with a body that is none of the documented ones")
     record_property("note", f"answered {r.status_code} ({kind})")
 
 
 def test_a_registered_source_can_be_read_synced_frozen_and_registered_again(api, routes, alice, options):
-    first = api.register(alice, connector_uri(options, option(options, "connection_id")))
+    first = api.attempt(alice, options, option(options, "connection_id"))
     if classify_registration(first) != "registered":
         raise NotCertifiable(f"registration answered {first.status_code}: a success needs a connector upstream the job API can reach "
                              "(https, public address); not reachable here")
     sid = first.json()["source_id"]
-    ensure(api.register(alice, first.json()["uri"], connection_id=first.json()["connection_id"]).json()["source_id"] == sid,
-           "registering the same item twice made a second source")
+    ensure(api.attempt(alice, options, options["connection_id"]).json()["source_id"] == sid, "registering the same item twice made a second source")
     ensure(api.call("GET", f"{SOURCES}/{sid}", alice).json()["source_id"] == sid, "GET did not return the source")
     ensure(api.call("POST", f"{SOURCES}/{sid}/sync", alice).status_code == 202, "sync was not accepted")
     ensure(api.call("POST", f"{SOURCES}/{sid}/freeze", alice).json()["status"] == "frozen", "freeze did not freeze")

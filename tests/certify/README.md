@@ -3,7 +3,7 @@
 Black-box checks that run against a DEPLOYED component through its public API only. Configured by URL and tokens, so an adopter runs
 the same suite against their own cluster. Framework: `src/aiplane/certify/`. Suites: `tests/certify/<component>/`.
 
-Implemented: `retrieval`. Not yet: jobs, real-time, connectors, agents, sources and parsing, speech.
+Implemented: `retrieval`, `connectors`. Not yet: jobs, real-time, agents, sources and parsing, speech.
 
 ## Run it
 
@@ -90,6 +90,44 @@ tenant's token) and waits for it; your host's `document_source` must serve the d
 
 Search is read-only: "no lost or duplicated work" is checked as no wrong or duplicated results. The gateway, reranker and the
 host's token verifier are not exercised on their own.
+
+## Connectors suite
+
+Two modes in one suite (`--component connectors`). **Deployed mode** certifies the connector routes of the job API
+(`POST /v1/connector-authorizations`, `/v1/sources` with `kind: connector`) through HTTP, with `--url` the job API. **Library mode**
+(`--connector-module pkg.mod`, no URL needed) drives the connector harness in process against your connector and a fake upstream;
+its checks are the ones named `test_library_*`. Shape for the deployed mode: `shapes/connectors.yaml` (job-api and the migrate Job;
+the routes exist only when you set `files.connectorManifests`). Local recipe: `deploy/local/certify/connectors.sh`.
+
+Config (`options:` in the file; tokens as above: authorised = tenant A source administrator, unauthorised = tenant A member, other_tenant):
+
+| option | meaning |
+| --- | --- |
+| `connection_id`, `other_connection_id` | a tenant A connection (roles include the members' role) and a tenant B connection, both approved and configured |
+| `operation`, `args` | a read operation of that connector that returns file content (`connector://<connection>/<operation>?<args>` is the item the suite registers) |
+| `secrets` | strings (upstream credentials) that must never appear in a response or a pod log. Without them those two checks are not certified |
+| `audit_rows` | argv of a command that prints the audit table, one row per line: `tenant\|user\|connection\|operation\|outcome\|detail`. There is no public audit API; without it the audit, positive-control and no-duplicates checks are not certified |
+| chaos targets | `connectors` (the job API pods), `postgres`, optionally `vault` (no `vault` target: the secret-store restart is not certified) |
+
+| area | file | proves |
+| --- | --- | --- |
+| both authorisation and source routes | functional | 401 (none, empty, `Bearer`, Basic, unknown token, not echoed) on every route; authorisation: 405 for non-POST, 400 with the one fixed body for 13 bad requests (non-JSON, array, missing/extra/empty/non-string fields, state or code too long, body over the cap, unknown or forged-shaped state) and the code never echoed; sources: 422 for upload, storage, `verify_at_query`, mirrored connector items, unknown kinds, assigned access by a member, invalid bodies and malformed `connector://` URIs; 404 for an unknown id on GET, sync and freeze |
+| `POST /v1/sources` | functional | the answer is one of the documented ones (201 view, the fixed 403, 429/502/503 texts); when the upstream is reachable and it registers: same item twice gives one source, GET, sync 202, freeze, a frozen source answers 409 |
+| isolation | isolation | tenant B's request for tenant A's connection is answered exactly like an unknown id, and audited as `connection_not_found` under tenant B (control: the owner's request is audited as admitted); tenant B's own connection works; a member is refused assigned access before any connector call (control: the administrator's call leaves an audit row); other users get the unknown-id 404 on someone's source (control: the owner reads it); a forged or foreign state is refused like garbage; no response header or body carries a token or a credential; no pod log line carries a token, a credential or an authorisation code |
+| kill the job API pod, restart PostgreSQL (and the secret store) | resilience | requests keep coming; each is a documented answer or a clean failure; none wrong; stable within `recovery_s`; audit rows that existed stay; rows added are at least the answered requests and at most the requests sent (nothing lost, nothing duplicated); never two sources for one item |
+| upgrade | upgrade | audit rows kept, every probe answered identically and audited identically after the hooks |
+| individual | individual | `/readyz` needs nothing outside PostgreSQL, Temporal and the cache |
+| library | functional, isolation | your connector passes the conformance kit; one call gives one audit record (who, what, hash, outcome); 401/403/404/429/500/503, timeout and network error map to `UpstreamError(status)`, `ConnectorTimeout`, one audit record each, upstream body never in the exception or audit; denied calls (unknown connection, role, operation, arguments) make no upstream request and are audited once with a reason; the manifest's rate limit; the circuit breaker (opens, refuses without traffic, closes after a good probe); two tenants and two users each send only their own credential, in the `Authorization` header only; a foreign connection looks like an unknown one; credentials, user tokens and upstream bodies are absent from results, exceptions, tracebacks, audit and logs |
+
+Your module for library mode exposes `MANIFEST`, `SAMPLE_CALLS` (arguments per operation) and `fake_transport()` (an
+`httpx.AsyncBaseTransport` answering the sample calls like your upstream, no network); `CONNECTION_SETTINGS` optional. Reference:
+`deploy/stubconnector/wiki_connector.py`. The suite replaces your OAuth with its own credential broker: your OAuth flows are not exercised.
+
+Not certifiable locally (always reported, never passed): a registration that succeeds, sync, freeze on a registered source and a 204
+authorisation need a connector upstream the job API can reach. The egress guard accepts only https, port 443 and public addresses,
+so an in-cluster fake cannot stand in; the local manifest's hosts end in `.test` and the suite sees the refusal path (HTTP 403, audit
+`egress_or_policy`). Those checks run if you point the config at an upstream that works. `auth_code` flows need a writable secret store
+(a vault), which no local shape has. The secret-store restart needs a vault target.
 
 ## Adding a component suite
 

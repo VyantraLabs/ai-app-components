@@ -9,20 +9,20 @@ import time
 
 import httpx
 import pytest
-from connectors_kit import audit_rows, classify_registration, connector_uri, option
+from connectors_kit import Api, audit_rows, classify_registration, option
 
 from aiplane.certify import ensure
 
 pytestmark = pytest.mark.certify("resilience")
+THREADS = 4   # concurrent callers: a failure that needs a request in flight at the moment of the disturbance shows up reliably
 LEAKS = ("traceback", "postgres", "password", "://", "psycopg", "secret")
 
 
-def one(api, token, uri) -> str:
-    """'definitive' (the connector call ran and was answered: 201 or the documented 403), 'documented', 'clean' (could not answer, said so
-    cleanly) or 'bad'. The second value is the registered source id, if any."""
+def one(api, token, options, connection_id):
+    """('definitive', source id) when the connector call ran and was answered (201 or the documented 403); 'documented' for another fixed text of
+    the route; 'clean' when it could not answer and said so cleanly; 'bad' otherwise."""
     try:
-        r = httpx.post(api.base + "/v1/sources", json={"kind": "connector", "uri": uri, "access_mode": "assigned"},
-                       headers={"authorization": f"Bearer {token}"}, timeout=8)
+        r = api.attempt(token, options, connection_id)
     except httpx.TransportError:
         return "clean", None
     kind = classify_registration(r)
@@ -34,10 +34,11 @@ def one(api, token, uri) -> str:
 
 
 class Load:
-    def __init__(self, api, token, uri):
+    def __init__(self, api, token, options, connection_id):
         self.outcomes: list[tuple[float, str, str | None]] = []
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, args=(api, token, uri), daemon=True)
+        self._threads = [threading.Thread(target=self._run, args=(Api(api.base, 8), token, options, connection_id), daemon=True)
+                         for _ in range(THREADS)]
 
     def _run(self, *args):
         while not self._stop.is_set():
@@ -46,12 +47,14 @@ class Load:
             time.sleep(0.2)
 
     def __enter__(self):
-        self._thread.start()
+        for t in self._threads:
+            t.start()
         return self
 
     def __exit__(self, *_):
         self._stop.set()
-        self._thread.join(15)
+        for t in self._threads:
+            t.join(15)
 
     def settle(self, after: float, timeout_s: float, need: int = 8) -> bool:
         deadline = time.monotonic() + timeout_s
@@ -64,9 +67,9 @@ class Load:
 
 
 def survive(api, alice, options, cfg, disturb, note) -> None:
-    uri = connector_uri(options, option(options, "connection_id"))
+    connection_id = option(options, "connection_id")
     rows_before = audit_rows(options)   # not certified without options.audit_rows: duplicates cannot be ruled out otherwise
-    with Load(api, alice, uri) as load:
+    with Load(api, alice, options, connection_id) as load:
         ensure(load.settle(0, 30, need=5), "the load was not stable (5 definitive answers in a row) before the disturbance")
         start = time.monotonic()
         disturb()
@@ -81,8 +84,9 @@ def survive(api, alice, options, cfg, disturb, note) -> None:
     new = audit_rows(options)[len(rows_before):]
     ensure(audit_rows(options)[:len(rows_before)] == rows_before, "audit rows that existed before the disturbance changed or vanished")
     definitive = kinds.count("definitive")
-    ensure(definitive <= len(new) <= len(sent),
-           f"audit rows: {len(new)} for {len(sent)} requests sent, {definitive} of them answered (expected between the two: lost or duplicated)")
+    ensure(len(new) <= len(sent), f"audit rows duplicated: {len(new)} rows for {len(sent)} requests sent")
+    ensure(len(new) >= definitive, f"audit rows lost: {definitive} requests were answered after the connector call ran, but only {len(new)} audit "
+                                   "rows exist (the harness logs and swallows a failed audit write: docs/CONNECTORS.md)")
     note("note", f"{len(sent)} requests: {definitive} answered, {kinds.count('clean')} failed cleanly; {len(new)} audit rows (no duplicates); "
                  f"{took:.0f}s from the disturbance to stable again")
 

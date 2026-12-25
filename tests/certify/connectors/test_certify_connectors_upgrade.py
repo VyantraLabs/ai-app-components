@@ -1,7 +1,7 @@
 """Upgrade: the previous version with its approvals, connections and audit trail in place, then the current one. Same answers,
 same audit rows (none lost, none rewritten), and a new request is audited once with the same outcome as before."""
 import pytest
-from connectors_kit import AUTHORIZE, audit_rows, connector_uri, option, wait_ready
+from connectors_kit import AUTHORIZE, audit_rows, option, wait_ready
 
 from aiplane.certify import ensure
 
@@ -14,8 +14,8 @@ def shape(r):
 
 
 def probe(api, alice, bob, carol, options):
-    uris = [connector_uri(options, option(options, k)) for k in ("connection_id", "other_connection_id")]
-    got = {(who, u): shape(api.register(t, u)) for who, t in (("alice", alice), ("bob", bob), ("carol", carol)) for u in uris}
+    conns = [option(options, k) for k in ("connection_id", "other_connection_id")]
+    got = {(who, c): shape(api.attempt(t, options, c)) for who, t in (("alice", alice), ("bob", bob), ("carol", carol)) for c in conns}
     got["authorize"] = shape(api.call("POST", AUTHORIZE, alice, json={"state": "e30.e30", "code": "c"}))
     return got
 

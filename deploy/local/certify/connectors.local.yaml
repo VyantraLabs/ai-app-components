@@ -17,6 +17,7 @@ recovery_s: 90
 options:
   connection_id: acme-m365
   other_connection_id: globex-m365
+  link: https://contoso.sharepoint.com/sites/team/Shared%20Documents/a.docx   # routed to the m365 manifest by its host
   operation: download
   args: {drive_id: d1, item_id: i1}
   secrets: [fake-acme-client-id-7c2a41, fake-acme-client-secret-91b4e0, fake-globex-client-id-3e8d52, fake-globex-client-secret-5a07c9]
