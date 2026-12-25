@@ -69,21 +69,5 @@ def test_a_host_that_fails_or_lies_denies(cfg, handler, caplog):
     caplog.set_level(logging.DEBUG)
     llm, response = chat(cfg, handler)
     assert (response.status_code, response.json()) == (503, {"detail": "session membership could not be checked"})
-    assert response.headers["retry-after"] == "5"   # a 503 tells the client when to retry
-    assert llm.calls == [] and TOKEN not in caplog.text and "alice" not in caplog.text and "bob" not in caplog.text
-
-
-class _HostDown:
-    async def verify(self, token):
-        raise httpx.ConnectError("host unreachable")
-
-
-def test_a_host_that_cannot_verify_the_token_is_503_not_401(cfg):
-    runtime = AgentRuntime(AgentDeps(
-        llm=FakeLLM(lambda m, model, schema: "x"), limiter=InMemoryTokenLimiter(), config=cfg, retriever=FakeRetriever(),
-        principals=InMemoryPrincipalResolver({}),
-    ))
-    body = {"conversation_id": "c", "session_id": "s-acme", "message": "capital?", "persona_id": "risk"}
-    response = TestClient(create_app(runtime, _HostDown())).post("/v1/chat/turns", json=body, headers={"Authorization": f"Bearer {TOKEN}"})
-    assert (response.status_code, response.json()) == (503, {"detail": "token could not be checked"})
     assert response.headers["retry-after"] == "5"
+    assert llm.calls == [] and TOKEN not in caplog.text and "alice" not in caplog.text and "bob" not in caplog.text

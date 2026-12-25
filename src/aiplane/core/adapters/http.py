@@ -58,7 +58,10 @@ class HttpTokenVerifier(_HttpBase):
         if r.status_code in (401, 403):
             raise PermissionError("token rejected by host")
         r.raise_for_status()
-        return Identity.model_validate(r.json())
+        identity = Identity.model_validate(r.json())
+        if not identity.tenant_id or not identity.user_id:  # a rejected token must be a 401/403, not an empty identity
+            raise ValueError("verify returned no tenant or user")
+        return identity
 
 
 class HttpPrincipalResolver(_HttpBase):

@@ -9,6 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
+from aiplane.core.auth import verified_identity
 from aiplane.core.models import Identity, Passage, SearchRequest, SearchScope
 from aiplane.core.ports import TokenVerifier
 
@@ -30,10 +31,7 @@ def create_app(service: RetrievalService, token_verifier: TokenVerifier) -> Fast
     ) -> Identity:
         if creds is None or not creds.credentials:
             raise HTTPException(401, "missing bearer token")
-        try:
-            return await token_verifier.verify(creds.credentials)
-        except Exception:  # noqa: BLE001 - any verifier failure is a 401
-            raise HTTPException(401, "invalid token") from None
+        return await verified_identity(token_verifier, creds.credentials)
 
     @app.post("/v1/search", response_model=list[Passage])
     async def search(body: SearchBody, who: Identity = Depends(identity)) -> list[Passage]:  # noqa: B008

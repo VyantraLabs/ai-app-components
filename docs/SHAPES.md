@@ -64,6 +64,7 @@ Run every block from the repository root, in order. The cluster and its dependen
 export CTX=kind-aiplane-local NS=aiplane DB=aiplane_demo
 export SHAPE=retrieval-only        # a file name in deploy/helm/aiplane/shapes/ without .yaml
 export EXTRA=""                    # E and G: EXTRA="-f deploy/local/smoke/hostports-session.yaml"
+export ALICE_TOKEN=dev-alice CAROL_TOKEN=dev-carol   # the stub host's fixed dev tokens (deploy/stubhost), not credentials
 kc() { kubectl --context "$CTX" "$@"; }
 psql_su() { kc -n aiplane-deps exec -i postgres-0 -- psql -U aiplane -v ON_ERROR_STOP=1 -q "$@"; }
 ```
@@ -111,25 +112,25 @@ Check it answers. The token `dev-alice` belongs to tenant `acme` (stub host). Sh
 ```bash step=check-retrieval-api
 kubectl --context $CTX -n $NS port-forward svc/aiplane-retrieval-api 8081:8080 >/dev/null & PF=$!; sleep 3
 curl -s -o /dev/null -w "readyz %{http_code}\n" localhost:8081/readyz
-curl -s -w "\nsearch %{http_code}\n" -X POST localhost:8081/v1/search -H 'authorization: Bearer dev-alice' -H 'content-type: application/json' -d '{"query":"salary bands","k":3}'
+curl -s -w "\nsearch %{http_code}\n" -X POST localhost:8081/v1/search -H "authorization: Bearer $ALICE_TOKEN" -H 'content-type: application/json' -d '{"query":"salary bands","k":3}'
 kill $PF
 ```
 
 ```bash step=check-job-api
 kubectl --context $CTX -n $NS port-forward svc/aiplane-job-api 8082:8080 >/dev/null & PF=$!; sleep 3
 curl -s -o /dev/null -w "readyz %{http_code}\n" localhost:8082/readyz
-curl -s -w "\njob %{http_code}\n" -X POST localhost:8082/v1/jobs -H 'authorization: Bearer dev-alice' -H 'content-type: application/json' \
+curl -s -w "\njob %{http_code}\n" -X POST localhost:8082/v1/jobs -H "authorization: Bearer $ALICE_TOKEN" -H 'content-type: application/json' \
   -d '{"type":"translation","idempotency_key":"doc-check","inputs":{"artifacts":[{"artifact_id":"a1","tenant_id":"acme","type":"note","language":"en","content":{"title":"Hello","body":"World"}}],"language":"fr"}}'
-curl -s -w "\nstatus %{http_code}\n" localhost:8082/v1/jobs/acme:translation:doc-check -H 'authorization: Bearer dev-alice'
+curl -s -w "\nstatus %{http_code}\n" localhost:8082/v1/jobs/acme:translation:doc-check -H "authorization: Bearer $ALICE_TOKEN"
 kill $PF
 ```
 
 ```bash step=check-chat-api
 kubectl --context $CTX -n $NS port-forward svc/aiplane-chat-api 8083:8080 >/dev/null & PF=$!; sleep 3
 curl -s -o /dev/null -w "readyz %{http_code}\n" localhost:8083/readyz
-curl -s -w "\nchat %{http_code}\n" -X POST localhost:8083/v1/chat/turns -H 'authorization: Bearer dev-alice' -H 'content-type: application/json' \
+curl -s -w "\nchat %{http_code}\n" -X POST localhost:8083/v1/chat/turns -H "authorization: Bearer $ALICE_TOKEN" -H 'content-type: application/json' \
   -d '{"conversation_id":"c1","session_id":"s-acme","message":"hello"}'
-curl -s -w "\nnon-member %{http_code}\n" -X POST localhost:8083/v1/chat/turns -H 'authorization: Bearer dev-carol' -H 'content-type: application/json' \
+curl -s -w "\nnon-member %{http_code}\n" -X POST localhost:8083/v1/chat/turns -H "authorization: Bearer $CAROL_TOKEN" -H 'content-type: application/json' \
   -d '{"conversation_id":"c2","session_id":"s-acme","message":"hello"}'
 kill $PF
 ```
@@ -159,7 +160,7 @@ kind on Docker Desktop (arm64), Calico, 8 GB node, one shape installed at a time
 | B | 17 to 23 s | PASS | worker SIGKILLed mid model call; the same job id completed on the new pod 18, 19, 21, 23 s later (heartbeat timeout 15 s; was about 300 s). With no worker pod up, `GET /v1/jobs/{id}` answered in 2.1 to 2.4 s with `source: describe` |
 | C | 6 s | PASS | WebSocket subscribe, NATS event to Centrifugo through the bridge, reconnect returned the 2 missed messages |
 | D | 0 s | PASS | the connector harness example ran in the worker image: one call, one audit record |
-| E | 11 to 41 s (41 s with a cold image) | PASS | audience from the stub through the `http` session adapter: answer over HTTP and over a Centrifugo WebSocket; bob's gateway requests never contained the salaries text; carol refused with 403 `not_a_session_member`; an empty-audience session and an unknown session 403, a session lookup answering 500 and the stub scaled to 0 give 503; no gateway chat request for any refused turn |
+| E | 11 to 41 s (41 s with a cold image) | PASS | audience from the stub through the `http` session adapter: answer over HTTP and over a Centrifugo WebSocket; bob's gateway requests never contained the salaries text; carol refused with 403 `not_a_session_member`; an empty-audience session and an unknown session 403, a session lookup answering 500 and the stub scaled to 0 give 503 (status only for the scaled-to-0 case); no gateway chat request for the other refused turns |
 | F | 22 to 30 s | PASS | docx, pptx and markdown parsed in worker-parse and indexed; alice sees 4 documents, bob 3, carol (other tenant) 0. Also a text PDF (page anchors, heading paths), a scanned PDF through Docling OCR in the sandboxed child (pod egress has no internet; the models are in the image), found by alice and not by bob, and the memory kill: limit 1900 MiB, large scan item failed with `ParseLimitExceeded`, pod Ready, 0 restarts, next document parsed |
 | G | 80 s total, staged (migrate and worker-parse, other workers, APIs, bridge; one release; first run 156 s) | PASS | F, E, B and C against the one install, plus the portability checks in `docs/RELEASE-0.1.md`, "Local kind run (v0.2.0)" |
 

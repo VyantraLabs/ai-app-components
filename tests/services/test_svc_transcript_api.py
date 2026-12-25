@@ -93,7 +93,7 @@ async def test_port_error_is_503_without_detail(world):
     client, audience = world
     audience.broken = True
     r = await get(client)
-    assert r.status_code == 503 and "SECRET" not in r.text
+    assert r.status_code == 503 and "SECRET" not in r.text and r.headers["retry-after"] == "5"
 
 
 async def test_route_is_absent_without_postgres(dev_settings, session_member):

@@ -49,7 +49,7 @@ async def test_a_job_resumes_within_seconds_of_its_worker_being_killed(env, tmp_
     victim = await asyncio.create_subprocess_exec(
         sys.executable, str(here / "lost_worker_main.py"), address, str(marker),
         cwd=ROOT,
-        env={**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), str(here)])},
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), str(here), str(ROOT / "tests")])},
     )
     art = Artifact(artifact_id="art_a", tenant_id=TENANT, session_id=None, type="insights",
                    content={"insights": [{"title": "t", "body": "b"}]})
