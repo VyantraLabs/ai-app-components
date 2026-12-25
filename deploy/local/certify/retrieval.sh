@@ -5,7 +5,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../smoke/lib.sh"; guard
 NS=aiplane-shape-a; DB=aiplane_shape_a; PORT="${PORT:-18080}"; OUT="${OUT:-$REPO/certify-reports}"
-CONF="$HERE/certify/retrieval.local.yaml"; PF=""
+CONF=$(mktemp); grep -v "^upgrade:" "$HERE/certify/retrieval.local.yaml" > "$CONF"; PF=""   # the upgrade hook is for upgrade.sh only
 cleanup() { [ -n "$PF" ] && kill "$PF" 2>/dev/null || true; rm -f "${NOCHAOS:-}"
   echo "-- uninstall"; shape_down $NS $DB || true
   echo "-- restoring dependencies"; deps_scale 1 temporal nats centrifugo valkey redis minio; }

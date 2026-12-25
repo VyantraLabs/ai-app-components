@@ -5,7 +5,7 @@
 # `kubectl port-forward` is bound to one pod and dies with it when the suite kills or scales it.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../smoke/lib.sh"; guard
-NS=aiplane-shape-e; DB=aiplane_shape_e; OUT="${OUT:-$REPO/certify-reports}"; CONF="$HERE/certify/agents.local.yaml"
+NS=aiplane-shape-e; DB=aiplane_shape_e; OUT="${OUT:-$REPO/certify-reports}"; CONF=$(mktemp); grep -v "^upgrade:" "$HERE/certify/agents.local.yaml" > "$CONF"
 LOCK="${CLUSTER_LOCK:-/private/tmp/claude-501/s/490894524300/scratchpad/aiplane-cluster.lock}"   # shared by every agent that installs a shape
 PFS=(); LOCKED=""
 [ "$(free_gb)" -ge 6 ] || { echo "refusing: $(free_gb) GB free, need >= 6" >&2; exit 3; }
