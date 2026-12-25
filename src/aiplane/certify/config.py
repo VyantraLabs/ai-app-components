@@ -102,6 +102,12 @@ class SpeechConfig(BaseModel):
 
 
 
+def option_secrets(options: dict[str, Any]) -> list[str]:
+    """Strings a suite declares secret: `options.secrets` (a list) and any string option whose key contains "secret"."""
+    found = [str(v) for v in options.get("secrets", []) or []]
+    return found + [v for k, v in options.items() if "secret" in k and isinstance(v, str) and v]
+
+
 class CertifyConfig(BaseModel):
     component: str
     shape: str = ""
@@ -119,7 +125,7 @@ class CertifyConfig(BaseModel):
     options: dict[str, Any] = Field(default_factory=dict)   # per-suite settings, documented by the suite (tests/certify/<component>/)
 
     def secrets(self) -> list[str]:
-        return [t for t in self.tokens.model_dump().values() if t] + self.speech.secrets()
+        return [t for t in self.tokens.model_dump().values() if t] + self.speech.secrets() + option_secrets(self.options)
 
 
 def load_config(component: str, file: Path | None, env: dict[str, str], flags: dict[str, Any]) -> CertifyConfig:
