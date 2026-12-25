@@ -1,0 +1,38 @@
+# Production-like settings for the benchmarks: the chart's own production defaults, written out so a later chart change does not move the
+# bench, and the local shape's lowered replicas and requests put back. Apply LAST (after values-onprem, shapes/local, shapes/everything,
+# hostports-session). bench/run.sh adds values-laptop.yaml after this file while BENCH_SCALE=laptop.
+# No CPU limits on API pods and no cap on workers' CPU (as the chart): CPU throttling would hide the real bottleneck. Memory limits stay.
+config:
+  logLevel: WARNING          # INFO logs every request; a bench should not pay for that
+  pgPoolMax: 20              # connections per pod; 2 retrieval + 2 chat + 4 workers x 20 stays under max_connections 200 (deps/postgres-tuned.yaml)
+  workerMaxConcurrentActivities: 20
+  tenantJobCap: 4            # also the lever of scenario 3 (bench/run.sh sets it to 1000 for "fairness off")
+autoscaling:
+  cpuUtilization: 70
+components:
+  retrieval-api:
+    replicas: 2
+    resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {memory: 1Gi}}
+    autoscaling: {minReplicas: 2, maxReplicas: 6}
+  job-api:
+    replicas: 2
+    resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 512Mi}}
+    autoscaling: {minReplicas: 2, maxReplicas: 4}
+  chat-api:
+    replicas: 2
+    resources: {requests: {cpu: 500m, memory: 768Mi}, limits: {memory: 1536Mi}}
+    autoscaling: {minReplicas: 2, maxReplicas: 10}
+  worker-interactive:
+    replicas: 2
+    resources: {requests: {cpu: 500m, memory: 1Gi}, limits: {memory: 2Gi}}
+  worker-bulk:
+    replicas: 2
+    resources: {requests: {cpu: 500m, memory: 1Gi}, limits: {memory: 2Gi}}
+  worker-ingest:
+    replicas: 1
+    resources: {requests: {cpu: 500m, memory: 1536Mi}, limits: {cpu: 1, memory: 1536Mi}}
+  worker-parse:
+    replicas: 1
+    resources: {requests: {cpu: 2, memory: 4Gi}, limits: {cpu: 2, memory: 4Gi}}
+  bridge:
+    replicas: 2

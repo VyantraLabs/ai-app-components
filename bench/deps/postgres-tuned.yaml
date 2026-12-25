@@ -1,0 +1,34 @@
+# Strategic-merge patch for the dependency Postgres (deploy/local/deps/postgres.yaml): production-style settings as server arguments,
+# sized for the 8 GB laptop (BENCH_SCALE=laptop). Apply with
+#   kubectl --context kind-aiplane-local -n aiplane-deps patch statefulset postgres --patch-file bench/deps/postgres-tuned.yaml
+# run.sh then waits for the rollout. The PVC (and the data) stays; its 2Gi request is not enforced by the local-path provisioner.
+# For BENCH_SCALE=full use postgres-tuned-full.yaml (same flags, larger numbers).
+spec:
+  template:
+    spec:
+      containers:
+        - name: postgres
+          args:
+            - -c
+            - shared_buffers=512MB          # ~25% of the container's 2Gi limit
+            - -c
+            - effective_cache_size=1GB
+            - -c
+            - work_mem=16MB
+            - -c
+            - maintenance_work_mem=256MB    # HNSW index builds while the corpus loads
+            - -c
+            - max_connections=200
+            - -c
+            - max_wal_size=1GB
+            - -c
+            - checkpoint_completion_target=0.9
+            - -c
+            - random_page_cost=1.1
+            - -c
+            - synchronous_commit=on         # unchanged on purpose: durable commits are what jobs rely on
+            - -c
+            - jit=off
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {memory: 2Gi}
