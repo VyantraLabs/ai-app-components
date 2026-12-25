@@ -18,6 +18,8 @@ cleanup() { for p in ${PFS[@]+"${PFS[@]}"}; do kill "$p" 2>/dev/null || true; do
 trap cleanup EXIT
 for _ in $(seq 180); do mkdir "$LOCK" 2>/dev/null && { HAVE_LOCK=1; break; }; sleep 20; done   # 60 minutes
 [ -n "$HAVE_LOCK" ] || { echo "no cluster lock after 60 minutes" >&2; exit 2; }
+# a bridge of another shape would join the same NATS queue group and Centrifugo: wait until no other shape is installed
+for _ in $(seq 180); do [ -z "$(kc get ns -o name | grep 'namespace/aiplane-shape-' | grep -v "$NS" || true)" ] && break; sleep 20; done
 [ "$(free_gb)" -ge 6 ] || { echo "host free space below 6 GB" >&2; exit 2; }
 preclean $NS
 echo "-- scaling PostgreSQL, Temporal, MinIO, redis to 0 (shape C needs NATS, the cache and Centrifugo only)"; deps_scale 0 temporal minio redis postgres
