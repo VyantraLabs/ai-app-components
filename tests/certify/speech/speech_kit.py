@@ -38,8 +38,8 @@ class Api:
 
     def transcript(self, session: str, token: str | None, **kw) -> httpx.Response:
         h = {"authorization": f"Bearer {token}"} if token is not None else {}
-        return httpx.get(f"{self.base}/v1/sessions/{session}/transcript", headers={**h, **kw.pop("headers", {})},
-                         timeout=self.timeout, **kw)
+        kw.setdefault("timeout", self.timeout)
+        return httpx.get(f"{self.base}/v1/sessions/{session}/transcript", headers={**h, **kw.pop("headers", {})}, **kw)
 
     def rows(self, session: str, token: str) -> list[dict]:
         r = self.transcript(session, token)

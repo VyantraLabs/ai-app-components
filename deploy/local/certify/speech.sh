@@ -31,5 +31,6 @@ for _ in $(seq 60); do curl -fs "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1
 TMPCONF=$(mktemp); sed "s/PGPORT/$PGPORT/" "$CONF" > "$TMPCONF"
 certify() { PYTHONPATH="$REPO/src" "$PY" -m aiplane.certify --component speech --url "http://127.0.0.1:$PORT" --out "$OUT" "$@"; }
 echo "== run 1: chaos hook on"; certify --config "$TMPCONF" || echo "exit $?"
+for _ in $(seq 120); do curl -fs "http://127.0.0.1:$PORT/readyz" >/dev/null 2>&1 && break; sleep 1; done   # run 1 left PostgreSQL restarted
 NOCHAOS=$(mktemp); sed 's/kind: kubectl/kind: none/' "$TMPCONF" > "$NOCHAOS"
 echo "== run 2: chaos hook off (resilience must be reported not certified)"; certify --config "$NOCHAOS" || echo "exit $?"
