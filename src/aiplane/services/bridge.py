@@ -5,15 +5,19 @@ is delivered to exactly one of them.
 """
 from __future__ import annotations
 
+import logging
 from functools import partial
 
+from ..core import durable
 from ..core.bus import NatsBus
 from ..realtime import BusToRealtimeBridge
 from . import compose, jobwatch
 from .compose import Resources
 from .health import serve_health
 from .serve import configure_logging, run_main, stop_on_signal
-from .settings import Settings, SettingsError, load_settings
+from .settings import Settings, SettingsError, StartupError, load_settings
+
+log = logging.getLogger(__name__)
 
 REQUIRED = ("nats_url", "redis_url", "centrifugo_api_url", "centrifugo_api_key")
 QUEUE_GROUP = "aiplane-bridge"
@@ -40,7 +44,22 @@ async def build(settings: Settings) -> tuple[BusToRealtimeBridge, Resources]:
         if isinstance(bus, NatsBus):
             subscribe = partial(bus.subscribe, queue=QUEUE_GROUP)
             res.alive.append(lambda: not bus.closed)
-        bridge = BusToRealtimeBridge(subscribe, publisher, jobwatch.lookup(redis, ports.session_context) if redis is not None else _nobody)
+        stream = isinstance(bus, NatsBus) and settings.events_durability == "jetstream"
+        bridge = BusToRealtimeBridge(
+            subscribe, publisher, jobwatch.lookup(redis, ports.session_context) if redis is not None else _nobody,
+            durable_kinds=durable.DURABLE_JOB_KINDS if stream else (),
+        )
+        if stream:
+            js = bus.jetstream()
+            try:
+                await durable.ensure_stream(js)
+            except durable.DurableStreamError as exc:
+                raise StartupError(str(exc)) from None
+            consumer = durable.DurableConsumer(js, partial(bridge.handle, strict=True))
+            await consumer.start()
+            res.on_close(consumer.close)
+            res.alive.append(lambda: consumer.running)
+        log.info("bridge started, events durability %s", "jetstream" if stream else "core")
         await bridge.start()
     return bridge, res
 

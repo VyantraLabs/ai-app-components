@@ -58,7 +58,7 @@ async def test_readiness_reports_failed_and_hung_checks_within_the_bound_without
 
 async def test_readiness_is_ready_when_every_check_passes_and_when_there_are_none():
     res = Resources(Settings(mode="dev"))
-    assert await readiness(res) == (200, {"status": "ready", "checks": {}, "mode": "dev", "in_memory": []})
+    assert await readiness(res) == (200, {"status": "ready", "checks": {}, "mode": "dev", "in_memory": [], "events_durability": "jetstream"})
 
     async def fine() -> None:
         return None

@@ -23,7 +23,7 @@ async def assert_dev_health(client: httpx.AsyncClient, *expected_in_memory: str)
         assert any(n.startswith(name) for n in live.json()["in_memory"])
     ready = await client.get("/readyz")
     assert ready.status_code == 200
-    assert ready.json() == {"status": "ready", "checks": {}, "mode": "dev", "in_memory": live.json()["in_memory"]}
+    assert ready.json() == {"status": "ready", "checks": {}, "mode": "dev", "in_memory": live.json()["in_memory"], "events_durability": "jetstream"}
 
 
 async def test_retrieval_api_in_dev_mode(dev_settings):
