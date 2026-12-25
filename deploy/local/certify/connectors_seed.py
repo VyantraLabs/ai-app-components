@@ -1,6 +1,6 @@
 """Runs INSIDE the cluster (aiplane-migrate image): the supported seed path for the connectors suite.
 
-1. Approve the connector manifest with the documented admin command (python -m aiplane.services.approve), as an operator would.
+1. Approve the connector manifest with the documented admin command (the aiplane.services.approve module, docs/CONNECTORS.md), as an operator would.
 2. Put one connection per tenant (acme and globex) into PostgreSQL through PostgresConnectionStore, the adapter the services read.
 Credentials are not seeded here: they reach the job API as environment variables from a Secret (the `env` secret store).
 Env: AIPLANE_PG_MIGRATE_URL (owner DSN). The manifest is mounted next to this file as m365.yaml."""
