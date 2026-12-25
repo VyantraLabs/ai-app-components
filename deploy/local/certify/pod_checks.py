@@ -3,7 +3,7 @@ Runs `kubectl exec` into the pod as the chart's uid and asserts:
 1. check_sandbox, built from the pod's own AIPLANE_PARSE_* env as the worker builds it, gives seccomp, landlock and
    landlock_required all True; the Landlock ABI is >= 1; the worker (pid 1) and the exec'd process run as uid 10001;
 2. after the parse child's own sandbox.install(landlock_required=True), reads inside an allowed root work and reads
-   outside the roots (a temp file, /proc/1/environ, /etc/hostname, a secret path) raise PermissionError."""
+   outside the roots (a temp file, /proc/1/environ, /etc/hostname, a mounted config file) raise PermissionError."""
 import json
 import os
 import sys
@@ -28,6 +28,7 @@ DENY = """
 import json, os, tempfile
 from aiplane.retrieval import sandbox
 outside = '/tmp/outside-the-roots.txt'
+mounted = os.path.join('/etc/aiplane/files', sorted(os.listdir('/etc/aiplane/files'))[0])  # a file the chart mounts: it exists, outside the roots
 open(outside, 'w').write('x')
 scratch = tempfile.mkdtemp(prefix='parse-')
 sandbox.install(scratch, landlock_required=True)   # what the parse child does before it reads a document
@@ -45,7 +46,7 @@ print(json.dumps({
     'read /tmp/outside-the-roots.txt': attempt(outside),
     'read /proc/1/environ': attempt('/proc/1/environ'),
     'read /etc/hostname': attempt('/etc/hostname'),
-    'read /var/run/secrets/x': attempt('/var/run/secrets/x'),
+    'read ' + mounted: attempt(mounted),
 }))
 """
 
