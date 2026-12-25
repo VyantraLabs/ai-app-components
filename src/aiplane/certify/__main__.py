@@ -14,7 +14,7 @@ from pathlib import Path
 import aiplane
 
 from . import NotCertifiable
-from .config import load_config
+from .config import LIBRARY_MODE, load_config
 from .report import build_report, write_report
 from .seed import run_seed
 
@@ -40,6 +40,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--unauthorised-token", help="tenant A user without the access group (env AIPLANE_CERTIFY_UNAUTHORISED_TOKEN)")
     p.add_argument("--other-tenant-token", help="tenant B user (env AIPLANE_CERTIFY_OTHER_TENANT_TOKEN)")
     p.add_argument("--connector-module", help="connectors library mode: an importable module with MANIFEST, SAMPLE_CALLS, fake_transport()")
+    p.add_argument("--speech-engine-module", help="speech library mode: your module with make_engine() (see tests/certify/README.md)")
     p.add_argument("--shape", help="label for the report, e.g. 'A retrieval-only'")
     p.add_argument("--config", type=Path, help="YAML file; flags and environment override it")
     p.add_argument("--out", type=Path, default=Path("certify-reports"))
@@ -49,7 +50,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    flags = {k: getattr(args, k) for k in ("url", "jobs_url", "token", "unauthorised_token", "other_tenant_token", "shape", "connector_module")}
+    flags = {k: getattr(args, k) for k in ("url", "jobs_url", "token", "unauthorised_token", "other_tenant_token", "shape", "connector_module", "speech_engine_module")}
     cfg = load_config(args.component, args.config, dict(os.environ), flags)
     if args.command == "seed":
         try:
@@ -59,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"not certified: {exc}")
             return EXIT["not certified"]
         return 0
-    if args.component not in cfg.urls and not cfg.options.get("connector_module"):
+    if args.component not in cfg.urls and args.component not in LIBRARY_MODE and not cfg.options.get("connector_module"):
         print(f"no URL for {args.component}: pass --url or set AIPLANE_CERTIFY_URL", file=sys.stderr)
         return 2
     suite = _tests_dir(args.tests_dir) / args.component

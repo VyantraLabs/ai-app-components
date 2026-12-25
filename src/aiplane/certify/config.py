@@ -12,6 +12,8 @@ ENV = {
     "AIPLANE_CERTIFY_TOKEN": ("token",), "AIPLANE_CERTIFY_UNAUTHORISED_TOKEN": ("unauthorised_token",),
     "AIPLANE_CERTIFY_OTHER_TENANT_TOKEN": ("other_tenant_token",),
 }
+# Components with a library mode run without a URL: their deployed-mode checks report "not certified" instead.
+LIBRARY_MODE = {"speech"}
 
 
 class Document(BaseModel):
@@ -79,6 +81,27 @@ class Sessions(BaseModel):
     closed: str | None = None
 
 
+class SpeechConfig(BaseModel):
+    """Speech seed contract and library-mode inputs. The sessions are the stub host's (acme: alice and bob in s-acme,
+    nobody in s-empty; globex: carol in s-globex). `visible` are the live final texts in order; `hidden` must never be
+    shown (excluded or corrected-pass rows of s-acme); `decoy` is a row of tenant globex under the id s-acme."""
+    engine_module: str | None = None      # library mode: module with make_engine() (see tests/certify/README.md)
+    pg_url: str | None = None             # library mode, optional: a PostgreSQL the suite may write scratch sessions to
+    member_session: str = "s-acme"
+    empty_session: str = "s-empty"
+    other_session: str = "s-globex"
+    visible: list[str] = ["Welcome everyone to the board meeting", "The budget was approved by the committee"]
+    hidden: list[str] = ["Off the record the merger talks are secret", "A corrected pass line that is not live"]
+    decoy: str = "Globex decoy text under the same session id"
+    other_visible: list[str] = ["Globex quarterly numbers are strong"]
+    no_channel_token: str | None = None   # optional: a user whose role has no transcript channel (403 no_transcript_channel)
+
+    def secrets(self) -> list[str]:
+        return [v for v in (self.no_channel_token, self.pg_url) if v]
+
+
+
+
 class CertifyConfig(BaseModel):
     component: str
     shape: str = ""
@@ -91,11 +114,12 @@ class CertifyConfig(BaseModel):
     sessions: Sessions = Field(default_factory=Sessions)
     model_delay: list[str] | None = None   # argv with {seconds}; see hooks.ModelDelay
     chat: ChatConfig = Field(default_factory=ChatConfig)
+    speech: SpeechConfig = Field(default_factory=SpeechConfig)
     recovery_s: float = 90   # how long after a kill or restart requests may keep failing
     options: dict[str, Any] = Field(default_factory=dict)   # per-suite settings, documented by the suite (tests/certify/<component>/)
 
     def secrets(self) -> list[str]:
-        return [t for t in self.tokens.model_dump().values() if t]
+        return [t for t in self.tokens.model_dump().values() if t] + self.speech.secrets()
 
 
 def load_config(component: str, file: Path | None, env: dict[str, str], flags: dict[str, Any]) -> CertifyConfig:
@@ -112,6 +136,8 @@ def load_config(component: str, file: Path | None, env: dict[str, str], flags: d
                 data.setdefault("urls", {})["jobs"] = value
             elif name == "connector_module":
                 data.setdefault("options", {})[name] = value
+            elif name == "speech_engine_module":
+                data.setdefault("speech", {})["engine_module"] = value
             elif name.endswith("token"):
                 data.setdefault("tokens", {})[name.removesuffix("_token") or "authorised"] = value
             else:
