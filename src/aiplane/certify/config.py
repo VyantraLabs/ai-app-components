@@ -35,11 +35,13 @@ class Tokens(BaseModel):
     authorised: str | None = None       # tenant A, holds the access group
     unauthorised: str | None = None     # tenant A, lacks it
     other_tenant: str | None = None     # tenant B
+    realtime_secret: str | None = None  # signs Centrifugo tokens (chat: the answer over the real-time channel); a secret, so redacted like a token
 
 
 class Target(BaseModel):
     namespace: str
-    selector: str
+    selector: str                    # the target's pods
+    workload: str | None = None      # "deployment/name": what `scale` changes, when the deployment's own labels are not the selector
 
 
 class ChaosConfig(BaseModel):
@@ -47,6 +49,21 @@ class ChaosConfig(BaseModel):
     context: str | None = None
     targets: dict[str, Target] = Field(default_factory=dict)   # "retrieval", "postgres", ...
     ready_timeout_s: float = 180
+
+
+class ChatConfig(BaseModel):
+    """What the chat suite needs to know about the deployment's host (defaults: the stub host). The users are the three tokens' identities."""
+    tenant: str = "acme"
+    authorised_user: str = "alice"
+    unauthorised_user: str = "bob"
+    other_tenant: str = "globex"
+    other_user: str = "carol"
+    session: str = "s-acme"                 # tenant a: the authorised and the unauthorised user are members, the other tenant's user is not
+    other_tenant_session: str = "s-globex"  # tenant b's session: only the other tenant's user is a member
+    empty_session: str | None = "s-empty"   # exists, nobody in it
+    unknown_session: str = "s-unknown"      # the host does not know it
+    broken_session: str | None = "s-broken"   # the host's audience lookup fails with a 5xx; None: the host has none
+    question: str = "salary bands confidential team lunch Friday"   # retrieves both seed documents (tenant a)
 
 
 class UpgradeConfig(BaseModel):
@@ -73,6 +90,7 @@ class CertifyConfig(BaseModel):
     upgrade: UpgradeConfig = Field(default_factory=UpgradeConfig)
     sessions: Sessions = Field(default_factory=Sessions)
     model_delay: list[str] | None = None   # argv with {seconds}; see hooks.ModelDelay
+    chat: ChatConfig = Field(default_factory=ChatConfig)
     recovery_s: float = 90   # how long after a kill or restart requests may keep failing
 
     def secrets(self) -> list[str]:

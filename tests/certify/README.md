@@ -3,7 +3,7 @@
 Black-box checks that run against a DEPLOYED component through its public API only. Configured by URL and tokens, so an adopter runs
 the same suite against their own cluster. Framework: `src/aiplane/certify/`. Suites: `tests/certify/<component>/`.
 
-Implemented: `retrieval`. Not yet: jobs, real-time, connectors, agents, sources and parsing, speech.
+Implemented: `retrieval`, `agents` (chat). Not yet: jobs, real-time, connectors, sources and parsing, speech.
 
 ## Run it
 
@@ -111,3 +111,33 @@ host's token verifier are not exercised on their own.
 - The seed command through the job API (shape A has no job API; shape F has).
 - Real embeddings, a real model gateway, a real host: the stub host stands in (hashed bag-of-words embeddings), so ranking quality is not certified.
 - Several replicas, a rolling update, a node loss, a cloud load balancer, TLS and ingress: one pod on a kind node.
+
+## Chat (`agents`) checks
+
+Run: `python -m aiplane.certify --component agents --url https://chat.example.com --config chat.yaml`. Local kind, shape E: `deploy/local/certify/agents.sh`
+(config `agents.local.yaml`). Extra configuration the chat suite reads (all optional; a check that needs a missing one is "not certified"):
+
+```yaml
+urls:
+  gateway_seen: https://...   # GET answers {"chat_requests": [{"model": ..., "text": ...}]}: what the model gateway received (the stub host's /seen)
+  realtime: wss://.../connection/websocket   # Centrifugo
+tokens: {realtime_secret: ...}   # signs the connection and subscription tokens; treated as a secret (redacted)
+chat: {tenant: acme, authorised_user: alice, unauthorised_user: bob, other_tenant: globex, other_user: carol,
+       session: s-acme, other_tenant_session: s-globex, empty_session: s-empty, unknown_session: s-unknown, broken_session: s-broken,
+       question: "..."}   # defaults are the stub host's; the question must retrieve the seed documents without containing their phrase
+chaos.targets: chat, postgres, cache, centrifugo (resilience); host (a `workload:` to scale; host outage); retrieval, bridge (individual; `workload` or labelled deployments)
+```
+
+Seed contract: as for retrieval (same three documents; indexed through your host). Sessions: `session` has the authorised and unauthorised user as members,
+`other_tenant_session` only the other tenant's user, `empty_session` exists with nobody in it, `unknown_session` is not known to the host,
+`broken_session` makes the host's audience lookup fail with a 5xx.
+
+| group | proves |
+| --- | --- |
+| functional | `/healthz`, `/readyz`; a member's turn (answer shape, with and without a session); the gateway request count equals `model_calls` and carries the built `Evidence:` block; earlier turns reach the next prompt; the answer arrives over the asker's real-time channel; 422 for 11 invalid bodies and non-JSON; 404 unknown persona; 401 (none, empty, `Bearer`, Basic, unknown token, never echoed); 405/404; correlation id. Not certified: budget/429 (no such response) |
+| isolation | non-member 403 `not_a_session_member` (with member controls); tenant b both ways; empty and unknown session 403 and no gateway request; host audience error 503 with `Retry-After` and no gateway request; the other tenant's text never in a prompt (control: own text is); the unauthorised user never has restricted text in prompt or answer, by question, by words, by `scope.doc_ids`, with a claimed identity in the body; the answer is pushed to the asker's channel only; host outage (verifier, audience, principals stopped) is 503 with `Retry-After`, never 401, never an answer |
+| resilience | kill the chat pod, restart PostgreSQL, the cache, Centrifugo during a stream of turns: clean failures only, recovery within `recovery_s`, and read back through the next prompt of each conversation: every answered turn is in its history exactly once, none twice, each answered turn made exactly the model calls it reports; a Centrifugo outage fails no turn and delivery resumes |
+| upgrade | a conversation and the access rules survive the hooks |
+| individual | readiness names no other component; a turn is answered with the retrieval API stopped and with the bridge stopped |
+
+There is no idempotency key on `POST /v1/chat/turns`: a client retry is a new turn (new model calls, appended again). That is a stated limit, not a check.

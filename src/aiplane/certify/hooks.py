@@ -17,6 +17,7 @@ from .config import CertifyConfig, ChaosConfig, UpgradeConfig
 class Chaos(Protocol):
     def kill_pod(self, target: str, hard: bool = False) -> None: ...   # hard: SIGKILL, no graceful shutdown
     def restart_dependency(self, name: str) -> None: ...
+    def scale(self, target: str, replicas: int) -> None: ...
     def wait_ready(self, target: str, timeout_s: float | None = None) -> None: ...
 
 
@@ -24,7 +25,7 @@ class NoChaos:
     def _no(self, *_: object, **__: object) -> None:
         raise NotCertifiable("no chaos hook configured (chaos.kind is none)")
 
-    kill_pod = restart_dependency = wait_ready = _no
+    kill_pod = restart_dependency = scale = wait_ready = _no
 
 
 def _kubectl(argv: list[str]) -> str:
@@ -66,6 +67,14 @@ class KubectlChaos:
     def restart_dependency(self, name: str) -> None:
         self.kill_pod(name)
         self.wait_ready(name)
+
+    def scale(self, target: str, replicas: int) -> None:
+        """Set the replicas of the target's deployments (0 = an outage you control) and wait until that many pods are ready."""
+        t = self._target(target)
+        what = [t.workload] if t.workload else ["deployment", "-l", t.selector]
+        self._kubectl(target, "scale", *what, f"--replicas={replicas}")
+        self._after_kill[target] = (set(), replicas)
+        self.wait_ready(target)
 
     def wait_ready(self, target: str, timeout_s: float | None = None) -> None:
         killed, want = self._after_kill.get(target, (set(), 1))

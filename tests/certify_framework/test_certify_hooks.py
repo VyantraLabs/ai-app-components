@@ -120,3 +120,24 @@ def test_model_delay_substitutes_the_seconds(tmp_path):
     assert out.read_text().strip() == "7"
     with pytest.raises(RuntimeError, match="exited 3"):
         ModelDelay(["sh", "-c", "exit 3"]).set(0)
+
+
+def test_scale_sets_replicas_on_the_selector_and_waits_for_the_pods():
+    c, fake = chaos([pods(("1", True, True)), pods()])
+    c.scale("retrieval", 0)
+    cmd = next(a for a in fake.calls if "scale" in a)
+    assert cmd == ["kubectl", "--context", "kind-aiplane-local", "-n", "ns", "scale", "deployment", "-l", "a=b", "--replicas=0"]
+    c, _ = chaos([pods(("1", False, False)), pods(("1", True, False))])
+    c.scale("retrieval", 1)
+
+
+def test_no_chaos_cannot_scale():
+    with pytest.raises(NotCertifiable):
+        NoChaos().scale("stub", 0)
+
+
+def test_scale_uses_the_workload_when_the_target_names_one():
+    cfg = CFG.model_copy(update={"targets": {"host": Target(namespace="ns", selector="app=h", workload="deployment/stubhost")}})
+    fake = Fake([pods()])
+    KubectlChaos(cfg, run=fake, sleep=lambda s: None).scale("host", 0)
+    assert ["scale", "deployment/stubhost", "--replicas=0"] == next(a for a in fake.calls if "scale" in a)[5:]
