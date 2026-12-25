@@ -85,7 +85,8 @@ def test_a_stream_of_events_arrives_in_order_exactly_once(wire, ids):
             pubs = await c.take(100, 30)
             ensure(not await kit.until(lambda: not c.pubs.empty(), 1.5), "more messages arrived than were published")
             await c.close()
-        ensure([seq_of(p) for p in pubs] == list(range(100)), "events were lost, duplicated or reordered")
+        got = [seq_of(p) for p in pubs]
+        ensure(got == list(range(100)), f"events were lost, duplicated or reordered: first out of place at index {next((i for i, s in enumerate(got) if s != i), None)}, sequence {got[:12]}")
     run(go())
 
 
@@ -158,7 +159,7 @@ def test_a_dropped_connection_recovers_what_it_missed(wire, ids):
             back = (await c.subscribe(kit.user_channel(tenant, user), recover=True, epoch=sub["epoch"], offset=first["offset"]))["subscribe"]
             await c.close()
         ensure(back.get("recovered") is True, "recovery was not reported as recovered")
-        ensure([seq_of(p) for p in back.get("publications", [])] == [1, 2, 3], "the messages published while disconnected were not all recovered, once, in order")
+        ensure([seq_of(p) for p in back.get("publications", [])] == [1, 2, 3], f"got {[seq_of(p) for p in back.get('publications', [])]} instead of [1, 2, 3]: the messages published while disconnected were not all recovered, once, in order")
     run(go())
 
 
@@ -237,7 +238,8 @@ def test_one_thousand_connections_each_get_every_event_once(wire, ids, record_pr
             await asyncio.sleep(1.5)
             extras = sum(len(c.waiting()) for c in clients)
             await asyncio.gather(*(c.close() for c in clients))
-        ensure(all([seq_of(p) for p in g] == [0, 1, 2] for g in got), "a connection missed, reordered or duplicated an event")
+        wrong = sum(1 for g in got if [seq_of(p) for p in g] != [0, 1, 2])
+        ensure(wrong == 0, f"{wrong} of {count} connections missed, reordered or duplicated an event")
         ensure(extras == 0, "a connection received an event more than once")
         record_property("note", f"{count} connections joined in {joined:.0f}s, each received 3 of 3 events once")
     run(go())

@@ -220,6 +220,8 @@ async def cache_restart(wire, ids, chaos, cfg) -> dict:
             await prod.emit(tenant, job, seq=seq)
         await asyncio.sleep(1)
         await asyncio.to_thread(chaos.restart_dependency, "cache")
+        await prod.__aexit__(None, None, None)   # the producer's cache connection died with the restart
+        await prod.__aenter__()
         deadline, back = time.monotonic() + cfg.recovery_s, None
         while back is None and time.monotonic() < deadline:
             c = Client(wire, user)

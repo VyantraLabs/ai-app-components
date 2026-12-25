@@ -168,7 +168,8 @@ def test_ids_that_look_like_names_do_not_collide(wire, ids):
             for n, (tenant, _) in enumerate(parties):
                 await prod.emit(tenant, f"job{r}", seq=n)
             for n, c in enumerate(clients):
-                ensure([seq_of(p) for p in await c.take(1)] == [n], f"party {n} did not receive its own event")
+                got = [seq_of(p) for p in await c.take(1)]
+                ensure(got == [n], f"party {n} received {got} instead of its own event")
             await asyncio.sleep(1.5)
             ensure(all(not c.waiting() for c in clients), "a party received another party's event")
             for c in clients:
