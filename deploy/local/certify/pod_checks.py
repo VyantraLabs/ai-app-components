@@ -21,8 +21,7 @@ from aiplane.retrieval.isolated import ParseLimits, check_sandbox
 limits = ParseLimits(float(os.environ['AIPLANE_PARSE_TIMEOUT_S']), int(os.environ['AIPLANE_PARSE_MEMORY_MIB']) * 1024**2, int(os.environ['AIPLANE_PARSE_SLOTS']))
 uid1 = next(l.split()[1] for l in open('/proc/1/status') if l.startswith('Uid:'))
 print(json.dumps({'kernel': platform.release(), 'abi': sandbox._landlock_abi(), 'sandbox': asyncio.run(check_sandbox(limits)),
-                  'uid': os.getuid(), 'uid_pid1': int(uid1), 'slots': limits.slots,
-                  'lsm': open('/sys/kernel/security/lsm').read().strip()}))
+                  'uid': os.getuid(), 'uid_pid1': int(uid1), 'slots': limits.slots}))  # securityfs is not mounted in a pod
 """
 
 DENY = """
