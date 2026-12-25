@@ -61,3 +61,14 @@ Use tenant `acme` with `dev-alice` or `dev-bob` and session `s-acme` to see allo
 ## Fake model gateway
 
 `POST /v1/chat/completions` (OpenAI shape; with `response_format.json_schema` the reply is JSON with the required keys filled: strings `stub answer`, numbers 1; the translate recipe's "JSON list of exactly N strings" gets `stub answer: <source>` per string) and `POST /v1/embeddings` (1536 numbers by default, `STUBHOST_EMBED_DIM`; the same hashed bag-of-words as `FakeLLM`, so texts that share words are close). `STUBHOST_GATEWAY_DELAY_S` (or the request header `x-stub-delay-s`, at most 600) sleeps before answering, so a job can be made long enough to kill a worker. Same auth rule as the other routes.
+
+## Bench additions
+
+Used by `bench/` (`bench/README.md`); all off by default.
+
+| setting | effect |
+| --- | --- |
+| `"stream": true` in the chat body | SSE, one event per word of the answer at `STUBHOST_STREAM_TOKENS_PER_S` (default 50), then `data: [DONE]`. Headers leave with the first token, so a client's time to first byte is the first-token latency (after the delay) |
+| header `x-stub-answer-tokens: N` | the answer is N words (`tok tok ...`); `usage.completion_tokens` is N |
+| `STUBHOST_TPM` (0 = off) | a token bucket per `x-tenant-id` header on chat calls (prompt estimate plus answer tokens); an empty bucket answers 429 with `Retry-After` and `{"error": {"type": "rate_limit_exceeded"}}`. Embeddings are not limited |
+| `STUBHOST_BENCH_TENANTS=N` | tenants `t01`..`tNN`, tokens `bench-tNN-uM` (M 1..20, role member), principals `user:uM` and `group:g(M mod 4)`, session `s-bench` (audience u1..u20), documents `pdf-<pages>` (text layer), `scan-<pages>` (bitmap only; an optional `-<suffix>` makes another id of the same content), and `memo`, `scan`, `bigscan` for every bench tenant. Pages 1..400 |

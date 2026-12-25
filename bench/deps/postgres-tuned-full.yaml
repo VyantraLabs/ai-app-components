@@ -1,0 +1,31 @@
+# BENCH_SCALE=full variant of postgres-tuned.yaml (same flags, larger numbers). Needs a node with 16 GB or more for Postgres alone: not run on the laptop.
+# Apply the same way: kubectl --context kind-aiplane-local -n aiplane-deps patch statefulset postgres --patch-file bench/deps/postgres-tuned-full.yaml
+spec:
+  template:
+    spec:
+      containers:
+        - name: postgres
+          args:
+            - -c
+            - shared_buffers=2GB            # ~25% of the 8Gi limit
+            - -c
+            - effective_cache_size=6GB
+            - -c
+            - work_mem=32MB
+            - -c
+            - maintenance_work_mem=1GB     # HNSW index builds while the corpus loads
+            - -c
+            - max_connections=200
+            - -c
+            - max_wal_size=8GB
+            - -c
+            - checkpoint_completion_target=0.9
+            - -c
+            - random_page_cost=1.1
+            - -c
+            - synchronous_commit=on         # unchanged on purpose: durable commits are what jobs rely on
+            - -c
+            - jit=off
+          resources:
+            requests: {cpu: 2, memory: 4Gi}
+            limits: {memory: 8Gi}
