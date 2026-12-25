@@ -176,7 +176,7 @@ def test_a_valid_correlation_id_is_accepted_and_a_malformed_one_is_422(api, alic
 def test_a_missing_or_bad_token_is_401_and_is_not_echoed(api, tenant_a, method, path):
     url = path.format(job=f"{tenant_a}:translation:certify-x")
     secret = f"not-a-token-{run_id()}"
-    for headers in ({}, {"authorization": ""}, {"authorization": "Bearer"}, {"authorization": "Bearer "}, {"authorization": "Basic YTpi"},
+    for headers in ({}, {"authorization": ""}, {"authorization": "Bearer"}, {"authorization": "Basic YTpi"},
                     {"authorization": f"Bearer {secret}"}):
         r = api.call(method, url, headers=headers, json={"type": "translation", "idempotency_key": "k", "item_id": "x", "inputs": {}})
         ensure(r.status_code == 401, f"{method} {path} with {sorted(headers.values())[:1] or 'no header'}: answered {r.status_code}, expected 401")

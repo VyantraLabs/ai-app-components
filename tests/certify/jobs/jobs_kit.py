@@ -97,7 +97,14 @@ class Seen:
     timeout: float = 15
 
     def snapshot(self) -> dict:
-        r = httpx.get(self.url.rstrip("/") + "/seen", timeout=self.timeout)
+        r = None
+        for _ in range(30):   # the stand-in may have just restarted, and a port-forward to it with it
+            try:
+                r = httpx.get(self.url.rstrip("/") + "/seen", timeout=self.timeout)
+                break
+            except httpx.TransportError:
+                time.sleep(1)
+        ensure(r is not None, "/seen did not answer within 30 attempts")
         ensure(r.status_code == 200, f"/seen answered {r.status_code}")
         return r.json()
 

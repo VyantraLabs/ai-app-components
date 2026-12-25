@@ -187,21 +187,29 @@ def test_a_host_that_cannot_answer_is_503_with_retry_after_and_never_401(api, al
     chaos.wait_ready("host", 5)
     probe = f"{tenant_a}:translation:certify-host-outage"
     ensure(api.get(alice, probe).status_code == 404, "positive control: with the host up, a known token and an unknown job must be 404")
+    seen, stop = [], threading.Event()
+
+    def poll():   # already running when the host dies: a replacement host is back within a second or two
+        while not stop.is_set():
+            try:
+                r = httpx.get(api.base + f"/v1/jobs/{probe}", headers={"authorization": f"Bearer {alice}"}, timeout=5)
+                seen.append((r.status_code, r.headers.get("retry-after"), r.text.lower()))
+            except httpx.TransportError:
+                seen.append((None, None, ""))
+            time.sleep(0.02)
+
+    thread = threading.Thread(target=poll, daemon=True)
+    thread.start()
+    time.sleep(1)
     chaos.kill_pod("host", hard=True)
-    seen, deadline, healthy_again = [], time.monotonic() + 90, 0
-    while time.monotonic() < deadline and healthy_again < 3:
-        try:
-            r = api.get(alice, probe)
-            seen.append((r.status_code, r.headers.get("retry-after"), r.text.lower()))
-            healthy_again = healthy_again + 1 if r.status_code == 404 else 0
-        except httpx.TransportError:
-            seen.append((None, None, ""))
-        time.sleep(0.1)
     chaos.wait_ready("host")
+    time.sleep(2)
+    stop.set()
+    thread.join(10)
     outage = [s for s in seen if s[0] == 503]
+    ensure(all(code in (None, 404, 503) for code, _, _ in seen), f"during a host outage the API answered {sorted({str(c) for c, _, _ in seen})}, expected 503 (never 401 or 500)")
     if not outage:
         raise NotCertifiable("the host came back before one request saw it down: the outage window was not observed")
-    ensure(all(code in (None, 404, 503) for code, _, _ in seen), f"during a host outage the API answered {sorted({str(c) for c, _, _ in seen})}, expected 503 (never 401 or 500)")
     ensure(all(ra and ra.isdigit() for _, ra, _ in outage), "a 503 lacks a numeric Retry-After")
     ensure(not any(w in body for _, _, body in outage for w in LEAKS), "a 503 body carries internals")
     ensure(api.get(alice, probe).status_code == 404, "after the host returned, the same token is not accepted again")

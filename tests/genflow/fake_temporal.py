@@ -37,6 +37,8 @@ class FakeHandle:
         return self.client.workflows[self.id]["result"]
 
     async def signal(self, name: str, arg: Any = None, **_: Any) -> None:
+        if self.client.workflows[self.id].get("closed"):  # as the server answers a signal to a finished run
+            raise RPCError("workflow execution already completed", RPCStatusCode.NOT_FOUND, b"")
         self.client.workflows[self.id]["signals"].append((name, arg))
 
 

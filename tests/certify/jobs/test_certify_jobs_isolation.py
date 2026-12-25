@@ -125,7 +125,7 @@ def test_only_a_member_may_start_a_job_in_a_session_and_nothing_is_created(api, 
     shared, closed = need_sessions(cfg)
     marker = run_id()
     for who, tenant, session, label in ((alice, tenant_a, closed, "a session nobody belongs to"), (carol, tenant_b, shared, "another tenant's session")):
-        key = f"i-{marker}-{label[:4]}"
+        key = f"i-{marker}-{label.split()[0]}"
         r = api.submit(who, translation(key, artifacts(tenant, marker), session_id=session))
         ensure(r.status_code == 403 and r.json().get("detail") == "not_a_session_member", f"{label}: answered {r.status_code}, expected 403 not_a_session_member")
         ensure(api.get(who, f"{tenant}:translation:{key}").status_code == 404, f"{label}: a refused start left a job behind")
