@@ -21,6 +21,11 @@ Output: `<out>/<component>-<UTC date and time>.md` and `.json`: aiplane version 
 them, URL, verdict, every check with category and outcome, and a list of everything not certified with its reason. Tokens are never written.
 Exit code: 0 certified, 1 failed, 3 not certified, 2 usage.
 
+Upgrade checks on the local cluster: `deploy/local/certify/upgrade.sh <retrieval|jobs|agents|sources|all>` installs the v0.2.0 chart and images
+(`aiplane-<name>:v0.2.0`, built from `git archive`) of the component's shape, runs only the suite's upgrade checks (`-k upgrade`) and lets the
+`upgrade:` hook of `<component>.local.yaml` do `prepare_old` (old install and seed) and `upgrade` (`helm upgrade` to the working tree's chart
+and the `:local` images). Not offered for connectors and speech: v0.2.0 has neither the `connectors` shape nor `job-api` `database`.
+
 Speech: `deploy/local/certify/speech.sh` (shape B with `components.job-api.database=true`; config `speech.local.yaml`).
 
 Local kind cluster, shape A, with the stub host's tokens (dev-alice, dev-bob, dev-carol): `deploy/local/certify/retrieval.sh` (config:

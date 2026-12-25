@@ -67,7 +67,7 @@ hook() {
       echo "-- upgrade: $COMP to the working tree"
       helm_shape upgrade "$REPO" local "$(hostports "$REPO")"
       # a port-forward is bound to a pod that no longer exists: the loops reconnect
-      pkill -f "port-forward .*-n $NS|port-forward -n $NS" 2>/dev/null || true ;;
+      pkill -f "kubectl.* -n $NS port-forward" 2>/dev/null || true; sleep 3 ;;
     *) echo "unknown phase $PHASE" >&2; exit 2 ;;
   esac
 }
@@ -97,6 +97,8 @@ run_one() {
     agents) fwd $NS aiplane-chat-api 18190 8080; fwd $NS stubhost 18191 8080; fwd aiplane-deps centrifugo 18192 8000
       url=http://127.0.0.1:18190; cp "$cfg" "$tmp" ;;
   esac
+  # some suites' fixtures call the API before the check runs prepare_old (it installs the old version again, from scratch)
+  AIPLANE_UPGRADE_OUTER=1 "$0" "$comp" prepare_old
   echo "== $comp: upgrade checks ($OLD_REF -> working tree)"
   AIPLANE_UPGRADE_OUTER=1 PYTEST_ADDOPTS="-k upgrade" PYTHONPATH="$REPO/src" \
     "$PY" -m aiplane.certify --component "$comp" --url "$url" --config "$tmp" --out "$OUT" || echo "exit $?"
@@ -116,6 +118,7 @@ for c in $list; do
   conf "$c"; build_old "$c"
   img=slim   # rebuilt from the working tree (cached layers); the 2.4 GB parse image is built only when absent
   [ "$c" = sources ] && ! docker image inspect aiplane-worker-parse:local >/dev/null 2>&1 && img=all
-  deploy/local/build-images.sh $img >/dev/null; deploy/local/build-images.sh stubhost >/dev/null
+  if [ "$(free_gb)" -ge 10 ]; then deploy/local/build-images.sh $img >/dev/null; deploy/local/build-images.sh stubhost >/dev/null
+  else echo "NOTE: $(free_gb) GB free (< 10): not rebuilding; the upgrade uses the :local images already loaded (built by an earlier build-images.sh)"; fi
   run_one "$c"
 done

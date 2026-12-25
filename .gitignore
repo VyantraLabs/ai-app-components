@@ -10,3 +10,4 @@ aiplane-latest.zip
 .env.*
 *.env
 !.env.example
+certify-reports/
