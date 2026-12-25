@@ -5,6 +5,8 @@ import pytest
 
 from aiplane.certify.report import verdict
 
+pytest_plugins = ["pytester"]
+
 SUITE = '''
 import pytest
 from aiplane.certify import NotCertifiable, ensure

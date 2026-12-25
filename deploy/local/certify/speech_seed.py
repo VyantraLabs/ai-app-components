@@ -26,7 +26,7 @@ async def live(tenant, session, results):
 
 
 async def main() -> None:
-    tr = await live("acme", "s-acme", [fin("Welcome everyone to the board meeting", 0, 1000), fin("The budget was approved by the committee", 1000, 2000),
+    tr = await live("acme", "s-acme", [fin("Welcome everyone to the opening session", 0, 1000), fin("The budget was approved by the committee", 1000, 2000),
                                        fin("Off the record the merger talks are secret", 3000, 4000)])
     await tr.exclude("acme", "s-acme", 3000, 4000, "off_record")      # taken back after the fact: stored, never shown
     await store.upsert(Segment(segment_id="seg_" + "c" * 24, tenant_id="acme", session_id="s-acme", start_ms=5000, end_ms=6000,

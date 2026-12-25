@@ -90,7 +90,7 @@ class SpeechConfig(BaseModel):
     member_session: str = "s-acme"
     empty_session: str = "s-empty"
     other_session: str = "s-globex"
-    visible: list[str] = ["Welcome everyone to the board meeting", "The budget was approved by the committee"]
+    visible: list[str] = ["Welcome everyone to the opening session", "The budget was approved by the committee"]
     hidden: list[str] = ["Off the record the merger talks are secret", "A corrected pass line that is not live"]
     decoy: str = "Globex decoy text under the same session id"
     other_visible: list[str] = ["Globex quarterly numbers are strong"]

@@ -180,7 +180,7 @@ told apart by the file name (the report shows it in every check id):
   Needs the three stub-host identities and the seed contract below. Chaos target `speech` is the job-api pod.
 
 Seed contract (the `speech:` section of the config; defaults are the stub host's sessions): tenant acme session `s-acme` (alice and bob are in its audience) holds
-live finals "Welcome everyone to the board meeting" and "The budget was approved by the committee", a final later taken back by an exclusion span, and a corrected-pass
+live finals "Welcome everyone to the opening session" and "The budget was approved by the committee", a final later taken back by an exclusion span, and a corrected-pass
 row; tenant globex holds a decoy under the same id `s-acme` and one final in `s-globex` (carol). `s-empty` has no audience. The chart has no segment writer role: the
 seed is the host's transcriber writing to the store (`deploy/local/certify/speech_seed.py`, run as a Job with the owner role, a FAKE engine).
 

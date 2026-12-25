@@ -53,7 +53,7 @@ async def seed(store):
         tr = LiveTranscriber(FakeSpeechEngine(results), ExcludedSpans(), VoiceRegistry(InMemoryVoiceStore()), store, InMemoryPublisher(), InMemoryBus(), hold_s=0)
         await tr.run(tenant, session, await tr.start(session))
         return tr
-    tr = await live("acme", "s-acme", [fin("Welcome everyone to the board meeting", 0, 1000), fin("The budget was approved by the committee", 1000, 2000),
+    tr = await live("acme", "s-acme", [fin("Welcome everyone to the opening session", 0, 1000), fin("The budget was approved by the committee", 1000, 2000),
                                        fin("Off the record the merger talks are secret", 3000, 4000)])
     await tr.exclude("acme", "s-acme", 3000, 4000, "off_record")
     await store.upsert(Segment(segment_id="seg_" + "a" * 24, tenant_id="acme", session_id="s-acme", start_ms=5000, end_ms=6000,
