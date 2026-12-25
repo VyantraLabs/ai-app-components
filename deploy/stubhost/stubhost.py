@@ -144,7 +144,7 @@ DOCUMENTS = {
 
 BENCH_USERS = 20   # users u1..u20 in every bench tenant, in four groups
 BENCH_TOKEN = re.compile(r"bench-t(\d{2,})-u(\d{1,2})")
-BENCH_DOC = re.compile(r"(pdf|scan)-(\d{1,3})")
+BENCH_DOC = re.compile(r"(pdf|scan)-(\d{1,3})(?:-\w{1,16})?")   # an optional suffix makes another id of the same content
 MAX_BENCH_PAGES = 400
 
 
@@ -373,6 +373,7 @@ def make_server(host: str = "127.0.0.1", port: int = 0, auth_header: str | None 
 
 if __name__ == "__main__":
     ThreadingHTTPServer.allow_reuse_address = True
+    ThreadingHTTPServer.request_queue_size = 256   # the default backlog of 5 resets connections under bench load
     make_server("0.0.0.0", int(os.environ.get("PORT", "8080")), os.environ.get("STUBHOST_AUTH_HEADER"),
                 float(os.environ.get("STUBHOST_GATEWAY_DELAY_S", "0")), int(os.environ.get("STUBHOST_EMBED_DIM", "1536")),
                 int(os.environ.get("STUBHOST_BENCH_TENANTS", "0")), int(os.environ.get("STUBHOST_TPM", "0")),

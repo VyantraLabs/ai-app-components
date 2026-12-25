@@ -94,6 +94,7 @@ def test_generated_documents_are_pdfs_with_the_requested_page_count(stub):
     assert pdf.startswith(b"%PDF-") and b"/Count 200" in pdf and pdf.count(b"/Type /Page /Parent") == 200
     scan = httpx.get(f"{stub}/files/t01/scan-3").content
     assert scan.count(b"/Type /Page") - scan.count(b"/Type /Pages") == 3 and b"/Image" in scan
+    assert httpx.get(f"{stub}/documents/t01/scan-2-b").status_code == 200  # a suffix gives a second id of the same kind
     assert httpx.get(f"{stub}/documents/t01/pdf-0").status_code == 404
     assert httpx.get(f"{stub}/documents/t01/pdf-5000").status_code == 404
     assert httpx.get(f"{stub}/documents/t09/pdf-5").status_code == 404  # not a bench tenant
