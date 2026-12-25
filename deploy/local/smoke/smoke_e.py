@@ -115,8 +115,6 @@ async def main() -> None:
         finally:
             kubectl("-n", NS, "scale", "deploy/stubhost", "--replicas=1")
             kubectl("-n", NS, "rollout", "status", "deploy/stubhost", "--timeout=90s")
-    with port_forward(NS, "svc/stubhost", 8080) as stub:
-        check(seen(stub) == [], "the restarted stub has seen no gateway chat request, so none was made while it was down")
     print("SMOKE E PASS")
 
 

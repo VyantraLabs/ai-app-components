@@ -16,7 +16,7 @@ aiplane never touches host code or host tables directly. A host application is r
 
 | port | request | response |
 |------|---------|----------|
-| TokenVerifier | `POST {base}/verify` `{"token": "..."}` | `Identity` JSON; 401 or 403 means invalid |
+| TokenVerifier | `POST {base}/verify` `{"token": "..."}` | `Identity` JSON with a non-empty `tenant_id` and `user_id`; 401 or 403 means invalid. Any other outcome (5xx, 404, a redirect, a timeout, a body that is not an identity, empty or blank ids) makes the APIs answer 503 with `Retry-After`, never 401: send 401 or 403, not `{"valid": false}` or empty ids, for a token you reject |
 | PrincipalResolver | `GET {base}/principals/{tenant_id}/{user_id}` | `{"principals": ["..."]}` |
 | DocumentSource | `GET {base}/documents/{tenant_id}/{doc_id}` | `{"filename", "media_type", "collection_id", "acl_principals", "metadata", "download_url"}`; bytes are then fetched with `GET download_url` (absolute, or relative to base); 404 means not found |
 | ResultSink | `POST {base}/artifacts` | `Artifact` JSON, any 2xx |
