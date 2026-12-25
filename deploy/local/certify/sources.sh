@@ -39,7 +39,9 @@ certify() { PYTHONPATH="$REPO/src" "$PY" -m aiplane.certify --component sources 
 NOCHAOS=$(mktemp); TMPS+=("$NOCHAOS"); sed 's/kind: kubectl/kind: none/' "$CONF" > "$NOCHAOS"
 if [ -z "${ONLY_ROUTES:-}" ]; then
 echo "== run 1: chaos hook on"; certify --config "$CONF" || echo "exit $?"
+if [ -z "${CERTIFY_CHAOS_ONLY:-}" ]; then   # CI sets it: run 1 is the certification
 echo "== run 2: chaos hook off (resilience must be reported not certified)"; certify --config "$NOCHAOS" || echo "exit $?"
+fi
 fi
 if [ -z "${SKIP_ROUTES:-}" ]; then
   # Not shape F as shipped: /v1/sources is mounted only with connector manifests (and the job role's database Secret). Never approved or called.

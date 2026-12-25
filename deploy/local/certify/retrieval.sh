@@ -26,5 +26,6 @@ run_job $NS ingest aiplane-retrieval-api:local "$SMOKE/ingest.py" STUB_URL=http:
 for _ in $(seq 60); do curl -fs "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && break; sleep 1; done
 certify() { PYTHONPATH="$REPO/src" "$PY" -m aiplane.certify --component retrieval --url "http://127.0.0.1:$PORT" --out "$OUT" "$@"; }
 echo "== run 1: chaos hook on"; certify --config "$CONF" || echo "exit $?"
+[ -z "${CERTIFY_CHAOS_ONLY:-}" ] || exit 0   # CI: the chaos-on run is the certification; run 2 only demonstrates the "not certified" path
 NOCHAOS=$(mktemp); sed 's/kind: kubectl/kind: none/' "$CONF" > "$NOCHAOS"
 echo "== run 2: chaos hook off (resilience must be reported not certified)"; certify --config "$NOCHAOS" || echo "exit $?"

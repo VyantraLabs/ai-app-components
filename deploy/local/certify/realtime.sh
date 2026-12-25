@@ -39,5 +39,6 @@ for _ in $(seq 60); do curl -fs --max-time 2 "http://127.0.0.1:$CP/health" >/dev
 CONFIG=$(mktemp); sed "s/@CENTRIFUGO@/$CP/; s/@NATS@/$NP/; s/@CACHE@/$RP/" "$CONF" > "$CONFIG"
 certify() { PYTHONPATH="$REPO/src" "$PY" -m aiplane.certify --component realtime --out "$OUT" --config "$1"; }
 echo "== run 1: chaos hook on"; certify "$CONFIG" || echo "exit $?"
+[ -z "${CERTIFY_CHAOS_ONLY:-}" ] || exit 0   # CI: the chaos-on run is the certification; run 2 only demonstrates the "not certified" path
 NOCHAOS=$(mktemp); sed 's/kind: kubectl/kind: none/' "$CONFIG" > "$NOCHAOS"
 echo "== run 2: chaos hook off (resilience must be reported not certified)"; certify "$NOCHAOS" || echo "exit $?"
