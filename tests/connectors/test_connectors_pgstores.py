@@ -8,12 +8,14 @@ import pytest
 from connectors_helpers import m365_manifest
 from support.tenant_backstop import assert_tenant_backstop, shared_connection_factory
 
+from aiplane.connectors.calls import CallIntent, CallOutcome, InMemoryCallLedger
 from aiplane.connectors.contracts import AuditRecord, Connection
 from aiplane.connectors.errors import ManifestChanged, ManifestNotApproved
 from aiplane.connectors.harness import InMemoryAuditSink
 from aiplane.connectors.pgstores import (
     PostgresApprovalStore,
     PostgresAuditSink,
+    PostgresCallLedger,
     PostgresConnectionStore,
     create_schema,
 )
@@ -391,3 +393,43 @@ async def test_audit_table_cannot_be_truncated(raw, conninfo, tenants):
         await raw.execute("TRUNCATE ai_connector_audit")
     await raw.rollback()
     assert len(await PostgresAuditSink(conninfo).list(ta)) == 1
+
+
+# ---------------------------------------------------------------- call ledger
+
+
+@pytest.fixture(params=IMPLEMENTATIONS)
+async def ledger(request):
+    if request.param == "memory":
+        return InMemoryCallLedger()
+    return PostgresCallLedger(await postgres_ready(request))
+
+
+def call_pair(tenant, call_id, ts=100.0):
+    intent = CallIntent(call_id=call_id, ts=ts, tenant_id=tenant, user_id="u", connection_id="c1",
+                        connector="m365", operation="search_files", kind="search", correlation_id="r1")
+    return intent, CallOutcome(call_id=call_id, ts=ts + 1, tenant_id=tenant, outcome="ok", result_bytes=5)
+
+
+async def test_ledger_stale_intents_and_idempotent_outcome(ledger, tenants):
+    ta, tb = tenants
+    (ia, oa), (ib, _) = call_pair(ta, "a"), call_pair(tb, "b", ts=50.0)
+    for i in (ia, ib):
+        await ledger.intent(i)
+    assert {c for _, c, _ in await ledger.stale_intents(1e9)} >= {"a", "b"}
+    await ledger.outcome(oa)
+    await ledger.outcome(oa)  # replay after a crash: no error, no second row
+    stale = [row for row in await ledger.stale_intents(1e9) if row[0] in tenants]
+    assert stale == [(tb, "b", 50.0)]
+    assert await ledger.stale_intents(10.0) == [] or all(t not in tenants for t, _, _ in await ledger.stale_intents(10.0))
+
+
+@pytest.mark.integration
+async def test_postgres_ledger_rows_are_tenant_scoped(conninfo, tenants):
+    ta, tb = tenants
+    pg = PostgresCallLedger(conninfo)
+    intent, outcome = call_pair(ta, "x")
+    await pg.intent(intent)
+    await pg.outcome(outcome)
+    await pg.outcome(outcome)
+    assert await pg.rows(ta) == [("x", "intent"), ("x", "outcome")] and await pg.rows(tb) == []

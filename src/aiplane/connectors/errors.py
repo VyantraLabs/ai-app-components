@@ -42,3 +42,7 @@ class ManifestChanged(ConnectorDenied):
 
 class StateRefused(ConnectorDenied):
     """An authorization state that is forged, foreign, expired or already used."""
+
+
+class AuditUnavailable(ConnectorError):
+    """The intent record could not be written, so the call was not made. Retry later."""

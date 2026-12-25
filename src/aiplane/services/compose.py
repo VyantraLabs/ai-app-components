@@ -12,6 +12,7 @@ import contextlib
 import importlib
 import importlib.util
 import logging
+import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -515,6 +516,16 @@ async def _refresh_approvals(manifests: ManifestRegistry, approvals: ApprovalSto
             log.warning("reloading connector approvals failed: %s", settings.redact(f"{type(exc).__name__}: {exc}"))
 
 
+async def _sweep_audit(harness: DefaultConnectorHarness, settings: Settings) -> None:
+    while True:
+        await asyncio.sleep(settings.connector_audit_sweep_interval_s)
+        try:
+            await harness.drain_outcomes()
+            await harness.alert_stale_intents()
+        except Exception as exc:  # noqa: BLE001 - the ledger may be down; the next sweep retries
+            log.warning("connector audit sweep failed type=%s", type(exc).__name__)
+
+
 async def _cancel(task: asyncio.Task[None]) -> None:
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
@@ -537,6 +548,7 @@ async def build_connectors(
     manifest_dir = res.settings.connector_manifest_dir
     if manifest_dir is None:
         return None
+    from ..connectors.calls import InMemoryCallLedger, OutcomeSpool
     from ..connectors.egress import client_factory_for
     from ..connectors.harness import DefaultConnectorHarness, InMemoryAuditSink
     from ..connectors.manifests import load_manifests
@@ -544,6 +556,7 @@ async def build_connectors(
     from ..connectors.pgstores import (
         PostgresApprovalStore,
         PostgresAuditSink,
+        PostgresCallLedger,
         PostgresConnectionStore,
     )
     from ..connectors.registry import (
@@ -555,10 +568,12 @@ async def build_connectors(
 
     if pool is None:
         connections, approvals, audit = InMemoryConnectionStore(), InMemoryApprovalStore(), InMemoryAuditSink()
+        ledger = InMemoryCallLedger()
     else:
         connections = PostgresConnectionStore(connection_factory=pool.connection)
         approvals = PostgresApprovalStore(connection_factory=pool.connection)
         audit = PostgresAuditSink(connection_factory=pool.connection)
+        ledger = PostgresCallLedger(connection_factory=pool.connection)
     loaded = load_manifests(manifest_dir).values()
     needs_writes = sorted(m.name for m in loaded if m.oauth is not None and m.oauth.flow == "auth_code")
     if needs_writes and res.settings.secret_store == "env":
@@ -572,7 +587,13 @@ async def build_connectors(
     await manifests.load_approvals(approvals)
     refresher = asyncio.create_task(_refresh_approvals(manifests, approvals, res.settings))
     res.on_close(lambda: _cancel(refresher))
-    harness = DefaultConnectorHarness(manifests, connections, TokenBroker(secrets, client_factory_for()), audit)
+    spool_dir = res.settings.connector_outcome_spool_dir or Path(tempfile.gettempdir()) / "aiplane-outcome-spool"
+    harness = DefaultConnectorHarness(
+        manifests, connections, TokenBroker(secrets, client_factory_for()), audit,
+        ledger=ledger, spool=OutcomeSpool(spool_dir), intent_alert_after_s=res.settings.connector_intent_alert_after_s,
+    )
+    sweeper = asyncio.create_task(_sweep_audit(harness, res.settings))
+    res.on_close(lambda: _cancel(sweeper))
     res.on_close(harness.aclose)
     tools = ConnectorToolProvider(harness, manifests, connections)
     return Connectors(harness, manifests, connections, tools, approvals, secrets)

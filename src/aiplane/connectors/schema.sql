@@ -1,4 +1,4 @@
--- aiplane connectors schema (connections, manifest approvals, audit). Idempotent.
+-- aiplane connectors schema (connections, manifest approvals, audit, call ledger). Idempotent.
 -- No secrets are stored here: a connection holds `secret_ref`, a reference into the SecretStore.
 --
 -- Run the service as an ordinary role: superusers and roles with BYPASSRLS skip row-level
@@ -62,13 +62,35 @@ ALTER TABLE ai_connector_audit ADD COLUMN IF NOT EXISTS correlation_id text;
 
 CREATE INDEX IF NOT EXISTS ai_connector_audit_tenant_idx ON ai_connector_audit (tenant_id, id);
 
+-- Call ledger: an 'intent' row before each external call and an 'outcome' row after it, sharing
+-- call_id. Append-only like the audit table (grant INSERT and SELECT only). The primary key makes
+-- a replayed outcome a no-op. No arguments, results or credentials are stored.
+CREATE TABLE IF NOT EXISTS ai_connector_calls (
+    tenant_id      text NOT NULL,
+    call_id        text NOT NULL,
+    phase          text NOT NULL CHECK (phase IN ('intent', 'outcome')),
+    ts             double precision NOT NULL,
+    user_id        text,
+    connection_id  text,
+    connector      text,
+    operation      text,
+    kind           text,
+    correlation_id text,
+    outcome        text,
+    detail         text NOT NULL DEFAULT '',
+    result_bytes   bigint NOT NULL DEFAULT 0,
+    duration_ms    bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (tenant_id, call_id, phase)
+);
+CREATE INDEX IF NOT EXISTS ai_connector_calls_intent_idx ON ai_connector_calls (ts) WHERE phase = 'intent';
+
 -- After a transaction-local set_config PostgreSQL leaves the setting as '' (not NULL) for the
 -- rest of the session. The policies map '' to NULL, which matches no row, and the CHECK refuses
 -- a stored empty tenant id, so a pooled connection that sets no tenant sees and writes nothing.
 DO $$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['ai_connections', 'ai_connector_audit'] LOOP
+    FOREACH t IN ARRAY ARRAY['ai_connections', 'ai_connector_audit', 'ai_connector_calls'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass(t) AND conname = t || '_tenant_nonempty') THEN
@@ -89,6 +111,15 @@ CREATE POLICY audit_insert ON ai_connector_audit FOR INSERT
 CREATE POLICY audit_select ON ai_connector_audit FOR SELECT
     USING (tenant_id = nullif(current_setting('aiplane.tenant_id', true), ''));
 
+-- The stale-intent sweep looks across tenants, and only at the ledger: it sets aiplane.sweep.
+DROP POLICY IF EXISTS calls_insert ON ai_connector_calls;
+DROP POLICY IF EXISTS calls_select ON ai_connector_calls;
+CREATE POLICY calls_insert ON ai_connector_calls FOR INSERT
+    WITH CHECK (tenant_id = nullif(current_setting('aiplane.tenant_id', true), ''));
+CREATE POLICY calls_select ON ai_connector_calls FOR SELECT
+    USING (tenant_id = nullif(current_setting('aiplane.tenant_id', true), '')
+           OR current_setting('aiplane.sweep', true) = 'on');
+
 CREATE OR REPLACE FUNCTION ai_connector_audit_refuse_truncate() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -97,4 +128,8 @@ END $$;
 
 DROP TRIGGER IF EXISTS ai_connector_audit_no_truncate ON ai_connector_audit;
 CREATE TRIGGER ai_connector_audit_no_truncate BEFORE TRUNCATE ON ai_connector_audit
+    FOR EACH STATEMENT EXECUTE FUNCTION ai_connector_audit_refuse_truncate();
+
+DROP TRIGGER IF EXISTS ai_connector_calls_no_truncate ON ai_connector_calls;
+CREATE TRIGGER ai_connector_calls_no_truncate BEFORE TRUNCATE ON ai_connector_calls
     FOR EACH STATEMENT EXECUTE FUNCTION ai_connector_audit_refuse_truncate();
