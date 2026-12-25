@@ -202,12 +202,19 @@ class Producer:
 
     async def watch(self, tenant: str, job: str, *users: str, session: str = "") -> None:
         key = watch_key(tenant, job)
-        pipe = self.redis.pipeline()
-        pipe.sadd(key, *users)
-        pipe.set(f"{key}:session", session)
-        for k in (key, f"{key}:session"):
-            pipe.expire(k, WATCH_TTL_S)
-        await pipe.execute()
+        for attempt in range(30):   # right after a cache restart the first connections may be refused: the job API would retry too
+            try:
+                pipe = self.redis.pipeline()
+                pipe.sadd(key, *users)
+                pipe.set(f"{key}:session", session)
+                for k in (key, f"{key}:session"):
+                    pipe.expire(k, WATCH_TTL_S)
+                await pipe.execute()
+                return
+            except (aioredis.ConnectionError, aioredis.TimeoutError, OSError):
+                if attempt == 29:
+                    raise
+                await asyncio.sleep(1)
 
     async def emit(self, tenant: str, job: str, kind: str = "progress", percent: int = 0, seq: int | None = None, *,
                    detail: dict | None = None, subject_tenant: str | None = None, subject_kind: str | None = None) -> None:

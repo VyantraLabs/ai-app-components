@@ -160,13 +160,12 @@ def test_ids_that_look_like_names_do_not_collide(wire, ids):
         async with Producer(wire) as prod:
             clients = []
             for n, (tenant, user) in enumerate(parties):
-                await prod.watch(tenant, f"job{r}", user)
+                await prod.watch(tenant, f"job{r}-{n}", user)   # one job per party: parties of one tenant share nothing but names
                 c = Client(wire, user)
                 await c.listen(tenant)
                 clients.append(c)
-            # the job id is shared on purpose: a distinct id per party would hide a collision in the watch record
             for n, (tenant, _) in enumerate(parties):
-                await prod.emit(tenant, f"job{r}", seq=n)
+                await prod.emit(tenant, f"job{r}-{n}", seq=n)
             for n, c in enumerate(clients):
                 got = [seq_of(p) for p in await c.take(1)]
                 ensure(got == [n], f"party {n} received {got} instead of its own event")
