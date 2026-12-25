@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Certification of speech: install shape B with the transcript route (components.job-api.database=true) and the session host port,
-# seed transcripts through the transcriber and store (speech_seed.py, FAKE engine), run `python -m aiplane.certify --component speech`
+# seed transcripts through the transcriber and store (speech_seed.py, FAKE engine), run the aiplane.certify CLI (component speech)
 # with the chaos hook on and once off, uninstall. Library-mode checks run in the same suites (fake engines, no service).
 # Usage: speech.sh   Env: OUT (report directory), PY (python with aiplane's dev extra), PORT, PGPORT.
 # Holds the shared cluster lock while the shape is installed (8 GB node: one shape at a time across agents).
