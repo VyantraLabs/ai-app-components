@@ -1,0 +1,25 @@
+# Certification config for the local kind cluster (deploy/local/certify/connectors.sh): shape `connectors` (job-api only), the stub host's
+# public dev tokens, a fake m365 manifest whose hosts end in .test (never resolvable) and fake credentials.
+shape: "connectors (job-api with connector routes, no worker; kind-aiplane-local)"
+tokens:
+  authorised: dev-alice      # acme, roles member + source_admin
+  unauthorised: dev-bob      # acme, member only
+  other_tenant: dev-carol    # globex
+chaos:
+  kind: kubectl
+  context: kind-aiplane-local
+  targets:
+    connectors: {namespace: aiplane-shape-conn, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=job-api"}
+    postgres: {namespace: aiplane-deps, selector: "app=postgres"}
+    # no `vault` target: this shape keeps its credentials in environment Secrets, so the secret-store restart check is "not certified"
+  ready_timeout_s: 180
+recovery_s: 90
+options:
+  connection_id: acme-m365
+  other_connection_id: globex-m365
+  link: https://contoso.sharepoint.com/sites/team/Shared%20Documents/a.docx   # routed to the m365 manifest by its host
+  operation: download
+  args: {drive_id: d1, item_id: i1}
+  secrets: [fake-acme-client-id-7c2a41, fake-acme-client-secret-91b4e0, fake-globex-client-id-3e8d52, fake-globex-client-secret-5a07c9]
+  audit_rows: [kubectl, --context, kind-aiplane-local, -n, aiplane-deps, exec, postgres-0, --, psql, -U, aiplane, -d, aiplane_shape_conn, -tA,
+               -F, "|", -c, "select tenant_id, user_id, connection_id, operation, outcome, detail from ai_connector_audit order by id"]

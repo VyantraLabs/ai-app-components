@@ -70,3 +70,18 @@ def test_the_realtime_secret_is_a_secret_and_the_chat_defaults_are_the_stub_host
     from aiplane.certify.config import CertifyConfig
     cfg = CertifyConfig(component="agents", tokens={"realtime_secret": "s3cret"})
     assert cfg.secrets() == ["s3cret"] and cfg.chat.session == "s-acme" and cfg.chat.broken_session == "s-broken"
+
+
+def test_connector_module_flag_lands_in_options_and_options_come_from_the_file(tmp_path):
+    f = tmp_path / "c.yaml"
+    f.write_text(yaml.safe_dump({"options": {"secrets": ["s3cr3t"]}}))
+    cfg = load_config("connectors", f, {}, {"connector_module": "my.mod"})
+    assert cfg.options == {"secrets": ["s3cr3t"], "connector_module": "my.mod"}
+
+
+def test_a_library_run_needs_no_url(tmp_path, capsys):
+    from aiplane.certify.__main__ import main
+    assert main(["--component", "connectors", "--tests-dir", str(tmp_path)]) == 2   # no URL and no module
+    assert "no URL" in capsys.readouterr().err
+    assert main(["--component", "connectors", "--connector-module", "m", "--tests-dir", str(tmp_path)]) == 2
+    assert "no suite" in capsys.readouterr().err   # got past the URL check

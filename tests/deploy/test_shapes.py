@@ -28,6 +28,7 @@ EXPECTED = {
     "durable-jobs": (JOBS, True, {"postgres", "redis", "temporal"}),
     "realtime": ({"bridge"}, False, {"redis", "nats", "centrifugo"}),
     "connectors-library": (set(), False, set()),
+    "connectors": ({"job-api"}, True, {"postgres", "redis", "temporal"}),
     "chat": ({"chat-api", "retrieval-api", "bridge"}, True, {"postgres", "redis", "nats", "centrifugo"}),
     "document-pipeline": (
         JOBS | {"retrieval-api", "worker-ingest", "worker-parse"}, True,
@@ -117,6 +118,16 @@ def test_a_shape_asks_for_the_secrets_of_what_it_runs():
 def test_the_connectors_library_shape_installs_no_workload():
     kinds = {d["kind"] for d in docs("connectors-library")}
     assert kinds == {"ConfigMap", "NetworkPolicy"}
+
+
+def test_the_connectors_shape_mounts_manifests_and_opens_https_only_when_you_supply_them():
+    bare = docs("connectors")
+    assert 443 not in egress_ports(bare) and "AIPLANE_CONNECTOR_MANIFEST_DIR" not in env_names(bare)
+    with_manifest = render("connectors", extra=["--set-file", f"files.connectorManifests.m\\.yaml={ROOT / 'config' / 'connectors' / 'm365.yaml'}"])
+    assert with_manifest.returncode == 0, with_manifest.stderr
+    found = [d for d in yaml.safe_load_all(with_manifest.stdout) if d]
+    assert "AIPLANE_CONNECTOR_MANIFEST_DIR" in env_names(found) and 443 in egress_ports(found)
+    assert names(found, "Deployment") == {"job-api"}
 
 
 def test_everything_renders_what_the_onprem_values_render_by_default():

@@ -19,13 +19,14 @@ class Chaos(Protocol):
     def restart_dependency(self, name: str) -> None: ...
     def scale(self, target: str, replicas: int) -> None: ...
     def wait_ready(self, target: str, timeout_s: float | None = None) -> None: ...
+    def logs(self, target: str) -> str: ...
 
 
 class NoChaos:
     def _no(self, *_: object, **__: object) -> None:
         raise NotCertifiable("no chaos hook configured (chaos.kind is none)")
 
-    kill_pod = restart_dependency = scale = wait_ready = _no
+    kill_pod = restart_dependency = scale = wait_ready = logs = _no
 
 
 def _kubectl(argv: list[str]) -> str:
@@ -63,6 +64,11 @@ class KubectlChaos:
         self._after_kill[target] = ({p["metadata"]["uid"] for p in pods}, len(pods))
         self._kubectl(target, "delete", "pod", *[p["metadata"]["name"] for p in pods], "--wait=false",
                       *(["--grace-period=0", "--force"] if hard else []))
+
+    def logs(self, target: str) -> str:
+        """The log lines of every pod of the target (the caller greps them; a suite never prints them)."""
+        names = [p["metadata"]["name"] for p in self._pods(target)]
+        return "\n".join(self._kubectl(target, "logs", n, "--all-containers", "--tail=-1") for n in names)
 
     def restart_dependency(self, name: str) -> None:
         self.kill_pod(name)

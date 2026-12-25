@@ -1,0 +1,9 @@
+# Connectors through the job API: the connector routes (POST /v1/connector-authorizations, /v1/sources with connector items) and nothing
+# else. job-api and the migrate Job; no worker, no bridge. Needs PostgreSQL, Temporal and the cache. No NATS, no Centrifugo, no MinIO.
+# The routes exist only when files.connectorManifests is set (your manifests; `-f` your own values file or --set-file) and their
+# connections and approvals are in PostgreSQL (docs/CONNECTORS.md). Shape D (connectors-library) is the same library with no pod.
+# Use with values-onprem.yaml and shapes/local.yaml.
+migrate: {enabled: true}
+config: {events: "off"}
+components:
+  job-api: {enabled: true, database: true}

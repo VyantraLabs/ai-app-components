@@ -141,3 +141,16 @@ def test_scale_uses_the_workload_when_the_target_names_one():
     fake = Fake([pods()])
     KubectlChaos(cfg, run=fake, sleep=lambda s: None).scale("host", 0)
     assert ["scale", "deployment/stubhost", "--replicas=0"] == next(a for a in fake.calls if "scale" in a)[5:]
+
+
+def test_logs_reads_every_pod_of_the_target_with_the_pinned_context():
+    c, fake = chaos([pods(("1", True, False), ("2", True, False))])
+    c.logs("retrieval")
+    reads = [a for a in fake.calls if "logs" in a]
+    assert [a[a.index("logs") + 1] for a in reads] == ["p-1", "p-2"]
+    assert all(a[:3] == ["kubectl", "--context", "kind-aiplane-local"] for a in reads)
+
+
+def test_no_chaos_cannot_read_logs():
+    with pytest.raises(NotCertifiable, match="no chaos hook"):
+        NoChaos().logs("retrieval")
