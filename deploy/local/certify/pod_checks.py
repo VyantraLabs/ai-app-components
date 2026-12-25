@@ -9,7 +9,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "smoke"))
-from _k8s import check, kubectl  # noqa: E402
+from _k8s import check, kubectl
 
 NS = sys.argv[1]
 POD = "deploy/aiplane-worker-parse"

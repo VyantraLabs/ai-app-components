@@ -21,6 +21,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from ..core import correlation
 from ..core.access import NotSessionMember, require_member
+from ..core.auth import verified_identity
 from ..core.config import PlatformConfig
 from ..core.models import Identity, JobStatus
 from ..core.ports import SessionAudience, TokenVerifier
@@ -78,10 +79,7 @@ def create_app(
     async def identity(authorization: str | None = Header(default=None)) -> Identity:
         if not authorization or not authorization.lower().startswith("bearer "):
             raise HTTPException(401, "missing bearer token")
-        try:
-            return await token_verifier.verify(authorization[7:].strip())
-        except PermissionError:
-            raise HTTPException(401, "invalid token") from None
+        return await verified_identity(token_verifier, authorization[7:].strip())
 
     Who = Annotated[Identity, Depends(identity)]
 
@@ -92,7 +90,7 @@ def create_app(
             raise refusal from None
         except Exception as exc:  # noqa: BLE001 - the host's port; its message may hold anything
             log.warning("session membership not checked tenant=%s error=%s", who.tenant_id, type(exc).__name__)
-            raise HTTPException(503, "session membership could not be checked") from None
+            raise HTTPException(503, "session membership could not be checked", headers={"Retry-After": "5"}) from None
 
     async def recorded_memo(handle: WorkflowHandle) -> Any:
         return await (await handle.describe()).memo()

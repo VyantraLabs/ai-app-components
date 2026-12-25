@@ -295,3 +295,11 @@ def test_http_adapters_refuse_credentials_in_base_url(cls):
     with pytest.raises(ValueError) as caught:
         cls("https://u:secret@h")
     assert "secret" not in str(caught.value)
+
+
+@pytest.mark.parametrize("body", [{"tenant_id": "", "user_id": ""}, {"tenant_id": "t", "user_id": ""}, {"tenant_id": "", "user_id": "u"}])
+async def test_the_http_verifier_refuses_an_identity_without_tenant_or_user(body):
+    verifier = H.HttpTokenVerifier("http://host", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body)))
+    with pytest.raises(ValueError, match="verify returned no tenant or user") as raised:
+        await verifier.verify("tok")
+    assert "tok" not in str(raised.value)

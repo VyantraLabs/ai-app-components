@@ -7,7 +7,7 @@ from datetime import timedelta
 
 import httpx
 import pytest
-from conftest import ROOT
+from conftest import ROOT, TENANT
 from fake_temporal import FakeTemporalClient
 from temporalio.client import WorkflowExecutionStatus
 from temporalio.contrib.pydantic import pydantic_data_converter
@@ -124,7 +124,6 @@ async def test_on_a_real_server_with_no_worker_up_the_status_does_not_hang(monke
 
 async def test_on_a_real_server_a_finished_job_is_reported_after_its_worker_is_gone(monkeypatch):
     import lost_worker_main as main
-    from conftest import TENANT
     from temporalio.worker import Worker
 
     from aiplane.core.models import Artifact
