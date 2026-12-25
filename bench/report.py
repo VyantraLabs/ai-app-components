@@ -201,11 +201,11 @@ def section(scenario: str, result: dict | None) -> list[str]:
 def render(results: dict[str, dict]) -> str:
     env = next((r["environment"] for r in results.values() if r.get("environment")), {})
     memory = env.get("docker_memory_gb")
-    out = ["# aiplane benchmark report", "",
-           f"> **Laptop scale.** The Docker VM has {f'{memory} GB' if memory is not None else '8 GB (the machine this was prepared on; no run has measured it yet)'} "
-           "of memory (a full-scale run wants 12 GB or more), "
-           "so the corpus, connection counts, replica counts and load are scaled down (`BENCH_SCALE=laptop`, `bench/README.md`) until no pod is evicted. "
-           "Read every number as a property of this setup, not as capacity of the product.", "",
+    amount = f"{memory} GB" if memory is not None else "8 GB (the machine this was prepared on; no run has measured it yet)"
+    banner = (f"> **Laptop scale.** The Docker VM has {amount} of memory (a full-scale run wants 12 GB or more), so the corpus, connection counts, "
+              "replica counts and load are scaled down (`BENCH_SCALE=laptop`, `bench/README.md`) until no pod is evicted. "
+              "Read every number as a property of this setup, not as capacity of the product.")
+    out = ["# aiplane benchmark report", "", banner, "",
            "## Hardware and versions", "", *([f"- {k.replace('_', ' ')}: {v}" for k, v in env.items() if k != "helm_release" and v is not None] or ["No run yet."]), ""]
     release = env.get("helm_release")
     if release:

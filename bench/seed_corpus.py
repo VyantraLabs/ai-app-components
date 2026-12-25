@@ -14,10 +14,10 @@ Resumable and incremental: a tenant already holding N chunks gets only the missi
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import random
 import sys
+import types
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -32,9 +32,10 @@ CHUNK_COLUMNS = ("tenant_id, doc_id, chunk_id, section_id, ord, text, page, head
 
 
 def _stub():
-    spec = importlib.util.spec_from_file_location("bench_stubhost", HERE.parent / "deploy" / "stubhost" / "stubhost.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    """The stub's module, compiled from source: importing it would leave a .pyc in deploy/, which tests/deploy scans as text."""
+    path = HERE.parent / "deploy" / "stubhost" / "stubhost.py"
+    module = types.ModuleType("bench_stubhost")
+    exec(compile(path.read_text(), str(path), "exec"), module.__dict__)  # noqa: S102
     return module
 
 

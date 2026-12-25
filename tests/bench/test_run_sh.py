@@ -22,7 +22,7 @@ def fake_kubectl(tmp_path: Path, current: str) -> dict[str, str]:
 
 def test_refuses_any_context_but_kind_aiplane_local(tmp_path):
     env = fake_kubectl(tmp_path, "prod-eks")
-    done = subprocess.run(["bash", str(RUN), "retrieval"], env=env, capture_output=True, text=True, timeout=30)
+    done = subprocess.run(["bash", str(RUN), "retrieval"], env=env, capture_output=True, text=True, timeout=30, check=False)
     assert done.returncode == 2 and "refusing: current context is 'prod-eks'" in done.stderr
     assert not (tmp_path / "cluster.lock").exists()  # refused before the lock
 
@@ -42,7 +42,7 @@ def test_waits_while_the_cluster_lock_is_held(tmp_path):
 
 def test_takes_the_lock_and_gives_it_back_on_exit(tmp_path):
     env = fake_kubectl(tmp_path, "kind-aiplane-local")
-    done = subprocess.run(["bash", str(RUN), "nonsense"], env=env, capture_output=True, text=True, timeout=60)
+    done = subprocess.run(["bash", str(RUN), "nonsense"], env=env, capture_output=True, text=True, timeout=60, check=False)
     assert done.returncode == 2 and "unknown command nonsense" in done.stderr
     assert not (tmp_path / "cluster.lock").exists()
 
@@ -50,6 +50,6 @@ def test_takes_the_lock_and_gives_it_back_on_exit(tmp_path):
 @pytest.mark.parametrize("scale", ["laptop", "full"])
 def test_every_scale_parses_and_names_its_postgres_patch(scale, tmp_path):
     env = {**fake_kubectl(tmp_path, "kind-aiplane-local"), "BENCH_SCALE": scale}
-    done = subprocess.run(["bash", str(RUN), "nonsense"], env=env, capture_output=True, text=True, timeout=60)
+    done = subprocess.run(["bash", str(RUN), "nonsense"], env=env, capture_output=True, text=True, timeout=60, check=False)
     assert done.returncode == 2 and "BENCH_SCALE" not in done.stderr
-    assert subprocess.run(["bash", str(RUN), "x"], env={**env, "BENCH_SCALE": "huge"}, capture_output=True, text=True, timeout=60).returncode == 2
+    assert subprocess.run(["bash", str(RUN), "x"], env={**env, "BENCH_SCALE": "huge"}, capture_output=True, text=True, timeout=60, check=False).returncode == 2
