@@ -2,30 +2,42 @@
 
 Pass means: every request either answered with a documented answer or failed cleanly (transport error, or 5xx whose body has no
 internals); the stored state is intact afterwards; and nothing was duplicated: the audit trail holds at most one row per request sent
-and at least one per request that got a definitive answer, and no source was registered twice. Without a chaos hook, not certified.
+and no source was registered twice. The call ledger (`options.call_rows`, docs/CONNECTORS.md) is exact: every answered call has its
+intent, a request refused 503 "audit unavailable" has none, and every intent gets an outcome within the sweep interval plus a margin
+(`options.call_sweep_s`, default 60; after a pod kill only the calls in flight at that moment may stay open). Without a chaos hook, not certified.
 """
 import threading
 import time
 
 import httpx
 import pytest
-from connectors_kit import Api, audit_rows, classify_registration, option
+from connectors_kit import (
+    Api,
+    audit_rows,
+    call_rows,
+    classify_registration,
+    ledger,
+    option,
+)
 
 from aiplane.certify import ensure
 
 pytestmark = pytest.mark.certify("resilience")
 THREADS = 4   # concurrent callers: a failure that needs a request in flight at the moment of the disturbance shows up reliably
+SWEEP_MARGIN_S = 30   # beyond the sweep interval: the sweep runs inside the pod and PostgreSQL has just come back
 LEAKS = ("traceback", "postgres", "password", "://", "psycopg", "secret")
 
 
 def one(api, token, options, connection_id):
-    """('definitive', source id) when the connector call ran and was answered (201 or the documented 403); 'documented' for another fixed text of
+    """('definitive', source id) when the connector call ran and was answered (201 or the documented 403); 'rejected' for the 503 "audit unavailable" (no call was made); 'documented' for another fixed text of
     the route; 'clean' when it could not answer and said so cleanly; 'bad' otherwise."""
     try:
         r = api.attempt(token, options, connection_id)
     except httpx.TransportError:
         return "clean", None
     kind = classify_registration(r)
+    if kind == "rejected":
+        return "rejected", None
     if kind in ("registered", "refused"):
         return "definitive", r.json().get("source_id")
     if kind == "documented":
@@ -66,9 +78,21 @@ class Load:
         return False
 
 
-def survive(api, alice, options, cfg, disturb, note) -> None:
+def wait_for_outcomes(options, before, sweep_s, open_allowed):
+    """New ledger rows once every new intent has an outcome, or after sweep_s plus a margin (an outcome waits for the next sweep)."""
+    deadline = time.monotonic() + sweep_s + SWEEP_MARGIN_S
+    while True:
+        rows = [r for r in call_rows(options) if r not in before]
+        intents, outcomes = ledger(rows)
+        if len(intents - outcomes) <= open_allowed or time.monotonic() > deadline:
+            return rows
+        time.sleep(5)
+
+
+def survive(api, alice, options, cfg, disturb, note, in_flight_allowed: int = 0) -> None:
     connection_id = option(options, "connection_id")
     rows_before = audit_rows(options)   # not certified without options.audit_rows: duplicates cannot be ruled out otherwise
+    calls_before = call_rows(options)   # nor without options.call_rows: the ledger cannot be checked
     with Load(api, alice, options, connection_id) as load:
         ensure(load.settle(0, 30, need=5), "the load was not stable (5 definitive answers in a row) before the disturbance")
         start = time.monotonic()
@@ -83,11 +107,23 @@ def survive(api, alice, options, cfg, disturb, note) -> None:
     ensure(len(ids) <= 1, f"the same registration produced {len(ids)} sources")
     new = audit_rows(options)[len(rows_before):]
     ensure(audit_rows(options)[:len(rows_before)] == rows_before, "audit rows that existed before the disturbance changed or vanished")
-    definitive = kinds.count("definitive")
+    definitive, rejected = kinds.count("definitive"), kinds.count("rejected")
     ensure(len(new) <= len(sent), f"audit rows duplicated: {len(new)} rows for {len(sent)} requests sent")
-    ensure(len(new) >= definitive, f"audit rows lost: {definitive} requests were answered after the connector call ran, but only {len(new)} audit "
-                                   "rows exist (the harness logs and swallows a failed audit write: docs/CONNECTORS.md)")
-    note("note", f"{len(sent)} requests: {definitive} answered, {kinds.count('clean')} failed cleanly; {len(new)} audit rows (no duplicates); "
+    calls = wait_for_outcomes(options, set(calls_before), float(options.get("call_sweep_s", 60)), in_flight_allowed)
+    ensure(set(calls_before) <= set(call_rows(options)), "ledger rows that existed before the disturbance vanished")
+    intents, outcomes = ledger(calls)
+    ensure(len(intents) == len([r for r in calls if r[2] == "intent"]), "a call has two intent rows")
+    ensure(len(outcomes) == len([r for r in calls if r[2] == "outcome"]), "a call has two outcome rows")
+    ensure(outcomes <= intents | ledger(calls_before)[0], "an outcome row has no intent: a call that was never announced")
+    ensure(len(intents) >= definitive, f"{definitive} requests were answered after the connector call ran, but only {len(intents)} intents exist: "
+                                       "a call was made without its intent")
+    ensure(len(intents) <= len(sent) - rejected, f"{len(intents)} intents for {len(sent)} requests sent, {rejected} of them refused 503 "
+                                                 "before any call: a refused request left an intent, or a request was recorded twice")
+    open_calls = len(intents - outcomes)
+    ensure(open_calls <= in_flight_allowed, f"{open_calls} intents still have no outcome {options.get('call_sweep_s', 60)}s (plus margin) after the "
+                                            f"load stopped; {in_flight_allowed} allowed")
+    note("note", f"{len(sent)} requests: {definitive} answered, {rejected} refused 503 (no call, no intent), {kinds.count('clean')} failed cleanly; "
+                 f"{len(new)} audit rows (no duplicates); {len(intents)} intents, {len(outcomes)} outcomes, {open_calls} open; "
                  f"{took:.0f}s from the disturbance to stable again")
 
 
@@ -98,7 +134,8 @@ def test_killing_the_job_api_pod_mid_requests_recovers_without_duplicates(api, r
         chaos.kill_pod("connectors")
         chaos.wait_ready("connectors")
 
-    survive(api, alice, options, cfg, kill_and_wait, record_property)
+    # a call in flight when the pod dies keeps its intent without an outcome (the alert reports it): at most one per caller thread
+    survive(api, alice, options, cfg, kill_and_wait, record_property, in_flight_allowed=THREADS)
 
 
 def test_restarting_postgresql_recovers_with_approvals_connections_and_audit_in_place(api, routes, alice, options, cfg, chaos, record_property):

@@ -54,6 +54,8 @@ Alert rule (Loki/LogQL style; adapt to your log pipeline; fire on any match):
 sum(count_over_time({app=~"aiplane-.*"} |= "connector_intent_without_outcome" [15m])) > 0
 ```
 
+Spool durability is the volume's. The chart mounts one for the job API at `/var/lib/aiplane/connector-outcomes` (`AIPLANE_CONNECTOR_OUTCOME_SPOOL_DIR`) whenever connector manifests are set. The default is an `emptyDir`: it survives a container restart but not a pod replacement (eviction, node loss, rollout), so an outcome that was spooled and not yet replayed is lost with the pod and its intent stays open until the alert reports it. Set `connectorOutcomeSpool.existingClaim` to a PersistentVolumeClaim to keep it; a ReadWriteOnce claim fits one replica, several replicas need a claim each (a StatefulSet) or a ReadWriteMany one. The certification suite (`tests/certify/connectors`) checks the ledger through `options.call_rows`.
+
 The sweep reads the ledger across tenants through the `aiplane.sweep` setting, which the SELECT policy accepts; only the ledger table has that policy. Cancelling a request mid-call leaves an intent without an outcome by design: the alert reports it.
 
 ## Wiring

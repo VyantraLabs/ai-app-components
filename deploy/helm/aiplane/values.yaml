@@ -86,6 +86,9 @@ files:
     default_tpm: 200000
   connectorManifests: {}  # file name -> manifest YAML; empty keeps connectors off
 
+connectorOutcomeSpool:    # where the job API keeps call outcomes it could not write; only a claim survives a pod replacement
+  existingClaim: ""       # name of a PersistentVolumeClaim; empty uses an emptyDir (lost when the pod is replaced)
+
 serviceAccount:
   annotations: {}         # on every component's ServiceAccount (workload identity); per component below
 podLabels: {}             # on every pod (for example azure.workload.identity/use)

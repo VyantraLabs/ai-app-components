@@ -893,7 +893,7 @@ Checked on kind (shape E): an empty session and an unknown session give 403, a s
 
 ## 2026-12-25 Certification
 
-Certification: tests/certify/<component> are black-box suites run by python -m aiplane.certify; a check that cannot run is not certified, never passed. Open decision: connector harness audit failures are swallowed (docs/CONNECTORS.md) which contradicts the contract; the connectors certification check for it stays failing until decided.
+Certification: tests/certify/<component> are black-box suites run by python -m aiplane.certify; a check that cannot run is not certified, never passed. Connector audit failures were decided on 2026-12-25 (see "Connector audit: fail closed" below); the connectors suite checks the ledger.
 
 ## 2026-12-25 Connector audit: fail closed on intent, durable retry of outcome
 

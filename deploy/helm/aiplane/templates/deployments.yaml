@@ -97,6 +97,8 @@ spec:
             {{- if and (has "connectors" $c.mounts) $.Values.files.connectorManifests }}
             - name: AIPLANE_CONNECTOR_MANIFEST_DIR
               value: /etc/aiplane/connectors
+            - name: AIPLANE_CONNECTOR_OUTCOME_SPOOL_DIR
+              value: /var/lib/aiplane/connector-outcomes
             {{- end }}
             {{- if and $.Values.temporalTlsSecret (has "temporal" $c.egress) }}
             {{- /* Not mounted: a parse child could read the file, but not the worker's environment. */}}
@@ -151,6 +153,7 @@ spec:
             {{- end }}
             {{- if and (has "connectors" $c.mounts) $.Values.files.connectorManifests }}
             - {name: connectors, mountPath: /etc/aiplane/connectors, readOnly: true}
+            - {name: connector-outcome-spool, mountPath: /var/lib/aiplane/connector-outcomes}
             {{- end }}
       volumes:
         - name: tmp
@@ -174,6 +177,12 @@ spec:
         - name: connectors
           configMap:
             name: {{ $.Release.Name }}-connectors
+        - name: connector-outcome-spool   # unwritten call outcomes: durable only as this volume (docs/CONNECTORS.md)
+          {{- if $.Values.connectorOutcomeSpool.existingClaim }}
+          persistentVolumeClaim: {claimName: {{ $.Values.connectorOutcomeSpool.existingClaim | quote }}}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
         {{- end }}
 {{- end }}
 {{- end }}

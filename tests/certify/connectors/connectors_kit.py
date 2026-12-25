@@ -85,7 +85,29 @@ def audit_rows(options: dict[str, Any]) -> list[tuple[str, ...]]:
     return [tuple(line.split("|")) for line in done.stdout.splitlines() if line.strip()]
 
 
+CALL_COLUMNS = ("tenant", "call_id", "phase", "ts", "connection", "operation", "outcome", "detail")
+
+
+def call_rows(options: dict[str, Any]) -> list[tuple[str, ...]]:
+    """Every row of the call ledger (`ai_connector_calls`), oldest first, as CALL_COLUMNS.
+
+    No public API either. `options.call_rows`: a command (argv list) that prints one row per line as
+    `tenant|call_id|phase|ts|connection|operation|outcome|detail` (phase is `intent` or `outcome`). Without it the ledger checks are not certified."""
+    argv = option(options, "call_rows")
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
+    ensure(done.returncode == 0, f"the call_rows command exited {done.returncode}")
+    rows = [tuple(line.split("|")) for line in done.stdout.splitlines() if line.strip()]
+    ensure(all(len(r) == len(CALL_COLUMNS) and r[2] in ("intent", "outcome") for r in rows), "call_rows printed a row that is not CALL_COLUMNS")
+    return rows
+
+
+def ledger(rows: list[tuple[str, ...]]) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """(intents, outcomes), each a set of (tenant, call_id)."""
+    return ({(r[0], r[1]) for r in rows if r[2] == "intent"}, {(r[0], r[1]) for r in rows if r[2] == "outcome"})
+
+
 REFUSED_BODY = {"detail": "invalid_authorization"}
+AUDIT_UNAVAILABLE = {"detail": "audit unavailable, try again"}   # 503: the call ledger refused the intent, so no call was made
 # What POST /v1/sources may answer for a connector item (routes in services/job_api.py): the body is one of these fixed texts.
 OPEN_REFUSED = {"detail": "the link cannot be opened"}
 OTHER_ANSWERS = ({"detail": "the source system did not answer"}, {"detail": "too many requests to the source system"},
@@ -99,7 +121,8 @@ def is_authorization_required(body: Any) -> bool:
 
 def classify_registration(r: httpx.Response) -> str:
     """'registered', 'refused' (the documented 403: the connector call was admitted or denied, the answer is the same),
-    'documented' (another fixed text of the route) or 'other'."""
+    'rejected' (503, the call ledger refused the intent: no connector call was made), 'documented' (another fixed text of the route)
+    or 'other'."""
     try:
         body = r.json()
     except ValueError:
@@ -108,6 +131,8 @@ def classify_registration(r: httpx.Response) -> str:
         return "registered"
     if r.status_code == 403 and (body == OPEN_REFUSED or is_authorization_required(body)):
         return "refused"
+    if r.status_code == 503 and body == AUDIT_UNAVAILABLE:
+        return "rejected"
     if r.status_code in (429, 502, 503) and body in OTHER_ANSWERS:
         return "documented"
     return "other"

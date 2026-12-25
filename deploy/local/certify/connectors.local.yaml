@@ -23,3 +23,6 @@ options:
   secrets: [fake-acme-client-id-7c2a41, fake-acme-client-secret-91b4e0, fake-globex-client-id-3e8d52, fake-globex-client-secret-5a07c9]
   audit_rows: [kubectl, --context, kind-aiplane-local, -n, aiplane-deps, exec, postgres-0, --, psql, -U, aiplane, -d, aiplane_shape_conn, -tA,
                -F, "|", -c, "select tenant_id, user_id, connection_id, operation, outcome, detail from ai_connector_audit order by id"]
+  call_rows: [kubectl, --context, kind-aiplane-local, -n, aiplane-deps, exec, postgres-0, --, psql, -U, aiplane, -d, aiplane_shape_conn, -tA,
+              -F, "|", -c, "select tenant_id, call_id, phase, ts, connection_id, operation, outcome, detail from ai_connector_calls order by ts, phase"]
+  call_sweep_s: 60   # AIPLANE_CONNECTOR_AUDIT_SWEEP_INTERVAL_S of the deployment: how long an unwritten outcome may wait
