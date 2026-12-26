@@ -263,6 +263,7 @@ scn_chat() {
   stub_env STUBHOST_TPM-
   restore_baseline
 }
+scn_chat-e2e() { stub_env STUBHOST_GATEWAY_DELAY_S=$MODEL_DELAY_S STUBHOST_ANSWER_TOKENS=${E2E_TOKENS:-40}; set_rate_limit 100000000; k6run e2e 5b-chat-e2e.js VUS=${E2E_VUS:-3} MODEL_DELAY_S=$MODEL_DELAY_S TOKENS=${E2E_TOKENS:-40}; stub_env STUBHOST_ANSWER_TOKENS-; restore_baseline; }   # first token end to end vs the gateway's own: bench/k6/5b-chat-e2e.js
 scn_parsing() {
   note parse_replicas "$(kc -n $NS get deploy $RELEASE-worker-parse -o jsonpath='{.spec.replicas}')"
   k6run text 6-parsing.js PART=text DOCS=$PARSE_TEXT_DOCS PAGES=$PARSE_TEXT_PAGES
@@ -301,12 +302,12 @@ run_scenario() {
   "$PY" "$BENCH/report.py" collect "$1" "$WORK" -o "$RESULTS/$1-$TS.json"
 }
 
-cmd="${1:?usage: run.sh install|seed|retrieval|jobs|fairness|realtime|chat|parsing|scaling|all}"
+cmd="${1:?usage: run.sh install|seed|retrieval|jobs|fairness|realtime|chat|chat-e2e|parsing|scaling|all}"
 take_lock
 case "$cmd" in
   install) install ;;
   seed) installed; seed "$(largest_step)" verify ;;
-  retrieval|jobs|fairness|realtime|chat|parsing|scaling) installed; ensure_metrics_server >/dev/null; run_scenario "$cmd" ;;
+  retrieval|jobs|fairness|realtime|chat|chat-e2e|parsing|scaling) installed; ensure_metrics_server >/dev/null; run_scenario "$cmd" ;;
   all) installed; ensure_metrics_server >/dev/null
        for s in retrieval jobs fairness realtime chat parsing scaling; do run_scenario $s; done
        "$PY" "$BENCH/report.py" report ;;

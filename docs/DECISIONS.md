@@ -72,6 +72,7 @@ def load_settings(environ: Mapping[str, str] = os.environ) -> Settings: ...
 | gateway_api_key | `AIPLANE_GATEWAY_API_KEY` | secret | none (optional: the gateway may authenticate the workload instead) | same |
 | gateway_timeout_s | `AIPLANE_GATEWAY_TIMEOUT_S` | float | 60 | same |
 | reranker_url | `AIPLANE_RERANKER_URL` | str | none = `NoopReranker` | retrieval, chat, workers |
+| chat_partial_interval_s | `AIPLANE_CHAT_PARTIAL_INTERVAL_S` | float (seconds) | 0.05 (0 = every delta) | chat |
 | centrifugo_api_url | `AIPLANE_CENTRIFUGO_API_URL` | str | none | bridge (required), chat (optional: publish answers) |
 | centrifugo_api_key | `AIPLANE_CENTRIFUGO_API_KEY` | secret | none | same |
 | worker_max_concurrent_activities | `AIPLANE_WORKER_MAX_CONCURRENT_ACTIVITIES` | int | none = Temporal default | workers |

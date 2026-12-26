@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import uuid
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -40,6 +42,7 @@ from .budget import SessionBudget
 from .cache import AnswerCache, cache_key
 from .llmcall import ModelCaller
 from .models import ChatAnswer, ChatTurn, Route
+from .partials import PartialSender
 from .ports import (
     ConversationState,
     ConversationStore,
@@ -63,6 +66,7 @@ SUMMARY_SYSTEM = (
     "and names. Return only the summary."
 )
 
+_TURN_ID: ContextVar[str] = ContextVar("chat_turn_id", default="")  # one per handle_turn; ties partials to the final answer
 OnToken = Callable[[str], Awaitable[None]]
 Publish = Callable[[str, str, dict[str, Any]], Awaitable[None]]
 
@@ -84,6 +88,7 @@ class AgentDeps:
     recent_token_threshold: int = 1500
     keep_recent_turns: int = 4
     answer_max_tokens: int = 1024
+    partial_interval_s: float = 0.05  # deltas are batched to at most one publish per interval; 0 sends every delta
 
 
 def realtime_publish(publisher: Any, suffix_class: str = DURABLE_NS) -> Publish:
@@ -93,6 +98,10 @@ def realtime_publish(publisher: Any, suffix_class: str = DURABLE_NS) -> Publish:
     async def publish(suffix: str, type: str, payload: dict[str, Any]) -> None:
         if suffix == "user":
             await publisher.notify_user(payload["tenant_id"], payload["user_id"], type, payload)
+            return
+        if suffix == "user_ephemeral":  # interim text: an ephemeral channel of the asker alone
+            suffix = f"chat.{payload['user_id']}"  # per user within the session; RealtimeTokenIssuer offers it to that member only
+            await publisher.publish_ephemeral(payload["tenant_id"], payload["session_id"], suffix, type, payload)
             return
         send = publisher.publish_ephemeral if suffix_class == EPHEMERAL_NS else publisher.publish_durable
         await send(payload["tenant_id"], payload["session_id"], suffix, type, payload)
@@ -117,6 +126,7 @@ class AgentRuntime:
         self, turn: ChatTurn, identity: Identity, on_token: OnToken | None = None
     ) -> ChatAnswer:
         d = self.deps
+        _TURN_ID.set(uuid.uuid4().hex)
         await self._admit(turn, identity)  # before anything, the answer cache included
         persona = self._persona(turn, identity)
         principals = await d.principals.principals(identity.tenant_id, identity.user_id)
@@ -281,16 +291,25 @@ class AgentRuntime:
         history = _conversation_block(state)
         if history:
             slots.append(Slot("conversation", 4, history, trim="truncate_head", header="Conversation so far:"))
-        resp, built = await self.caller.call(
-            tenant_id=identity.tenant_id,
-            session_id=turn.session_id,
-            tier=persona.model_tier if persona else "large",
-            feature=f"chat_{route}",
-            system=persona.system_prompt if persona else GENERIC_SYSTEM,
-            task=turn.message,
-            slots=slots,
-            max_output_tokens=self.deps.answer_max_tokens,
-        )
+        sender = self._partial_sender(turn, identity)
+        try:
+            resp, built = await self.caller.call(
+                tenant_id=identity.tenant_id,
+                session_id=turn.session_id,
+                tier=persona.model_tier if persona else "large",
+                feature=f"chat_{route}",
+                system=persona.system_prompt if persona else GENERIC_SYSTEM,
+                task=turn.message,
+                slots=slots,
+                max_output_tokens=self.deps.answer_max_tokens,
+                on_delta=sender.add if sender else None,
+            )
+        except BaseException:
+            if sender:
+                await sender.finish(failed=True)
+            raise
+        if sender:
+            await sender.finish()
         ids = extract_citation_ids(resp.text)
         valid, invalid = verify_citations(ids, id_map, kept=built.kept_items.get("evidence", []))
         text = resp.text
@@ -299,6 +318,17 @@ class AgentRuntime:
         return ChatAnswer(
             text=text, citations=valid, route=route, grounded=bool(valid), model_calls=1
         )
+
+    def _partial_sender(self, turn: ChatTurn, identity: Identity) -> PartialSender | None:
+        """Interim text goes only to the asker, as `_finish` does with the answer. The text is
+        built from the asker's own evidence, because the model call already is."""
+        if self.deps.publish is None or not turn.session_id or not identity.user_id:
+            return None
+        base = {
+            "tenant_id": identity.tenant_id, "session_id": turn.session_id, "conversation_id": turn.conversation_id,
+            "user_id": identity.user_id, "turn_id": _TURN_ID.get(),
+        }
+        return PartialSender(self.deps.publish, base, self.deps.partial_interval_s, lambda: self._admit(turn, identity))
 
     async def _finish(
         self, turn: ChatTurn, identity: Identity, answer: ChatAnswer, on_token: OnToken | None
@@ -317,6 +347,7 @@ class AgentRuntime:
                         "session_id": turn.session_id,
                         "conversation_id": turn.conversation_id,
                         "user_id": identity.user_id,
+                        "turn_id": _TURN_ID.get(),
                         "answer": answer.model_dump(mode="json"),
                     },
                 )

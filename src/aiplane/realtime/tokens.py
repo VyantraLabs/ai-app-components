@@ -79,6 +79,8 @@ class RealtimeTokenIssuer:
             channel(self.policy.namespace_for(s), identity.tenant_id, session_id, s)
             for s in self.policy.suffixes_for(identity.roles)
         ]
+        if identity.user_id:  # the member's own interim chat text; the suffix is hashed, so no policy suffix can equal it
+            out.append(channel(EPHEMERAL_NS, identity.tenant_id, session_id, f"chat.{identity.user_id}"))
         return out + self._own_channels(identity)
 
     def _own_channels(self, identity: Identity) -> list[str]:

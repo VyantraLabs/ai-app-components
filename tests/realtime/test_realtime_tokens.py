@@ -6,7 +6,7 @@ import pytest
 
 from aiplane.agents import StaticSessionContext
 from aiplane.core.config import load_config
-from aiplane.core.events import user_channel
+from aiplane.core.events import channel, user_channel
 from aiplane.core.models import Identity
 from aiplane.realtime import ChannelPolicy, RealtimeTokenIssuer
 from aiplane_packs.meetings import CONFIG_PATH
@@ -60,16 +60,30 @@ async def test_role_policy_gates_insights():
     assert await iss.subscription_token(ident(["director"]), "durable:t1.session.s1.insights")
 
 
+CHAT_PARTIALS = channel("ephemeral", "t1", "s1", "chat.u1")  # a member's interim chat text, whatever the role
+
+
+async def test_interim_chat_text_channel_is_offered_to_that_member_only():
+    iss = issuer()
+    assert await iss.subscription_token(ident(["member"]), CHAT_PARTIALS)
+    other = Identity(tenant_id="t1", user_id="u@x.com", roles=["director"], session_id="s1")
+    with pytest.raises(PermissionError):
+        await iss.subscription_token(other, CHAT_PARTIALS)
+    outsider = Identity(tenant_id="t1", user_id="nobody", roles=["member"], session_id="s1")
+    with pytest.raises(PermissionError):
+        await iss.subscription_token(outsider, CHAT_PARTIALS)
+
+
 async def test_unknown_role_gets_only_own_user_channel_and_namespaces_are_right():
     iss = issuer()
-    assert await iss.allowed_channels(ident(["stranger"]), "s1") == ["durable:t1.user.u1"]
+    assert await iss.allowed_channels(ident(["stranger"]), "s1") == [CHAT_PARTIALS, "durable:t1.user.u1"]
     chans = await iss.allowed_channels(ident(["member"]), "s1")
     assert "ephemeral:t1.session.s1.captions" in chans and "durable:t1.session.s1.transcript" in chans
 
 
 async def test_without_a_configured_map_no_role_gets_a_session_channel():
     iss = RealtimeTokenIssuer(SECRET, sessions=MEMBERS)
-    assert await iss.allowed_channels(ident(["member", "director"]), "s1") == ["durable:t1.user.u1"]
+    assert await iss.allowed_channels(ident(["member", "director"]), "s1") == [CHAT_PARTIALS, "durable:t1.user.u1"]
     with pytest.raises(PermissionError):
         await iss.subscription_token(ident(["director"]), "durable:t1.session.s1.transcript")
     assert load_config(ROOT / "config/default.yaml").realtime.role_suffixes == {}
