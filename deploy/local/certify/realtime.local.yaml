@@ -6,6 +6,8 @@ urls:
 options:
   nats_url: nats://127.0.0.1:@NATS@
   cache_url: redis://127.0.0.1:@CACHE@
+  events_durability: @DURABILITY@   # the chart's config.eventsDurability for this run; the report states it. The resilience suite checks the stream exists in jetstream mode
+  bridge_replicas: 2                # components.bridge.replicas: restored after the outage check
   token_secret: dev-token-secret-change-me   # CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY of deploy/local/deps/centrifugo.yaml (the public dev value)
 chaos:
   kind: kubectl

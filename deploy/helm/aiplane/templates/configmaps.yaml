@@ -38,6 +38,8 @@ data:
   {{- end }}
   {{- if include "aiplane.eventsOff" . }}
   AIPLANE_EVENTS: "off"
+  {{- else }}
+  AIPLANE_EVENTS_DURABILITY: {{ .Values.config.eventsDurability | quote }}
   {{- end }}
   {{- with .Values.config.pgPoolMax }}
   AIPLANE_PG_POOL_MAX: {{ . | quote }}

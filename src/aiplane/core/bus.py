@@ -45,7 +45,12 @@ class NatsBus:
         return cls(await nats.connect(url, max_reconnect_attempts=-1))  # never give up: a closed client leaves the pod unready for good
 
     async def publish(self, subject: str, payload: dict[str, Any]) -> None:
-        await self._nc.publish(subject, json.dumps(payload, default=str).encode("utf-8"))
+        event_id = payload.get("event_id")  # JetStream drops a repeat of the same id inside its duplicate window
+        headers = {"Nats-Msg-Id": event_id} if isinstance(event_id, str) and event_id else None
+        await self._nc.publish(subject, json.dumps(payload, default=str).encode("utf-8"), headers=headers)
+
+    def jetstream(self) -> Any:
+        return self._nc.jetstream()
 
     async def subscribe(self, prefix: str, handler: Handler, queue: str = "") -> None:
         """Deliver every message under `prefix` (for example `ai.`) to `handler`.

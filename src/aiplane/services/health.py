@@ -47,7 +47,7 @@ async def readiness(res: Resources) -> tuple[int, dict[str, Any]]:
     ready = all(outcome == "ok" for outcome in outcomes.values())
     return (200 if ready else 503), {
         "status": "ready" if ready else "not_ready", "checks": outcomes,
-        "mode": res.settings.mode, "in_memory": res.in_memory,
+        "mode": res.settings.mode, "in_memory": res.in_memory, "events_durability": res.settings.events_durability,
     }
 
 

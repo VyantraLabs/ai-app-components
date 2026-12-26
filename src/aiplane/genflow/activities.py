@@ -897,9 +897,10 @@ class GenflowActivities:
 
     @activity.defn
     async def publish_progress(self, event: JobEvent) -> None:
-        await self.deps.bus.publish(
-            job_subject(event.tenant_id, event_job_id(event.job_id), event.kind),
-            event.model_dump(mode="json"),
-        )
+        payload = event.model_dump(mode="json")
+        if activity.in_activity():  # the same on every retry of this activity, so the bus and the client can drop a repeat
+            info = activity.info()
+            payload["event_id"] = f"{info.workflow_run_id}/{info.activity_id}"
+        await self.deps.bus.publish(job_subject(event.tenant_id, event_job_id(event.job_id), event.kind), payload)
         if event.kind in ("completed", "failed"):
             await self.deps.notifications.notify(event)

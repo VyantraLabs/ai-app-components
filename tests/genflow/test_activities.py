@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from datetime import timedelta
 
 import pytest
@@ -205,6 +206,19 @@ async def test_publish_progress_uses_job_subject_and_notifies_on_terminal(acts, 
     ]
     assert stack.bus.published[0][1]["percent"] == 40
     assert stack.notifications.events == [done, failed]
+
+
+async def test_publish_progress_event_id_is_the_run_and_activity_and_survives_a_retry(acts, stack):
+    event = JobEvent(tenant_id=TENANT, job_id="t1:insights:k", kind="completed")
+    env = ActivityEnvironment()
+    await env.run(acts.publish_progress, event)
+    await env.run(acts.publish_progress, event)  # the retry of the same activity
+    other = ActivityEnvironment()
+    other.info = dataclasses.replace(other.info, activity_id="other")
+    await other.run(acts.publish_progress, event)
+    ids = [p["event_id"] for _, p in stack.bus.published]
+    assert ids[0] == ids[1] == f"{env.info.workflow_run_id}/{env.info.activity_id}"
+    assert ids[2] != ids[0]
 
 
 async def test_tree_of_other_tenant_is_not_visible(acts, stack):

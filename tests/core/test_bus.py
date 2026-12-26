@@ -38,13 +38,13 @@ async def test_nats_publish_serialises_json():
     sent = []
 
     class Client:
-        async def publish(self, subject, data):
-            sent.append((subject, data))
+        async def publish(self, subject, data, headers=None):
+            sent.append((subject, data, headers))
 
     bus = NatsBus(Client())
     assert isinstance(bus, EventBus)
     await bus.publish("s", {"k": 1})
-    assert sent == [("s", b'{"k": 1}')]
+    assert sent == [("s", b'{"k": 1}', None)]
 
 
 async def test_nats_connect_reconnects_forever(monkeypatch):
@@ -60,3 +60,17 @@ async def test_nats_connect_reconnects_forever(monkeypatch):
     monkeypatch.setattr(nats, "connect", fake_connect)
     await NatsBus.connect("nats://x")
     assert seen["max_reconnect_attempts"] == -1
+
+
+async def test_nats_publish_sets_the_message_id_header_only_with_an_event_id():
+    sent = []
+
+    class Client:
+        async def publish(self, subject, data, headers=None):
+            sent.append(headers)
+
+    bus = NatsBus(Client())
+    await bus.publish("s", {"event_id": "run/7"})
+    await bus.publish("s", {"event_id": ""})
+    await bus.publish("s", {"k": 1})
+    assert sent == [{"Nats-Msg-Id": "run/7"}, None, None]
