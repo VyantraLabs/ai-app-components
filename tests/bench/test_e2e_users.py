@@ -22,11 +22,11 @@ export default function () {
 
 
 @pytest.mark.skipif(shutil.which("k6") is None, reason="k6 is not installed")
-def test_each_virtual_user_has_its_own_user_and_channel(tmp_path):
+def test_each_virtual_user_has_its_own_user_and_channel():
     probe = K6 / "_probe_users.js"
     probe.write_text(PROBE)
     try:
-        run = subprocess.run(["k6", "run", "--quiet", str(probe)], capture_output=True, text=True, cwd=K6, timeout=60)
+        run = subprocess.run(["k6", "run", "--quiet", str(probe)], check=False, capture_output=True, text=True, cwd=K6, timeout=60)
     finally:
         probe.unlink()
     assert run.returncode == 0, run.stderr[-500:]
