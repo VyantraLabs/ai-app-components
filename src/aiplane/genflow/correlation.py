@@ -3,6 +3,8 @@ their logs and audit records) in a header. Child workflows carry it in their own
 """
 from __future__ import annotations
 
+import asyncio
+import time
 from typing import Any
 
 from temporalio import activity, workflow
@@ -17,7 +19,7 @@ from temporalio.worker import (
     WorkflowOutboundInterceptor,
 )
 
-from ..core import correlation
+from ..core import correlation, telemetry
 
 _HEADER = "aiplane-correlation-id"
 
@@ -39,6 +41,13 @@ class _Inbound(WorkflowInboundInterceptor):
         return await super().execute_workflow(input)
 
 
+def _tenant_of(args: list[Any]) -> str | None:
+    """The tenant is the first argument, or a field of it (an artifact, an event); Temporal may hand over a dict."""
+    first = args[0] if args else None
+    found = first.get("tenant_id") if isinstance(first, dict) else first if isinstance(first, str) else getattr(first, "tenant_id", None)
+    return found if isinstance(found, str) and found else None
+
+
 class _Activity(ActivityInboundInterceptor):
     async def execute_activity(self, input: ExecuteActivityInput) -> Any:
         payload = input.headers.get(_HEADER)
@@ -46,9 +55,22 @@ class _Activity(ActivityInboundInterceptor):
         if value is not None and not correlation.valid(value):  # workflows can be started directly
             value = None
         token = correlation.current.set(value)
+        tenant_token = correlation.tenant.set(_tenant_of(list(input.args)))
+        started, outcome = time.monotonic(), "success"
         try:
             return await super().execute_activity(input)
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        except BaseException:
+            outcome = "error"
+            raise
         finally:
+            info = activity.info()  # the names come from the worker's registrations, never from an input
+            telemetry.histogram("aiplane.activity.duration", "s").record(
+                time.monotonic() - started, {"activity": info.activity_type, "queue": info.task_queue, "outcome": outcome}
+            )
+            correlation.tenant.reset(tenant_token)
             correlation.current.reset(token)
 
 

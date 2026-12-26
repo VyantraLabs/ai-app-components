@@ -12,6 +12,7 @@ import copy
 import json
 import logging
 import re
+import time
 from collections.abc import Awaitable
 from datetime import timedelta
 from typing import Any, TypeVar
@@ -22,6 +23,7 @@ from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
 from temporalio.service import RPCError, RPCStatusCode
 
+from ..core import telemetry
 from ..core.access import NOBODY, audience_key, common_principals
 from ..core.events import job_subject
 from ..core.models import (
@@ -36,6 +38,7 @@ from ..core.models import (
 )
 from ..core.ports import Tool
 from ..ctxbuild import Slot, TokenCounter, evidence_slot
+from .audit import audit
 from .deps import GenflowDeps
 from .evidence import RetrievalEvidence, TranscriptEvidence
 from .modelcall import CallResult, resolve_item, structured_call, union_citations
@@ -56,6 +59,8 @@ TRANSLATE_BATCH_CHARS = 12_000
 TOOL_LISTING_TIMEOUT_S = 5.0
 SLOT_RETRY_DELAY = timedelta(seconds=30)  # how often a queued job asks again; well under the waiter TTL
 DESCRIBE_TIMEOUT = timedelta(seconds=5)
+# by class name: genflow does not import the retrieval component that defines these
+PARSE_REJECTIONS = {"ParseLimitExceeded": "parse_limit_exceeded", "ParseSandboxUnavailable": "sandbox_unavailable"}
 
 
 def _artifact_id(*parts: Any) -> str:
@@ -77,6 +82,12 @@ def _owner(audience: list[str] | None, user_id: str = "") -> tuple[str, ...]:
     if audience is not None:
         return (audience_key(audience),)
     return (user_id,)
+
+
+def _job_type(tenant_id: str, job_id: str) -> str:
+    """The job type from a `{tenant}:{type}:{key}` workflow id; empty for any other id."""
+    rest = job_id.removeprefix(f"{tenant_id}:") if job_id.startswith(f"{tenant_id}:") else ""
+    return rest.split(":")[0] if rest.count(":") == 1 else ""
 
 
 def _norm_title(title: str) -> str:
@@ -262,6 +273,23 @@ class GenflowActivities:
         passages.sort(key=lambda p: p.score, reverse=True)
         return passages, errors
 
+    async def _parse(self, blob: Any, tenant_id: str, target: dict[str, str], detail: str) -> Any:
+        """Parse with a duration metric; a file the parser refuses is counted and audited, then re-raised."""
+        started = time.monotonic()
+        outcome = "success"
+        try:
+            return await _heartbeating(self.deps.ingestor.parse_and_outline(blob), detail)
+        except Exception as exc:
+            reason = PARSE_REJECTIONS.get(type(exc).__name__)
+            outcome = "rejected" if reason else "error"
+            if reason:
+                reason = getattr(exc, "reason", reason) if type(exc).__name__ == "ParseLimitExceeded" else reason
+                telemetry.counter("aiplane.parse.rejected").add(1, {"reason": reason})
+                audit("parse.rejected", tenant_id=tenant_id, target=target, outcome="denied", reason=reason)
+            raise
+        finally:
+            telemetry.histogram("aiplane.parse.duration", "s").record(time.monotonic() - started, {"outcome": outcome})
+
     # ------------------------------------------------------------ tenant job cap
 
     @activity.defn
@@ -329,7 +357,7 @@ class GenflowActivities:
         if stored is not None:
             ref = ParsedRef.model_validate(stored)
         else:
-            tree, outline = await _heartbeating(self.deps.ingestor.parse_and_outline(blob), doc_id)
+            tree, outline = await self._parse(blob, tenant_id, {"document_id": doc_id}, doc_id)
             ref = ParsedRef(
                 doc_id=doc_id,
                 title=tree.title,
@@ -367,7 +395,7 @@ class GenflowActivities:
         if blob is None:  # parsed by an earlier attempt, or the run was taken over
             return
         try:
-            tree, _ = await _heartbeating(self.deps.ingestor.parse_and_outline(blob), source_id)
+            tree, _ = await self._parse(blob, tenant_id, {"source_id": source_id}, source_id)
         except Exception as exc:  # noqa: BLE001 - re-raised below with the class name only
             # by name: genflow does not import the retrieval component that defines the exception
             if type(exc).__name__ == "ParseLimitExceeded":
@@ -884,15 +912,24 @@ class GenflowActivities:
         can see the session, nor after `requester` (when given) has left it."""
         if isinstance(artifact, dict):  # an in-flight task from before the signature changed
             artifact = Artifact.model_validate(artifact)
+        target = {"artifact_id": artifact.artifact_id, **({"session_id": artifact.session_id} if artifact.session_id else {})}
+        who = {"tenant_id": artifact.tenant_id, "user_id": requester or None, "target": target,
+               "attributes": {"artifact_type": artifact.type}}
+
+        def refuse(reason: str, type_: str) -> ApplicationError:
+            audit("artifact.refused", **who, outcome="denied", reason=reason)
+            return _non_retryable(reason, type_)
+
         if artifact.session_id:
             if audience is None:  # content a caller supplied, for example to a translation job
-                raise _non_retryable("no_audience", "NoAudience")
+                raise refuse("no_audience", "NoAudience")
             current = await self.resolve_audience(artifact.tenant_id, artifact.session_id)
             if not current or set(current) - set(audience):
-                raise _non_retryable("audience_changed", "AudienceChanged")
+                raise refuse("audience_changed", "AudienceChanged")
             if requester and requester not in current:
-                raise _non_retryable("requester_not_in_audience", "RequesterNotInAudience")
+                raise refuse("requester_not_in_audience", "RequesterNotInAudience")
         await self.deps.results.store(artifact)
+        audit("artifact.stored", **who)
         return artifact.artifact_id
 
     @activity.defn
@@ -903,4 +940,18 @@ class GenflowActivities:
             payload["event_id"] = f"{info.workflow_run_id}/{info.activity_id}"
         await self.deps.bus.publish(job_subject(event.tenant_id, event_job_id(event.job_id), event.kind), payload)
         if event.kind in ("completed", "failed"):
+            self._report_finished(event)
             await self.deps.notifications.notify(event)
+
+    @staticmethod
+    def _report_finished(event: JobEvent) -> None:
+        """The job's terminal audit event and metric; only here, never from workflow code (a replay would repeat it)."""
+        state = str(event.detail.get("state") or event.kind)
+        job_type = _job_type(event.tenant_id, event.job_id)
+        failed = event.kind == "failed"
+        telemetry.counter("aiplane.job.finished").add(1, {"artifact_type": job_type, "outcome": state})
+        audit(
+            f"job.{event.kind}", tenant_id=event.tenant_id, target={"job_id": event.job_id},
+            outcome="error" if failed else "success", reason=str(event.detail.get("reason") or "") if failed else "",
+            attributes={"state": state, **({"artifact_type": job_type} if job_type else {})},
+        )
