@@ -152,3 +152,21 @@ async def test_real_whisperx():
         return uri
 
     assert await WhisperXEngine(resolve, hf_token=token, model="tiny").transcribe(path, None)
+
+
+async def test_a_batch_failure_is_counted_by_error_class_only(telem):
+    async def resolve(uri):
+        raise KeyError("signed-url-secret")
+
+    with pytest.raises(SpeechEngineError):
+        await WhisperXEngine(resolve, hf_token=TOKEN).transcribe(URI, None)
+    (p,) = telem.points("aiplane.speech.engine_failures")
+    assert p.value == 1 and dict(p.attributes) == {"engine": "whisperx", "error": "KeyError"}
+
+
+def test_a_livekit_failure_is_counted_by_error_class_only(telem):
+    from aiplane.speech.livekit_stt import _failed
+
+    _failed(ConnectionError("key=abc"))
+    (p,) = telem.points("aiplane.speech.engine_failures")
+    assert dict(p.attributes) == {"engine": "livekit", "error": "ConnectionError"}

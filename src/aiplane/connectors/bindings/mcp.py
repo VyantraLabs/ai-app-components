@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 import httpx
 import yaml
 
+from ...core import telemetry
 from ...core.models import Citation, Passage
 from ..contracts import (
     Connection,
@@ -45,7 +46,7 @@ from ..contracts import (
 from ..egress import EgressGuard, Resolver, guarded_client
 from ..errors import ResponseTooLarge, UpstreamError
 from ..manifests import load_manifest, manifest_fingerprint
-from ..registry import ApprovalStore, ManifestRegistry
+from ..registry import PLATFORM_TENANT, ApprovalStore, ManifestRegistry
 from . import jsonrpc
 from .base import BindingConfigError, validate_args
 
@@ -255,7 +256,12 @@ async def sweep(
                 token = await secrets.get(f"mcp-check/{name}/bearer")
                 tools = await _list_tools(str(manifest.base_url), token, transport, resolver)
             if drifted := _drifted(manifest, tools):
-                await store.block(name, version_, fingerprint)
+                if await store.block(name, version_, fingerprint):
+                    telemetry.audit(
+                        "connector.blocked", tenant_id=PLATFORM_TENANT, target={"connector_id": name},
+                        outcome="denied", reason="tools_drifted",
+                        attributes={"version": version_, "drifted_tools": len(drifted)},
+                    )
                 await registry.load_approvals(store)
                 log.warning("blocked mcp manifest %s %s: tools drifted: %s", name, version_, ", ".join(drifted))
         except Exception as exc:  # noqa: BLE001 - one manifest must not end the sweep; no text, it may echo the peer

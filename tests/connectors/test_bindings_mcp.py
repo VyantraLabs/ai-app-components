@@ -442,3 +442,18 @@ async def test_the_sweep_sends_only_the_check_secret(stored, sent, monkeypatch):
     await registry.approve_and_save(manifest(), "tester", store)
     await sweep(registry, store, server, InMemorySecretStore(stored))
     assert server.requests and {r.headers.get("authorization") for r in server.requests} == {sent}
+
+
+async def test_approval_and_drift_block_are_audited_without_a_tenant(telem):
+    server = McpServer(pages=[[CHANGED], [ACTION_TOOL]])
+    h, registry, store, _ = await approved(server)
+    try:
+        await sweep(registry, store, server)
+    finally:
+        await h.aclose()
+    (approved_event,) = await telem.events("connector.approved")
+    (blocked,) = [e for e in telem.sunk if e.action == "connector.blocked"]
+    assert (approved_event.tenant_id, approved_event.user_id, approved_event.target) == ("__platform__", "tester", {"connector_id": "docs_mcp"})
+    assert approved_event.attributes == {"version": "1"}
+    assert (blocked.tenant_id, blocked.target, blocked.outcome, blocked.reason) == ("__platform__", {"connector_id": "docs_mcp"}, "denied", "tools_drifted")
+    assert blocked.attributes["version"] == "1" and blocked.attributes["drifted_tools"] >= 1

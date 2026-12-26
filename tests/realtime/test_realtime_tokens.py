@@ -174,3 +174,20 @@ async def test_the_interim_chat_channel_is_refused_to_another_tenant_and_to_a_re
     assert CHAT_PARTIALS not in await issuer(sessions=StaticSessionContext(None, audience=["someone-else"])).allowed_channels(ident(["member"]), "s1")
     with pytest.raises(PermissionError):
         await issuer(sessions=StaticSessionContext(None, audience=["someone-else"])).subscription_token(ident(["member"]), CHAT_PARTIALS)
+
+
+async def test_a_subscription_token_is_audited_with_the_session_and_no_channel_or_token(telem):
+    i = ident(["director"])
+    tok = await issuer().subscription_token(i, "durable:t1.session.s1.insights")
+    (e,) = await telem.events("realtime.token_issued")
+    assert (e.tenant_id, e.user_id, e.outcome, e.target) == ("t1", "u1", "success", {"session_id": "s1"})
+    assert e.attributes == {"channel_count": 1}
+    assert "insights" not in e.model_dump_json() and tok not in e.model_dump_json()
+    (p,) = telem.points("aiplane.realtime.tokens_issued")
+    assert p.value == 1 and not p.attributes
+
+
+async def test_a_refused_subscription_is_not_a_token_event(telem):
+    with pytest.raises(PermissionError):
+        await issuer().subscription_token(ident(["member"]), "durable:t1.session.s1.insights")
+    assert await telem.events() == [] and telem.points("aiplane.realtime.tokens_issued") == []

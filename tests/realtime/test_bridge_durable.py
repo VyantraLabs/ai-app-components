@@ -68,3 +68,15 @@ async def test_the_core_path_leaves_durable_kinds_to_the_consumer_but_not_progre
     assert [m.type for m in pub.messages] == ["job.progress"]
     await b.handle(*event("completed"), strict=True)
     assert [m.type for m in pub.messages] == ["job.progress", "job.completed"]
+
+
+async def test_bridge_counts_delivered_ignored_and_failed_without_ids(telem):
+    pub = Flaky(failing={"u1"})
+    b = bridge(pub)
+    await b.handle(*event("progress"))
+    await b.handle("ai.t.job.j.progress", {"x": 1})  # not a progress event
+    await bridge(InMemoryPublisher()).handle(*event("progress"))
+    pts = {p.attributes["outcome"]: p.value for p in telem.points("aiplane.bridge.events")}
+    assert pts == {"failed": 1, "ignored": 1, "delivered": 1}
+    (fail,) = telem.points("aiplane.realtime.publish_failures")
+    assert fail.value == 1 and not fail.attributes

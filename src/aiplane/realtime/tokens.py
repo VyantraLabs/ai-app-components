@@ -13,6 +13,7 @@ from collections.abc import Callable
 import jwt
 from pydantic import BaseModel, Field
 
+from ..core import telemetry
 from ..core.access import NotSessionMember, require_member
 from ..core.events import DURABLE_NS, EPHEMERAL_NS, channel, user_channel
 from ..core.models import Identity
@@ -104,4 +105,10 @@ class RealtimeTokenIssuer:
             allowed = await self.allowed_channels(identity, sid)
         if channel_name not in allowed:
             raise PermissionError(f"identity may not subscribe to {channel_name!r}")
+        if sid:  # the issue event names the session only: channel names and tokens stay out
+            telemetry.audit(
+                "realtime.token_issued", tenant_id=identity.tenant_id, user_id=identity.user_id,
+                target={"session_id": sid}, attributes={"channel_count": 1},
+            )
+        telemetry.counter("aiplane.realtime.tokens_issued").add(1)
         return self._encode({"sub": identity.user_id, "channel": channel_name})

@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core import telemetry
 from .engine import EngineResult, SpeechEngineError, StreamHandle
 
 GAP_MS = 100
@@ -34,6 +35,7 @@ class _Handle(StreamHandle):
 
 def _failed(exc: Exception) -> SpeechEngineError:
     # type only: a provider message can carry the API key or a signed URL
+    telemetry.counter("aiplane.speech.engine_failures").add(1, {"engine": "livekit", "error": type(exc).__name__})
     return SpeechEngineError(f"speech-to-text failed: {type(exc).__name__}")
 
 

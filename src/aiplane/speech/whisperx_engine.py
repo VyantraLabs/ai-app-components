@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from ..core import telemetry
 from .engine import EngineResult, SpeechEngineError
 
 log = logging.getLogger(__name__)
@@ -48,9 +49,11 @@ class WhisperXEngine:
                 raise SpeechEngineError("the audio resolver did not return a local file")
             async with self._lock:
                 return await asyncio.to_thread(self._run, str(path.resolve()), language_hint, diarize)
-        except SpeechEngineError:
+        except SpeechEngineError as exc:
+            telemetry.counter("aiplane.speech.engine_failures").add(1, {"engine": "whisperx", "error": type(exc).__name__})
             raise
         except Exception as exc:  # noqa: BLE001 - reported by type, never by message
+            telemetry.counter("aiplane.speech.engine_failures").add(1, {"engine": "whisperx", "error": type(exc).__name__})
             raise SpeechEngineError(f"batch transcription failed: {type(exc).__name__}") from None
 
     def _load(self, key: str, load: Callable[[], Any]) -> Any:
