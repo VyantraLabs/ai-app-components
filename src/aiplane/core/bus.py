@@ -42,7 +42,7 @@ class NatsBus:
             raise ImportError(
                 "NatsBus needs the 'nats-py' package: pip install 'aiplane[bus]'"
             ) from exc
-        return cls(await nats.connect(url))
+        return cls(await nats.connect(url, max_reconnect_attempts=-1))  # never give up: a closed client leaves the pod unready for good
 
     async def publish(self, subject: str, payload: dict[str, Any]) -> None:
         await self._nc.publish(subject, json.dumps(payload, default=str).encode("utf-8"))

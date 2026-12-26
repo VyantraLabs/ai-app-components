@@ -296,7 +296,7 @@ run_scenario() {
   sample_pods "$WORK/pods.csv" & PIDS+=($!)
   local sampler=$!
   note scale "$BENCH_SCALE"; note started "$(date -u +%FT%TZ)"
-  "scn_$1" || { kill $sampler 2>/dev/null; echo "scenario $1 failed; partial results in $WORK" >&2; exit 1; }
+  "scn_$1" || { kill $sampler 2>/dev/null; echo "scenario $1 failed; partial results in $WORK" >&2; return 1; }
   kill $sampler 2>/dev/null || true
   note finished "$(date -u +%FT%TZ)"
   "$PY" "$BENCH/report.py" collect "$1" "$WORK" -o "$RESULTS/$1-$TS.json"
@@ -309,7 +309,7 @@ case "$cmd" in
   seed) installed; seed "$(largest_step)" verify ;;
   retrieval|jobs|fairness|realtime|chat|chat-e2e|parsing|scaling) installed; ensure_metrics_server >/dev/null; run_scenario "$cmd" ;;
   all) installed; ensure_metrics_server >/dev/null
-       for s in retrieval jobs fairness realtime chat parsing scaling; do run_scenario $s; done
+       for s in retrieval jobs fairness realtime chat parsing scaling; do run_scenario $s || echo "scenario $s: NOT RUN (see above)"; done
        "$PY" "$BENCH/report.py" report ;;
   *) echo "unknown command $cmd" >&2; exit 2 ;;
 esac
