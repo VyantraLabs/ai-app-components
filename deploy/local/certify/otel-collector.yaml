@@ -1,0 +1,58 @@
+# A real OpenTelemetry collector for deploy/local/certify/observability.sh: the deployment exports OTLP/HTTP to it, it forwards to the suite's
+# own receiver on the host (Docker Desktop's host.docker.internal:14318) and keeps its own counters (port 8888) of what it received.
+apiVersion: v1
+kind: Namespace
+metadata: {name: aiplane-otel}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: otel-collector, namespace: aiplane-otel}
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          http: {endpoint: 0.0.0.0:4318}
+    exporters:
+      otlphttp:
+        endpoint: http://host.docker.internal:14318
+        compression: none
+        retry_on_failure: {enabled: false}
+      debug: {verbosity: basic}
+    service:
+      telemetry:
+        metrics:
+          readers:
+            - pull: {exporter: {prometheus: {host: 0.0.0.0, port: 8888}}}
+      pipelines:
+        traces: {receivers: [otlp], exporters: [otlphttp, debug]}
+        metrics: {receivers: [otlp], exporters: [otlphttp, debug]}
+        logs: {receivers: [otlp], exporters: [otlphttp, debug]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: otel-collector, namespace: aiplane-otel}
+spec:
+  selector: {app: otel-collector}
+  ports:
+    - {name: otlp-http, port: 4318, targetPort: 4318}
+    - {name: metrics, port: 8888, targetPort: 8888}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: otel-collector, namespace: aiplane-otel}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: otel-collector}}
+  template:
+    metadata: {labels: {app: otel-collector}}
+    spec:
+      containers:
+        - name: collector
+          image: otel/opentelemetry-collector:0.167.0
+          imagePullPolicy: Never
+          args: ["--config=/etc/otel/config.yaml"]
+          ports: [{containerPort: 4318}, {containerPort: 8888}]
+          volumeMounts: [{name: config, mountPath: /etc/otel}]
+          resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {memory: 256Mi}}
+      volumes: [{name: config, configMap: {name: otel-collector}}]

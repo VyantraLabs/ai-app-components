@@ -1,10 +1,10 @@
 # Extra chart values for deploy/local/certify/observability.sh (shape E): audit to the log and to NATS, traces and metrics to the
-# suite's own OTLP receiver on the host (Docker Desktop's host.docker.internal), JSON logs. Port 14318 matches observability.local.yaml.
+# collector in the cluster (otel-collector.yaml), which forwards to the suite's receiver on the host (port 14318 in observability.local.yaml), JSON logs.
 observability:
-  otlpEndpoint: http://host.docker.internal:14318
+  otlpEndpoint: http://otel-collector.aiplane-otel.svc:4318
   logFormat: json
 audit:
   sinks: [{adapter: log}, {adapter: bus}]
 network:
   extraEgress:
-    - ports: [{port: 14318, protocol: TCP}]   # any destination: the host's address is not stable
+    - ports: [{port: 4318, protocol: TCP}]   # the collector (otel-collector.yaml); a Service address, so any destination is simplest here
