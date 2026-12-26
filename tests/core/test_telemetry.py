@@ -205,3 +205,68 @@ async def test_the_audit_log_line_carries_the_events_ids_not_those_of_the_reques
     finally:
         logging.getLogger("aiplane.audit").removeHandler(handler)
     assert seen == [("a", "ca"), ("b", "cb")]
+
+
+class HeaderBus:
+    """Stands in for NatsBus, which injects the current traceparent into the message headers."""
+    def __init__(self):
+        self.headers = []
+
+    async def publish(self, subject, payload):
+        h = {}
+        telemetry.inject_traceparent(h)
+        self.headers.append((payload["tenant_id"], h))
+
+
+async def test_sink_failure_warning_carries_the_failing_events_tenant_not_the_previous_ones():
+    from aiplane.core import correlation
+    seen = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            if "sink failed" in record.getMessage():
+                seen.append(record.tenant_id)
+    handler = Capture()
+    handler.addFilter(correlation.CorrelationFilter())
+    telemetry.log.addHandler(handler)
+    emitter = AuditEmitter([Boom(), LogSink()])   # the failing sink runs before the log sink
+    try:
+        emitter.emit(ev(tenant_id="acme", correlation_id="c1"))
+        emitter.emit(ev(tenant_id="globex", correlation_id="c2"))
+        await emitter.aclose()
+    finally:
+        telemetry.log.removeHandler(handler)
+    assert seen == ["acme", "globex"]
+
+
+async def test_bus_message_and_log_line_carry_the_events_trace_not_the_requests():
+    from opentelemetry import trace
+    from opentelemetry.trace import NonRecordingSpan, SpanContext
+
+    from aiplane.core import correlation
+    bus, lines = HeaderBus(), []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            lines.append(record.trace_id)
+    handler = Capture()
+    handler.addFilter(correlation.CorrelationFilter())
+    logging.getLogger("aiplane.audit").addHandler(handler)
+    logging.getLogger("aiplane.audit").setLevel(logging.INFO)
+    emitter = AuditEmitter([BusSink(bus), LogSink()])
+    tid, sid = "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331"
+    try:
+        async def request_a():   # an active span of request A must not leak into the drain
+            span = NonRecordingSpan(SpanContext(int("ab" * 16, 16), int("cd" * 8, 16), is_remote=True))
+            with trace.use_span(span):
+                emitter.emit(ev(tenant_id="a"))
+        await asyncio.create_task(request_a())
+        emitter.emit(ev(tenant_id="b"))                              # no trace ids
+        emitter.emit(ev(tenant_id="c", trace_id=tid, span_id=sid))   # own trace ids
+        await emitter.aclose()
+    finally:
+        logging.getLogger("aiplane.audit").removeHandler(handler)
+    got = dict(bus.headers)
+    assert "traceparent" not in got["a"] and "traceparent" not in got["b"]
+    assert got["c"]["traceparent"].split("-")[1:3] == [tid, sid]
+    assert lines == ["-", "-", tid]

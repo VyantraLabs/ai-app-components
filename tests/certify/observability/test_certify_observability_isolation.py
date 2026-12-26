@@ -37,13 +37,18 @@ def test_another_tenants_logs_and_telemetry_carry_nothing_of_this_tenants_reques
     mine = {cid: [line for line in logs if cid in line] for cid in (cid_a, cid_b)}
     ensure(mine[cid_a] and mine[cid_b], "positive control: a tenant's request left no log line carrying its correlation id")
     # the tenant is judged by the line's own tenant_id field: a request may name another tenant's session id, and that id may hold the tenant's name
-    lines = {cid: json_lines("\n".join(found))[0] for cid, found in mine.items()}
+    parsed = {cid: json_lines("\n".join(found)) for cid, found in mine.items()}
+    lines = {cid: p[0] for cid, p in parsed.items()}
+    ensure(all(p[1] == 0 for p in parsed.values()), "a log line of a request is not JSON")
     ensure(all(o.get("tenant_id") in (None, a) for o in lines[cid_a]), "a log line of tenant A's request is labelled with another tenant")
     ensure(all(o.get("tenant_id") in (None, b) for o in lines[cid_b]), "a log line of tenant B's request is labelled with another tenant")
     ensure(any(o.get("tenant_id") == a for o in lines[cid_a]) and any(o.get("tenant_id") == b for o in lines[cid_b]), "positive control: a tenant's lines are not labelled with it")
-    ensure(not any(v in line for line in mine[cid_b] for v in (alice, "zq-iso-log-a")), "a log line of tenant B's request holds tenant A's token or text")
-    ensure(not any(v in line for line in mine[cid_a] for v in (carol, "zq-iso-log-b")), "a log line of tenant A's request holds tenant B's token or text")
     a_values, b_values = [a, cfg.chat.authorised_user, alice, "zq-iso-log-a"], [b, cfg.chat.other_user, carol, "zq-iso-log-b"]
+    # each request names the other tenant's session id; take it out before looking for the other tenant's values
+    bare_a = [line.replace(cfg.chat.other_tenant_session, "") for line in mine[cid_a]]
+    bare_b = [line.replace(cfg.chat.session, "") for line in mine[cid_b]]
+    ensure(not any(v in line for line in bare_b for v in a_values), "a log line of tenant B's request holds tenant A's tenant, user, token or text")
+    ensure(not any(v in line for line in bare_a for v in b_values), "a log line of tenant A's request holds tenant B's tenant, user, token or text")
     ensure(otlp.wait(lambda: otlp.spans_of(trace_a) and otlp.spans_of(trace_b), otlp_wait_s), "the spans of both requests did not reach the collector")
     ensure(otlp.wait(lambda: otlp.named("http.server.request.duration"), otlp_wait_s), "no request metric reached the collector")
     exported = [v for _, attrs in otlp.spans_of(trace_a) + otlp.spans_of(trace_b) for v in attrs.values()]

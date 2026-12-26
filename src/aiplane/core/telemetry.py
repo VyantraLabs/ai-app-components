@@ -21,7 +21,8 @@ from collections.abc import Mapping
 from typing import Any, Literal, Protocol, runtime_checkable
 
 import httpx
-from opentelemetry import metrics
+from opentelemetry import context as otel_context
+from opentelemetry import metrics, trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -112,8 +113,6 @@ class AuditEventSink(Protocol):
 
 class LogSink:
     async def record(self, event: AuditEvent) -> None:
-        correlation.tenant.set(event.tenant_id)   # the drain task's context, not the request's: the log envelope names the event's own ids
-        correlation.current.set(event.correlation_id)
         audit_log.info(event.model_dump_json())
 
 
@@ -163,6 +162,13 @@ class AuditEmitter:
     async def _drain(self) -> None:
         while True:
             event = await self._queue.get()
+            # the drain task's own context: every sink, and any warning about it, names this event's ids
+            correlation.tenant.set(event.tenant_id)
+            correlation.current.set(event.correlation_id)
+            token = None
+            if event.trace_id and event.span_id:
+                remote = trace.SpanContext(int(event.trace_id, 16), int(event.span_id, 16), is_remote=True)
+                token = otel_context.attach(trace.set_span_in_context(trace.NonRecordingSpan(remote)))
             try:
                 for sink in self._sinks:
                     try:
@@ -172,6 +178,8 @@ class AuditEmitter:
                         counter("aiplane.audit.sink_failures").add(1, {"sink": name})
                         log.warning("audit sink failed sink=%s error=%s", name, type(exc).__name__)
             finally:
+                if token is not None:
+                    otel_context.detach(token)
                 self._queue.task_done()
 
     async def aclose(self) -> None:
