@@ -180,3 +180,28 @@ async def test_audit_event_id_reaches_the_bus_payload_and_default_stays_unique()
         telemetry.install(None)
     ids = [p["event_id"] for _, p in bus.published]
     assert ids[0] == eid and len(set(ids)) == 3
+
+
+async def test_the_audit_log_line_carries_the_events_ids_not_those_of_the_request_that_started_the_drain():
+    from aiplane.core import correlation
+    seen: list[tuple[str, str]] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            seen.append((record.tenant_id, record.correlation_id))
+    handler = Capture()
+    handler.addFilter(correlation.CorrelationFilter())
+    logging.getLogger("aiplane.audit").addHandler(handler)
+    logging.getLogger("aiplane.audit").setLevel(logging.INFO)
+    emitter = AuditEmitter([LogSink()])
+    try:
+        for tenant, cid in (("a", "ca"), ("b", "cb")):
+            async def request(tenant=tenant, cid=cid):   # each request is its own task: its own context
+                correlation.tenant.set(tenant)
+                correlation.current.set(cid)
+                emitter.emit(ev(tenant_id=tenant, correlation_id=cid))
+            await asyncio.create_task(request())
+        await emitter.aclose()
+    finally:
+        logging.getLogger("aiplane.audit").removeHandler(handler)
+    assert seen == [("a", "ca"), ("b", "cb")]

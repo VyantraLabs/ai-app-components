@@ -25,7 +25,10 @@ preclean $NS
 ensure_roles; create_db $DB
 echo "-- scaling Temporal, MinIO and the second cache (redis) to 0"; deps_scale 0 temporal minio redis
 ns_up $NS
-kc apply -f "$HERE/certify/otel-collector.yaml" >/dev/null
+# host.docker.internal answers an IPv6 address first and the collector's exporter times out on it: give it the IPv4 one
+HOST_IP=$(docker exec "$CLUSTER-worker" getent ahostsv4 host.docker.internal | awk 'NR==1{print $1}')
+[ -n "$HOST_IP" ] || { echo "host.docker.internal has no IPv4 address from the kind node" >&2; exit 5; }
+sed "s/host.docker.internal/$HOST_IP/" "$HERE/certify/otel-collector.yaml" | kc apply -f - >/dev/null
 kc -n aiplane-otel rollout status deploy/otel-collector --timeout=120s
 secret $NS aiplane-owner-db "url=$(dsn aiplane_owner $DB)"
 secret $NS aiplane-retrieval-db "url=$(dsn aiplane_retrieval $DB)"

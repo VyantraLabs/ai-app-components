@@ -47,6 +47,9 @@ spec:
   template:
     metadata: {labels: {app: otel-collector}}
     spec:
+      # The kind pod network (192.168.0.0/16) contains Docker Desktop's host address (192.168.65.254): a pod cannot reach the host, a node can.
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: collector
           image: otel/opentelemetry-collector:0.167.0

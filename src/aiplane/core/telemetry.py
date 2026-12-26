@@ -11,6 +11,7 @@ Trace propagation works without the OTel SDK (the API's non-recording spans stil
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import logging
 import re
@@ -111,6 +112,8 @@ class AuditEventSink(Protocol):
 
 class LogSink:
     async def record(self, event: AuditEvent) -> None:
+        correlation.tenant.set(event.tenant_id)   # the drain task's context, not the request's: the log envelope names the event's own ids
+        correlation.current.set(event.correlation_id)
         audit_log.info(event.model_dump_json())
 
 
@@ -152,7 +155,8 @@ class AuditEmitter:
     def _ensure_task(self) -> None:
         if self._task is None:
             try:
-                self._task = asyncio.get_running_loop().create_task(self._drain())
+                # an empty context: a task copies its creator's, which would label every later event with the first request's tenant and trace
+                self._task = asyncio.get_running_loop().create_task(self._drain(), context=contextvars.Context())
             except RuntimeError:
                 pass  # no loop yet: aclose() or the next emit inside a loop starts it
 
