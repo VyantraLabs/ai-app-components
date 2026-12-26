@@ -411,3 +411,15 @@ async def test_unusable_private_key_never_appears_in_errors_or_logs(caplog):
         await broker.access_token(manifest, conn(manifest), IDENT)
     assert idp.posts == [] and err.value.__cause__ is None and err.value.__suppress_context__
     assert "TOPSECRET" not in f"{err.value!r}{caplog.text}"
+
+
+async def test_a_revoked_grant_is_audited(telem):
+    m, c, broker, idp, _store = g_setup()
+    _, q = parse(await get_authorize(broker, m, c))
+    await complete(broker, m, c, q["state"])
+    idp.next = [httpx.Response(400, json={"error": "invalid_grant", "error_description": REFRESH})]
+    with pytest.raises(AuthorizationRequired):
+        await broker.access_token(m, c, IDENT)
+    (e,) = await telem.events("connector.revoked")
+    assert (e.tenant_id, e.user_id, e.target, e.reason) == ("t1", "u1", {"connection_id": "c1"}, "invalid_grant")
+    assert REFRESH not in e.model_dump_json()

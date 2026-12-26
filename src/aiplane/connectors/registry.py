@@ -9,9 +9,12 @@ from __future__ import annotations
 
 from typing import Protocol
 
+from ..core import telemetry
 from .contracts import Connection, ConnectorManifest
 from .errors import ManifestChanged, ManifestNotApproved
 from .manifests import manifest_fingerprint
+
+PLATFORM_TENANT = "__platform__"  # manifests are approved for the whole platform, so their events have no tenant
 
 
 class ConnectionStore(Protocol):
@@ -103,6 +106,10 @@ class ManifestRegistry:
 
     async def approve_and_save(self, manifest: ConnectorManifest, approved_by: str, store: ApprovalStore) -> str:
         await store.save(manifest.name, manifest.version, manifest_fingerprint(manifest), approved_by)
+        telemetry.audit(
+            "connector.approved", tenant_id=PLATFORM_TENANT, user_id=approved_by,
+            target={"connector_id": manifest.name}, attributes={"version": manifest.version},
+        )
         return self.approve(manifest, approved_by)
 
     def approvals(self) -> dict[tuple[str, str], str]:

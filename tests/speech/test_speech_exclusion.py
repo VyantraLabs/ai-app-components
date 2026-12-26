@@ -441,3 +441,22 @@ async def test_an_interim_overtaken_by_another_process_is_retracted_after_it(fai
     last = pub.messages[-1]
     assert [m.type for m in pub.messages][-2:] == ["caption.interim", "caption.retracted"]
     assert last.payload == {"start_ms": 100, "end_ms": 900}
+
+
+async def test_a_late_span_is_audited_with_counts_and_no_text(telem):
+    lt, *_ = make()
+    await say(lt, "secret words", 1000, 2000)
+    await lt.exclude("t1", "s1", 1900, 2500, "reply")
+    (span,) = await telem.events("speech.span_excluded")
+    assert (span.tenant_id, span.target, span.outcome, span.attributes) == ("t1", {"session_id": "s1"}, "success", {"segments_affected": 1})
+    (retracted,) = [e for e in telem.sunk if e.action == "speech.segments_retracted"]
+    assert retracted.target == {"session_id": "s1"} and retracted.attributes == {"count": 1}
+    assert "secret" not in span.model_dump_json() + retracted.model_dump_json() and "reply" not in span.model_dump_json()
+
+
+async def test_a_span_that_takes_nothing_back_has_no_retraction_event(telem):
+    lt, *_ = make()
+    await lt.exclude("t1", "s1", 0, 100, "reply")
+    (span,) = await telem.events("speech.span_excluded")
+    assert span.attributes == {"segments_affected": 0}
+    assert [e for e in telem.sunk if e.action == "speech.segments_retracted"] == []

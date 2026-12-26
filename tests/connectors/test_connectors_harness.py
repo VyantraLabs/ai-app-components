@@ -370,3 +370,46 @@ async def test_include_raw_keyword_only():
     res = await h.invoke(ME, "c1", "find", {"q": "x"}, include_raw=True)
     assert res.raw["secret_field"] == "S"
     assert isinstance(h, DefaultConnectorHarness)
+
+
+async def test_call_metrics_use_manifest_names_and_no_ids(telem):
+    h, *_ = build(manifest(), ok)
+    await h.invoke(ME, "c1", "find", {"q": "x"})
+    with pytest.raises(ConnectorDenied):
+        await h.invoke(ME, "c1", "drop table users", {})  # a caller-chosen name is not a manifest name
+    with pytest.raises(ConnectorDenied):
+        await h.invoke(ME, "nope", "find", {"q": "x"})
+    calls = {(p.attributes["connector"], p.attributes["operation"], p.attributes["outcome"]) for p in telem.points("aiplane.connector.calls")}
+    assert calls == {("demo", "find", "ok"), ("demo", "unknown", "denied"), ("unknown", "unknown", "denied")}
+    assert len(telem.points("aiplane.connector.duration")) == 3
+    assert all(set(p.attributes) == {"connector", "operation"} for p in telem.points("aiplane.connector.duration"))
+
+
+async def test_an_open_circuit_is_its_own_outcome(telem):
+    h, *_ = build(manifest(), lambda r: httpx.Response(503), breaker_threshold=1)
+    with pytest.raises(UpstreamError):
+        await h.invoke(ME, "c1", "find", {"q": "x"})
+    with pytest.raises(CircuitOpen):
+        await h.invoke(ME, "c1", "find", {"q": "x"})
+    assert {p.attributes["outcome"] for p in telem.points("aiplane.connector.calls")} == {"error", "circuit_open"}
+
+
+async def test_completing_authorization_is_audited_with_ids_only(telem):
+    import base64
+    import json
+
+    from connectors_helpers import conn as make_conn
+    from connectors_helpers import m365_manifest
+
+    class Broker(StubBroker):
+        async def complete_authorization(self, manifest, connection, state, code, *, user_id):
+            self.done = (state, code)
+
+    m = m365_manifest().model_copy(deep=True)
+    m.oauth = m.oauth.model_copy(update={"flow": "auth_code"})
+    state = base64.urlsafe_b64encode(json.dumps({"c": "c1", "u": "u1"}).encode()).decode().rstrip("=") + ".sig"
+    h, *_ = build(m, broker=Broker(), connections=[make_conn(m)])
+    await h.complete_authorization(ME, state, "CODE-9")
+    (e,) = await telem.events("connector.authorized")
+    assert (e.tenant_id, e.user_id, e.target, e.outcome) == ("t1", "u1", {"connection_id": "c1"}, "success")
+    assert "CODE-9" not in e.model_dump_json() and state not in e.model_dump_json()

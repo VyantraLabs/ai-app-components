@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Protocol
 
+from ..core import telemetry
 from ..core.events import session_subject
 from ..core.models import Segment
 from ..core.ports import EventBus
@@ -160,6 +161,10 @@ class LiveTranscriber:
         taken = await self.store.exclude_overlapping(
             tenant_id, session_id, start_ms, sys.maxsize if end_ms is None else end_ms
         )
+        target = {"session_id": session_id}
+        telemetry.audit("speech.span_excluded", tenant_id=tenant_id, target=target, attributes={"segments_affected": len(taken)})
+        if taken:
+            telemetry.audit("speech.segments_retracted", tenant_id=tenant_id, target=target, attributes={"count": len(taken)})
         clear_failure = await self._clear_history(tenant_id, session_id) if taken else None
         await self.publish.publish_ephemeral(
             tenant_id, session_id, "captions", "caption.retracted", {"start_ms": start_ms, "end_ms": end_ms}

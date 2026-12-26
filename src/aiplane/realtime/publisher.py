@@ -16,6 +16,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from ..core import telemetry
 from ..core.events import (
     DURABLE_NS,
     EPHEMERAL_NS,
@@ -201,18 +202,23 @@ class BusToRealtimeBridge:
         parts = subject_parts(subject)
         if parts is None or parts[1] != "job":
             return
+        events = telemetry.counter("aiplane.bridge.events")
         if "kind" not in payload:
+            events.add(1, {"outcome": "ignored"})
             return  # other job messages, such as pack.outlined, are not progress events
         try:
             event = JobEvent.model_validate(payload)
         except ValueError:
             log.warning("ignoring malformed job event on %s", subject)
+            events.add(1, {"outcome": "ignored"})
             return
         if encode_id(event.tenant_id) != parts[0]:
             self.dropped_events += 1
+            events.add(1, {"outcome": "ignored"})
             log.warning("dropping a job event whose tenant differs from its subject")
             return
         if not strict and event.kind in self._durable_kinds:
+            events.add(1, {"outcome": "ignored"})
             return  # the durable consumer delivers these
         body = {
             "job_id": event.job_id,
@@ -230,7 +236,9 @@ class BusToRealtimeBridge:
                 await self._publisher.notify_user(event.tenant_id, user_id, f"job.{event.kind}", body, **key)
             except Exception as exc:  # noqa: BLE001 - one user's failure must not stop the rest; no ids in the log
                 self.failed_notifications += 1
+                telemetry.counter("aiplane.realtime.publish_failures").add(1)
                 failure = exc
                 log.warning("could not notify a user for job %s (%s)", event.job_id, type(exc).__name__)
+        events.add(1, {"outcome": "delivered" if failure is None else "failed"})
         if strict and failure is not None:
             raise failure

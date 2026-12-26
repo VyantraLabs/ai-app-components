@@ -36,7 +36,7 @@ from typing import Any
 
 import httpx
 
-from ..core import correlation
+from ..core import correlation, telemetry
 from ..core.events import audit_subject
 from ..core.models import Identity
 from ..core.ports import EventBus
@@ -237,6 +237,10 @@ class DefaultConnectorHarness:
                 raise StateRefused("invalid authorization state")
             await self._broker.complete_authorization(manifest, conn, state, code, user_id=identity.user_id)
             outcome, detail = "ok", "ok"
+            telemetry.audit(
+                "connector.authorized", tenant_id=identity.tenant_id, user_id=identity.user_id,
+                target={"connection_id": connection_id}, attributes={"connector": manifest.name},
+            )
         except Exception as exc:
             outcome, detail = self._classify(exc)
             outcome = "error" if outcome == "timeout" else outcome
@@ -246,6 +250,7 @@ class DefaultConnectorHarness:
             log.error("connector internal error type=%s", type(exc).__name__)
             raise ConnectorError("connector internal error") from None
         finally:
+            seen["operation"] = "authorize"
             await self._record(identity, connection_id, "authorize", seen, args_hash({}), outcome, detail, 0, started)
 
     async def _invoke(
@@ -297,7 +302,7 @@ class DefaultConnectorHarness:
             op = manifest.operation(operation)
         except KeyError:
             raise _Deny("unknown_operation", "unknown operation") from None
-        state["kind"] = op.kind
+        state["kind"], state["operation"] = op.kind, op.name
         validate_args(op, args)
         if op.kind == "action":
             await self._check_confirmation(identity, connection_id, operation, ahash, confirmation)
@@ -537,6 +542,14 @@ class DefaultConnectorHarness:
             connector=state.get("connector", ""), operation=operation, kind=state.get("kind"),
             args_hash=ahash, outcome=outcome, detail=code, result_bytes=size,  # type: ignore[arg-type]
             duration_ms=max(0, int((now - started) * 1000)),
+        )
+        # names come from the manifest; a caller-chosen operation or connection never becomes a label
+        labels = {"connector": state.get("connector") or "unknown"}
+        telemetry.counter("aiplane.connector.calls").add(
+            1, {**labels, "operation": state.get("operation", "unknown"), "outcome": outcome}
+        )
+        telemetry.histogram("aiplane.connector.duration", "s").record(
+            max(0.0, now - started), {**labels, "operation": state.get("operation", "unknown")}
         )
         try:
             await self._audit.record(record)

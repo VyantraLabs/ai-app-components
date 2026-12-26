@@ -25,6 +25,7 @@ from urllib.parse import urlencode
 import httpx
 import jwt
 
+from ..core import telemetry
 from .contracts import (
     AuthorizationRequired,
     Connection,
@@ -225,6 +226,10 @@ class TokenBroker:
         except TokenEndpointError as exc:
             if exc.error == "invalid_grant":
                 await self._secrets.delete(self._refresh_ref(ref, user))
+                telemetry.audit(
+                    "connector.revoked", tenant_id=conn.tenant_id, user_id=user,
+                    target={"connection_id": conn.connection_id}, reason="invalid_grant",
+                )
                 raise AuthorizationRequired(await self._authorize_url(manifest, conn, oauth, user)) from None
             raise
         rotated = body.get("refresh_token")
