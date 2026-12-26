@@ -62,7 +62,10 @@ def test_job_events_arrive_on_the_users_channel_in_the_documented_shape(wire, id
             await prod.emit(tenant, job, "failed", 7, detail={"error": "boom"})
             pubs = await c.take(3)
             await c.close()
-        for pub, (kind, percent, detail) in zip(pubs, [("progress", 40, {"stage": "embed"}), ("completed", 100, {}), ("failed", 7, {"error": "boom"})]):
+        by_kind = {p["data"]["type"]: p for p in pubs}   # no ordering across kinds: progress is core NATS, completed and failed are durable
+        ensure(set(by_kind) == {"job.progress", "job.completed", "job.failed"} and len(pubs) == 3, f"the three kinds did not each arrive once: {[p['data']['type'] for p in pubs]}")
+        for kind, percent, detail in [("progress", 40, {"stage": "embed"}), ("completed", 100, {}), ("failed", 7, {"error": "boom"})]:
+            pub = by_kind[f"job.{kind}"]
             data = pub["data"]
             ensure(set(data) == {"channel", "type", "payload", "ts"}, f"envelope fields are {sorted(data)}")
             ensure(data["channel"] == kit.user_channel(tenant, user) and pub["channel"] == data["channel"], "envelope channel is not the user's channel")
