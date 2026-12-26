@@ -21,6 +21,7 @@ python bench/report.py report        # bench/results/*.json -> bench/REPORT.md  
 | 3 | Fairness | `bench/run.sh fairness` | none stated | tenant `t01` floods the bulk queue, `t02` submits one job at a time, fairness on and off; `k6/3-fairness.js` |
 | 4 | Real-time | `bench/run.sh realtime` | zero durable messages lost | N WebSockets, numbered messages per channel, Centrifugo pod deleted mid-run; `k6/4-realtime.js` |
 | 5 | Chat | `bench/run.sh chat` | none stated | first-token latency at a fixed model delay (gateway stream), chat turns with and without the limiters; `k6/5-chat.js` |
+| 5b | Chat, first token end to end | `bench/run.sh chat-e2e` | none stated | time from the POST to the first `chat.partial` on the asker's Centrifugo channel, next to the gateway's own first token (`E2E_VUS`, default 3, at most 20). Every VU is its own user (VU n is `u<n>` of tenant `t<n>`) and so has its own partial channel; two VUs on one channel interleave their partials and fail the reassembly check (`x_reassembly_failed`). Outside the bench install, name one user per VU in `E2E_CREDENTIALS` (JSON array of `{tenant, user, token, session}`); `k6/5b-chat-e2e.js` |
 | 6 | Parsing pool | `bench/run.sh parsing` | none stated | docs/min/pod for text PDFs and scanned PDFs, memory-limit and time-limit documents; `k6/6-parsing.js` |
 | 7 | Scaling | `bench/run.sh scaling` | none stated | retrieval-api, chat-api, worker-bulk at 1, 2, 4 replicas (as far as the node fits); `k6/7-scaling.js` |
 | | everything | `bench/run.sh all` | | the seven in order, then the report |

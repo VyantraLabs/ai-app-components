@@ -283,7 +283,7 @@ def test_restarting_nats_resumes_delivery_without_duplicates(wire, ids, chaos, c
             await listener.stop()
         got = listener.seqs()
         ensure(not dups(listener), "an event was delivered twice")
-        ensure(got[:3] == PRE, "the events before the restart were lost or reordered")
+        ensure(got[:3] == PRE, f"the events before the restart were lost or reordered: arrived {got[:8]}")
         ensure(got == sorted(got), "events arrived out of order")
         return resumed
     record_property("note", f"delivery resumed {run(go()):.0f}s after NATS was ready")
