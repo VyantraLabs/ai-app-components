@@ -1,4 +1,7 @@
 """Functional contract of the chat API: every route, the answer shape, the model call, the real-time delivery, success and error cases."""
+import threading
+import time
+
 import httpx
 import pytest
 from agents_kit import marker
@@ -65,6 +68,30 @@ def test_the_answer_arrives_over_the_real_time_channel_of_the_asker(chat, alice,
     push = lst.wait_push()
     ensure(push["type"] == "chat.message" and push["payload"]["answer"]["text"] == body["text"], "the pushed answer differs from the HTTP answer or has the wrong type")
     ensure(push["payload"]["user_id"] == cfg.chat.authorised_user and push["payload"]["session_id"] == cfg.chat.session, "the push names another user or session")
+
+
+def test_interim_text_arrives_before_the_response_completes_and_spells_the_answer(chat, alice, cfg, listen):
+    lst = listen(cfg.chat.tenant, cfg.chat.authorised_user, cfg.chat.session)
+    done = {}
+
+    def ask():
+        done["body"] = chat.answer(alice, f"{cfg.chat.question} {marker()}", cfg.chat.session)
+        done["at"] = time.monotonic()
+
+    asking = threading.Thread(target=ask)
+    asking.start()
+    received = lst.wait_partials_done()
+    asking.join(chat.timeout)
+    ensure("body" in done, "the HTTP response did not complete")
+    deltas = [(t, p) for t, p in received if not p["done"]]
+    ensure(not any(p.get("failed") for _, p in received), "the stream was reported failed")
+    if len(deltas) < 3:
+        raise NotCertifiable("the answer streamed in fewer than 3 pieces: raise the gateway's answer length or lower its token rate to show the overlap")
+    ensure(deltas[0][0] < done["at"], "the first interim text arrived only after the HTTP response")
+    ordered = sorted(p["seq"] for _, p in received)
+    ensure(ordered == list(range(len(ordered))) and [p["seq"] for _, p in received] == ordered, "partials are lost, repeated or out of order")
+    ensure("".join(p["text"] for _, p in deltas) == done["body"]["text"], "the pieces do not spell the HTTP answer")
+    ensure(len({p["turn_id"] for _, p in received}) == 1 and received[-1][1]["done"], "the pieces of one turn carry different turn ids or do not end with done")
 
 
 @pytest.mark.parametrize("body", [

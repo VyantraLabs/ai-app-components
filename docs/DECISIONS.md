@@ -910,3 +910,17 @@ Implementation:
 - The stale query runs across tenants. The ledger's SELECT policy also accepts `aiplane.sweep = 'on'`, set only by that query, instead of a second database role.
 - Not covered: `complete_authorization` (the token-endpoint call of the authorisation-code flow) still writes only the `AuditSink` record.
 
+## 2026-12-26 Streaming model client and chat token forwarding (T79)
+
+Status: accepted.
+
+Requirement (the user's words): 'The model client must stream. Fix it test-first so chat-api forwards tokens to Centrifugo as they arrive, then measure first-token latency end to end, not only at the gateway.'
+
+Decision:
+- `core/ports.py` is untouched: the streaming call is `GatewayLLMClient.chat_stream` (and `FakeLLM.chat_stream`), found by `hasattr` in `ModelCaller`. Every call still goes `ContextBuilder` -> `guarded_chat_stream` (same module as `guarded_chat`, same reserve/refund/settle). Callers without `on_delta`, with `response_schema`, or with a client lacking `chat_stream` (genflow, speech, routing, summaries) use the whole-answer path.
+- `core/events.py` is untouched: partials use an ephemeral session channel with the suffix `chat.<user_id>` built by `channel()`. This is the asker's own channel in practice (only that user's subscription token allows it), and not the shared `chat_tokens` suffix. `RealtimeTokenIssuer.allowed_channels` adds it for session members (the one change in authorisation code; tests for member, other member, non-member).
+- `chat.partial` events with `turn_id`, gap-free `seq`, delta `text`, `done` (and `failed`); final answer still on the durable user channel, with `turn_id`. HTTP response of `POST /v1/chat/turns` unchanged; no streaming HTTP mode.
+- Batching: setting `AIPLANE_CHAT_PARTIAL_INTERVAL_S`, default 0.05 s, first delta immediate; one publishing task per turn keeps the order and keeps a slow Centrifugo off the model stream. Partials are best effort: the first failed publish stops them, the turn goes on, the log has the class name.
+- Accepted risk: partials leave before the end-of-turn membership check. Membership is rechecked before the first partial and every 2 s, so a removed member gets at most about 2 s more text of an answer built from their own evidence.
+- Stub: `STUBHOST_ANSWER_TOKENS` sets the default answer length (the header still wins).
+

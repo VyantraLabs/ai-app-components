@@ -4,7 +4,7 @@ Reference for the foundation modules under `src/aiplane/`. Signatures are copied
 
 ## aiplane.core.llm
 - `call_headers(tenant_id: str, feature: str, session_id: str | None = None) -> dict[str, str]`: gateway accounting and routing headers.
-- `GatewayLLMClient(base_url: str, api_key: str | None = None, default_headers: dict[str, str] | None = None, timeout_s: float = 60.0, transport: httpx.AsyncBaseTransport | None = None)`: `LLMClient` for an OpenAI-compatible gateway. Methods: `chat(messages, model, *, max_tokens=1024, response_schema=None, headers=None)`, `embed(texts, model, *, headers=None)`, `aclose()`. HTTP 429 raises `RateLimited`; 400, 401, 403, 404 and 422 raise `NonRetryable`; other error statuses propagate as `httpx.HTTPStatusError`.
+- `GatewayLLMClient(base_url: str, api_key: str | None = None, default_headers: dict[str, str] | None = None, timeout_s: float = 60.0, transport: httpx.AsyncBaseTransport | None = None)`: `LLMClient` for an OpenAI-compatible gateway. Methods: `chat(messages, model, *, max_tokens=1024, response_schema=None, headers=None)`, `chat_stream(messages, model, *, max_tokens=1024, headers=None)` (async generator: text deltas, then one `Usage`; not on the port, see `docs/AGENTS.md`), `embed(texts, model, *, headers=None)`, `aclose()`. HTTP 429 raises `RateLimited`; 400, 401, 403, 404 and 422 raise `NonRetryable`; other error statuses propagate as `httpx.HTTPStatusError`.
 - `FakeLLM(responder: Callable[[list[Message], str, dict | None], str | dict] | None = None, embed_dim: int = 64)`: deterministic `LLMClient` for tests. Records each call in `calls`. `embed` returns hashed, normalised bag-of-words vectors.
 
 ## aiplane.core.bus
