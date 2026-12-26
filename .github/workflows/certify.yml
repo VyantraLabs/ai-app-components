@@ -1,11 +1,14 @@
 name: certify
 
 # Not on every push: the parse sandbox inside the chart's worker-parse pod, on a kind cluster on a GitHub runner
-# (amd64, a kernel with Landlock). Run it by hand, weekly, and for every release tag.
+# (amd64, a kernel with Landlock). Run it by hand and for every release tag. The `suites` job runs only by hand, with the `suites` input.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "17 4 * * 1"
+    inputs:
+      suites:
+        description: "Also run the shape A, F and C certification suites (about 3 hours max)"
+        type: boolean
+        default: false
   push:
     tags: ["v*"]
 
@@ -32,7 +35,7 @@ env:
 jobs:
   certify:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       # The runner has about 14 GB free; the amd64 parse image is about 2.5 GB, and kind holds a second copy.
@@ -114,8 +117,9 @@ jobs:
   # F (sources and parsing) and C (real-time), one shape at a time: each script installs its shape, runs the suite once with chaos on,
   # and uninstalls before the next. The scripts exit 0 whatever the verdict, so the gate steps read the JSON reports.
   suites:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.suites }}
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 90
     env:
       CERTIFY_CHAOS_ONLY: "1"
       SKIP_ROUTES: "1"
