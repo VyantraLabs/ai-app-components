@@ -1,0 +1,390 @@
+{
+ "scenario": "fairness",
+ "scale": "laptop",
+ "started": "2026-12-26T21:46:36Z",
+ "finished": "2026-12-26T21:55:45Z",
+ "variants": {
+  "fairness-off": {
+   "latency_ms": {
+    "p50": 3178,
+    "p95": 3234.4,
+    "p99": 3245.28,
+    "avg": 3184.6,
+    "max": 3248
+   },
+   "operations": 2,
+   "throughput_per_s": 0.06,
+   "errors": 0,
+   "duration_s": 30.9,
+   "derived": {},
+   "k6_exit": "Succeeded",
+   "replicas": "aiplane-bridge=1,aiplane-chat-api=1,aiplane-job-api=1,aiplane-retrieval-api=1,aiplane-worker-bulk=1,aiplane-worker-ingest=1,aiplane-worker-interactive=1,aiplane-worker-parse=1,stubhost=1,",
+   "thresholds": {},
+   "extra_trends": {
+    "bench_flood_total_ms": {
+     "avg": 12021,
+     "max": 12021,
+     "p(50)": 12021,
+     "p(95)": 12021,
+     "p(99)": 12021
+    }
+   }
+  },
+  "fairness-on": {
+   "latency_ms": {
+    "p50": 3146,
+    "p95": 3308.2,
+    "p99": 3339.24,
+    "avg": 3183,
+    "max": 3347
+   },
+   "operations": 2,
+   "throughput_per_s": 0.01,
+   "errors": 0,
+   "duration_s": 277.7,
+   "derived": {},
+   "k6_exit": "Succeeded",
+   "replicas": "aiplane-bridge=1,aiplane-chat-api=1,aiplane-job-api=1,aiplane-retrieval-api=1,aiplane-worker-bulk=1,aiplane-worker-ingest=1,aiplane-worker-interactive=1,aiplane-worker-parse=1,stubhost=1,",
+   "thresholds": {},
+   "extra_trends": {
+    "bench_flood_total_ms": {
+     "p(50)": 277719,
+     "p(95)": 277719,
+     "p(99)": 277719,
+     "avg": 277719,
+     "max": 277719
+    }
+   }
+  }
+ },
+ "pods": {
+  "aiplane-deps/centrifugo-d8f4db9cf-9rv2c": {
+   "cpu_m_avg": 8.8,
+   "cpu_m_max": 34.0,
+   "mem_mi_avg": 56.6,
+   "mem_mi_max": 59.0,
+   "samples": 106
+  },
+  "aiplane-deps/minio-7fbbd947fc-gxm7d": {
+   "cpu_m_avg": 4.3,
+   "cpu_m_max": 15.0,
+   "mem_mi_avg": 90.6,
+   "mem_mi_max": 91.0,
+   "samples": 106
+  },
+  "aiplane-deps/nats-0": {
+   "cpu_m_avg": 6.2,
+   "cpu_m_max": 12.0,
+   "mem_mi_avg": 21.3,
+   "mem_mi_max": 23.0,
+   "samples": 106
+  },
+  "aiplane-deps/postgres-0": {
+   "cpu_m_avg": 57.4,
+   "cpu_m_max": 212.0,
+   "mem_mi_avg": 680.7,
+   "mem_mi_max": 697.0,
+   "samples": 106
+  },
+  "aiplane-deps/redis-66879c9f4-fkkp2": {
+   "cpu_m_avg": 10.0,
+   "cpu_m_max": 19.0,
+   "mem_mi_avg": 4.1,
+   "mem_mi_max": 5.0,
+   "samples": 106
+  },
+  "aiplane-deps/temporal-5596bbf748-pttdj": {
+   "cpu_m_avg": 89.6,
+   "cpu_m_max": 156.0,
+   "mem_mi_avg": 153.1,
+   "mem_mi_max": 170.0,
+   "samples": 69
+  },
+  "aiplane-deps/temporal-76f96d7fdc-tn9s2": {
+   "cpu_m_avg": 74.0,
+   "cpu_m_max": 74.0,
+   "mem_mi_avg": 96.0,
+   "mem_mi_max": 96.0,
+   "samples": 1
+  },
+  "aiplane-deps/temporal-7b4b97db46-jmnq7": {
+   "cpu_m_avg": 47.0,
+   "cpu_m_max": 47.0,
+   "mem_mi_avg": 246.0,
+   "mem_mi_max": 246.0,
+   "samples": 1
+  },
+  "aiplane-deps/temporal-97c645cc4-svwqt": {
+   "cpu_m_avg": 122.2,
+   "cpu_m_max": 411.0,
+   "mem_mi_avg": 110.0,
+   "mem_mi_max": 137.0,
+   "samples": 24
+  },
+  "aiplane-deps/valkey-bcf8fc4b-4xcxd": {
+   "cpu_m_avg": 9.7,
+   "cpu_m_max": 25.0,
+   "mem_mi_avg": 7.7,
+   "mem_mi_max": 8.0,
+   "samples": 106
+  },
+  "aiplane/aiplane-bridge-5b4fb6db6-4l42s": {
+   "cpu_m_avg": 154.0,
+   "cpu_m_max": 154.0,
+   "mem_mi_avg": 61.0,
+   "mem_mi_max": 61.0,
+   "samples": 1
+  },
+  "aiplane/aiplane-bridge-5b4fb6db6-6jqn6": {
+   "cpu_m_avg": 4.0,
+   "cpu_m_max": 7.0,
+   "mem_mi_avg": 63.0,
+   "mem_mi_max": 63.0,
+   "samples": 83
+  },
+  "aiplane/aiplane-bridge-79867bd55d-85rv7": {
+   "cpu_m_avg": 14.0,
+   "cpu_m_max": 64.0,
+   "mem_mi_avg": 59.6,
+   "mem_mi_max": 60.0,
+   "samples": 27
+  },
+  "aiplane/aiplane-chat-api-69f996847c-lx997": {
+   "cpu_m_avg": 292.0,
+   "cpu_m_max": 292.0,
+   "mem_mi_avg": 143.0,
+   "mem_mi_max": 143.0,
+   "samples": 1
+  },
+  "aiplane/aiplane-chat-api-69f996847c-zjvss": {
+   "cpu_m_avg": 5.7,
+   "cpu_m_max": 15.0,
+   "mem_mi_avg": 137.0,
+   "mem_mi_max": 137.0,
+   "samples": 79
+  },
+  "aiplane/aiplane-chat-api-6d96685fd9-fcjck": {
+   "cpu_m_avg": 26.6,
+   "cpu_m_max": 172.0,
+   "mem_mi_avg": 156.0,
+   "mem_mi_max": 156.0,
+   "samples": 26
+  },
+  "aiplane/aiplane-job-api-57b4f6ff9-7gtxv": {
+   "cpu_m_avg": 10.9,
+   "cpu_m_max": 25.0,
+   "mem_mi_avg": 101.3,
+   "mem_mi_max": 105.0,
+   "samples": 80
+  },
+  "aiplane/aiplane-job-api-57b4f6ff9-pwm8q": {
+   "cpu_m_avg": 7.4,
+   "cpu_m_max": 24.0,
+   "mem_mi_avg": 101.8,
+   "mem_mi_max": 103.0,
+   "samples": 36
+  },
+  "aiplane/aiplane-job-api-57b4f6ff9-q5lpg": {
+   "cpu_m_avg": 323.0,
+   "cpu_m_max": 323.0,
+   "mem_mi_avg": 91.0,
+   "mem_mi_max": 91.0,
+   "samples": 1
+  },
+  "aiplane/aiplane-job-api-76f44cd88c-prdfh": {
+   "cpu_m_avg": 37.5,
+   "cpu_m_max": 236.0,
+   "mem_mi_avg": 101.4,
+   "mem_mi_max": 105.0,
+   "samples": 27
+  },
+  "aiplane/aiplane-retrieval-api-68b885ff79-twlvf": {
+   "cpu_m_avg": 37.0,
+   "cpu_m_max": 271.0,
+   "mem_mi_avg": 65.2,
+   "mem_mi_max": 67.0,
+   "samples": 26
+  },
+  "aiplane/aiplane-retrieval-api-74b9b7df47-jtvsv": {
+   "cpu_m_avg": 176.0,
+   "cpu_m_max": 176.0,
+   "mem_mi_avg": 54.0,
+   "mem_mi_max": 54.0,
+   "samples": 1
+  },
+  "aiplane/aiplane-retrieval-api-74b9b7df47-skdhc": {
+   "cpu_m_avg": 5.7,
+   "cpu_m_max": 12.0,
+   "mem_mi_avg": 54.0,
+   "mem_mi_max": 54.0,
+   "samples": 79
+  },
+  "aiplane/aiplane-worker-bulk-55d55f8bbc-4lz94": {
+   "cpu_m_avg": 8.3,
+   "cpu_m_max": 16.0,
+   "mem_mi_avg": 211.3,
+   "mem_mi_max": 212.0,
+   "samples": 6
+  },
+  "aiplane/aiplane-worker-bulk-5d647cf974-pqrlk": {
+   "cpu_m_avg": 101.1,
+   "cpu_m_max": 498.0,
+   "mem_mi_avg": 177.8,
+   "mem_mi_max": 210.0,
+   "samples": 24
+  },
+  "aiplane/aiplane-worker-bulk-747678b77d-8m5lv": {
+   "cpu_m_avg": 494.0,
+   "cpu_m_max": 494.0,
+   "mem_mi_avg": 105.0,
+   "mem_mi_max": 105.0,
+   "samples": 1
+  },
+  "aiplane/aiplane-worker-bulk-76b5d977b-pw7bm": {
+   "cpu_m_avg": 635.0,
+   "cpu_m_max": 635.0,
+   "mem_mi_avg": 126.0,
+   "mem_mi_max": 126.0,
+   "samples": 3
+  },
+  "aiplane/aiplane-worker-bulk-7f54d56f56-59hqw": {
+   "cpu_m_avg": 43.2,
+   "cpu_m_max": 414.0,
+   "mem_mi_avg": 202.5,
+   "mem_mi_max": 212.0,
+   "samples": 72
+  },
+  "aiplane/aiplane-worker-ingest-5d65cd6b4d-d9zcq": {
+   "cpu_m_avg": 534.0,
+   "cpu_m_max": 534.0,
+   "mem_mi_avg": 127.0,
+   "mem_mi_max": 127.0,
+   "samples": 1
+  },
+  "aiplane/aiplane-worker-ingest-685c4695b5-84zjg": {
+   "cpu_m_avg": 572.0,
+   "cpu_m_max": 572.0,
+   "mem_mi_avg": 122.0,
+   "mem_mi_max": 122.0,
+   "samples": 3
+  },
+  "aiplane/aiplane-worker-ingest-76d5bbc8c7-z47wk": {
+   "cpu_m_avg": 21.7,
+   "cpu_m_max": 413.0,
+   "mem_mi_avg": 137.1,
+   "mem_mi_max": 143.0,
+   "samples": 72
+  },
+  "aiplane/aiplane-worker-ingest-7f78b48486-ck56h": {
+   "cpu_m_avg": 3.0,
+   "cpu_m_max": 3.0,
+   "mem_mi_avg": 135.0,
+   "mem_mi_max": 135.0,
+   "samples": 6
+  },
+  "aiplane/aiplane-worker-ingest-b8d8ccdb8-xr8kw": {
+   "cpu_m_avg": 65.1,
+   "cpu_m_max": 488.0,
+   "mem_mi_avg": 125.0,
+   "mem_mi_max": 125.0,
+   "samples": 24
+  },
+  "aiplane/aiplane-worker-interactive-595f9d54b5-lzmvc": {
+   "cpu_m_avg": 76.4,
+   "cpu_m_max": 569.0,
+   "mem_mi_avg": 124.9,
+   "mem_mi_max": 128.0,
+   "samples": 24
+  },
+  "aiplane/aiplane-worker-interactive-5bf9b885dd-v79fh": {
+   "cpu_m_avg": 5.7,
+   "cpu_m_max": 7.0,
+   "mem_mi_avg": 129.3,
+   "mem_mi_max": 130.0,
+   "samples": 6
+  },
+  "aiplane/aiplane-worker-interactive-5fb79ff69f-fgq2w": {
+   "cpu_m_avg": 22.3,
+   "cpu_m_max": 418.0,
+   "mem_mi_avg": 127.2,
+   "mem_mi_max": 129.0,
+   "samples": 72
+  },
+  "aiplane/aiplane-worker-interactive-6d48fddf57-9plb6": {
+   "cpu_m_avg": 506.0,
+   "cpu_m_max": 506.0,
+   "mem_mi_avg": 102.0,
+   "mem_mi_max": 102.0,
+   "samples": 1
+  },
+  "aiplane/aiplane-worker-interactive-7f677d5cc9-9b8m5": {
+   "cpu_m_avg": 620.0,
+   "cpu_m_max": 620.0,
+   "mem_mi_avg": 117.0,
+   "mem_mi_max": 117.0,
+   "samples": 3
+  },
+  "aiplane/aiplane-worker-parse-694f976b5d-2qgxj": {
+   "cpu_m_avg": 70.5,
+   "cpu_m_max": 562.0,
+   "mem_mi_avg": 151.7,
+   "mem_mi_max": 152.0,
+   "samples": 26
+  },
+  "aiplane/aiplane-worker-parse-879d779b6-8fzfl": {
+   "cpu_m_avg": 616.0,
+   "cpu_m_max": 616.0,
+   "mem_mi_avg": 122.0,
+   "mem_mi_max": 122.0,
+   "samples": 1
+  },
+  "aiplane/aiplane-worker-parse-879d779b6-hl6wx": {
+   "cpu_m_avg": 4.1,
+   "cpu_m_max": 7.0,
+   "mem_mi_avg": 190.5,
+   "mem_mi_max": 208.0,
+   "samples": 80
+  },
+  "aiplane/bench-k6": {
+   "cpu_m_avg": 11.8,
+   "cpu_m_max": 22.0,
+   "mem_mi_avg": 25.7,
+   "mem_mi_max": 48.0,
+   "samples": 55
+  },
+  "aiplane/stubhost-554fdbc495-9gv22": {
+   "cpu_m_avg": 26.5,
+   "cpu_m_max": 27.0,
+   "mem_mi_avg": 12.0,
+   "mem_mi_max": 12.0,
+   "samples": 4
+  },
+  "aiplane/stubhost-554fdbc495-mmvqf": {
+   "cpu_m_avg": 3.3,
+   "cpu_m_max": 4.0,
+   "mem_mi_avg": 15.0,
+   "mem_mi_max": 15.0,
+   "samples": 7
+  },
+  "aiplane/stubhost-5c98589fb5-d2klp": {
+   "cpu_m_avg": 4.3,
+   "cpu_m_max": 13.0,
+   "mem_mi_avg": 24.7,
+   "mem_mi_max": 26.0,
+   "samples": 102
+  }
+ },
+ "notes": {
+  "k6_exit_fairness-on": "Succeeded",
+  "k6_exit_fairness-off": "Succeeded"
+ },
+ "environment": {
+  "host": "Darwin arm64",
+  "python": "3.11.18",
+  "docker_memory_gb": 7.7,
+  "docker_cpus": "8",
+  "k6": "k6 v2.4.0 (commit/devel, go1.27.4, darwin/arm64)",
+  "kubernetes": "v1.37.0",
+  "helm_release": "[{\"name\":\"aiplane\",\"namespace\":\"aiplane\",\"revision\":\"10\",\"updated\":\"2026-12-27 01:55:08.85405 +0400 +04\",\"status\":\"deployed\",\"chart\":\"aiplane-0.1.0\",\"app_version\":\"0.1.0\"}]"
+ }
+}

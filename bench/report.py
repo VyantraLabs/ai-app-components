@@ -20,13 +20,15 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ORDER = ["retrieval", "jobs", "fairness", "realtime", "chat", "parsing", "scaling"]
+ORDER = ["retrieval", "jobs", "fairness", "realtime", "chat", "chat-e2e", "parsing", "scaling", "stub"]
 TITLES = {
     "retrieval": "1. Retrieval latency against corpus size and concurrency",
     "jobs": "2. Jobs: submit latency, one 200-page document, a 20-document upload, worker-kill recovery",
     "fairness": "3. Fairness: one tenant floods the bulk queue, another submits",
     "realtime": "4. Real-time: WebSocket fan-out, reconnect storm, no durable message lost",
     "chat": "5. Chat: first-token latency and throughput against the limiters",
+    "chat-e2e": "5b. Chat: first token end to end (asker's Centrifugo channel) against the gateway's own first token",
+    "stub": "8. Stub host alone: verify + principal + embedding, the stub's share of a search",
     "parsing": "6. Parsing pool: documents per minute per pod, behaviour at the limits",
     "scaling": "7. Scaling: retrieval, chat and workers at 1, 2, 4 replicas",
 }
@@ -36,6 +38,8 @@ CANNOT = {
     "fairness": "That the same settings protect tenants on a real Temporal cluster with many workers; here one worker pod and one Temporal pod decide the order.",
     "realtime": "Connection limits of Centrifugo behind a real load balancer, TLS cost, mobile networks. The publisher bypasses the bridge and NATS. k6 runs next to Centrifugo, so network latency is near zero.",
     "chat": "First-token latency of a real model: the stub sets it. aiplane's model client does not stream, so chat-api answers whole; the first token is measured at the gateway only.",
+    "chat-e2e": "First-token latency of a real model. Known: the end-to-end first token is about 2 to 3 times the model delay because of the router call (T84, unfixed).",
+    "stub": "Anything about aiplane: this is the fake host only. It bounds how much of scenario 1 is the stub.",
     "parsing": "OCR speed on production CPUs or amd64, Landlock (this kernel has none, only seccomp ran), and memory behaviour of real scans.",
     "scaling": "Linear scaling: replicas share one 8 GB VM and the same CPUs, so a flat or falling curve may be the laptop, not the code.",
 }
@@ -47,6 +51,18 @@ FAKED = [
     "Load generator: k6 in a pod of the same cluster, so Service load balancing is real and the network is the node's.",
     "Real-time publishing goes through the Centrifugo HTTP API (k6 cannot speak NATS), so the bridge is not on the measured path.",
 ]
+NOT_RUN = {  # scenario -> why it has no result in the last full run (kept in the report instead of "no result yet")
+    "realtime": "PENDING DECISION. Not run: it depends on a user decision about how the bridge replicas are deployed. The runner (`bench/run.sh realtime`, `bench/k6/4-realtime.js`) is ready and unchanged.",
+    "parsing": "NOT RUN: disk. The parse image (2.4 GB) needs 16 GB free to build and the host had 9 GB. The node holds an image from 2026-12-24 that predates the current main; it was used by the jobs scenario only, and is not a valid subject for a memory measurement of the current code.",
+    "scaling": "NOT RUN: disk. Started, then stopped by hand when free host disk fell under the 5 GB floor (it fell from 8.6 GB to 2.9 GB during the jobs, fairness and scaling runs; cause not identified). No replica step produced a result.",
+}
+NOTES = {  # facts read from the job states and logs of the 2026-12-26 run, printed under the scenario's table
+    "jobs": "FAILED variants: `doc200` and `bulk20` ended in job state `failed`: every item (`pdf-200`, `pdf-10` to `pdf-29`) with `ParseLimitExceeded: parsing needed more than 1073741824 bytes of memory` (`config.parseMemoryMib` 1024 in `values-laptop.yaml`; the parse pod peaked at 936 MiB). The latency shown is the time to that failed end state, not a processing time. Parse ran on the parse image of 2026-12-24 (see Setup). Not fixed. `recovery`: the job completed after the bulk worker was deleted with grace 0; 377.8 s from the kill to completion (the model call lasts 60 s, the heartbeat timeout is 15 s).",
+    "fairness": "Read with care: with fairness off the 40-job flood finished in 12 s, before the small tenant started (at 15 s), so that run had no contention and the two medians are not a comparison. With fairness on (cap 4 per tenant) the flood took 278 s and the small tenant still finished each job in about its unloaded time (3.1 s). `ops/s` here counts k6 iterations (2), not jobs.",
+    "chat": "`turn-gateway-429`: 375 of 501 turns failed (the gateway answers 429 and the turn is not retried; the threshold `bench_failed < 5%` crossed, as expected for a limiter test). `turn-aiplane-limit`: no errors, p99 14.7 s against p95 3.3 s. Each turn costs 3.1 to 3.4 s for a 1 s model delay (T84).",
+    "chat-e2e": "3 VUs (users `u1` to `u3` of tenants `t1` to `t3`), 40 tokens, model delay 1 s on chat completions only. First token on the asker's channel: p50 2249 ms, p95 2410 ms. Gateway's own first token: p50 1002 ms. Overhead p50 1246 ms. Last delta p50 3060 ms.",
+    "retrieval": "`failed` k6 exits are crossed thresholds (p95 > 500 ms), not errors: no request failed. The HPA scaled retrieval-api to 3 pods during the runs.",
+}
 TARGETS = {  # scenario -> (text, variant filter, check over a variant)
     "retrieval": ("p95 < 500 ms", lambda name: True, lambda v: (v["latency_ms"]["p95"] or 1e9) < 500),
     "jobs": ("submit p95 < 300 ms", lambda name: name == "submit", lambda v: (v["latency_ms"]["p95"] or 1e9) < 300),
@@ -177,7 +193,7 @@ def busiest(pods: dict) -> str:
 def section(scenario: str, result: dict | None) -> list[str]:
     lines = [f"## {TITLES[scenario]}", ""]
     if result is None:
-        return lines + [f"No result yet: `bench/run.sh {scenario}`.", "", f"Cannot be concluded from a laptop: {CANNOT[scenario]}", ""]
+        return lines + [NOT_RUN.get(scenario) or f"No result yet: `bench/run.sh {scenario}`.", "", f"Cannot be concluded from a laptop: {CANNOT[scenario]}", ""]
     target = TARGETS.get(scenario)
     lines += [f"Scale `{result['scale']}`, run {result['started']} to {result['finished']}. Target: {target[0] if target else 'none stated (measured only)'}.", "",
               "| variant | p50 ms | p95 ms | p99 ms | ops/s | errors | details | target |", "| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |"]
@@ -186,14 +202,21 @@ def section(scenario: str, result: dict | None) -> list[str]:
         details = ", ".join(f"{k.replace('_', ' ')} {_fmt(x, 1) if isinstance(x, float) else x}" for k, x in v["derived"].items() if x is not None)
         lines.append(f"| {name} | {_fmt(v['latency_ms']['p50'])} | {_fmt(v['latency_ms']['p95'])} | {_fmt(v['latency_ms']['p99'])} | "
                      f"{_fmt(v['throughput_per_s'], 2)} | {v['errors']} | {details or '-'} | {verdict} |")
-    lines += ["", "CPU and memory per pod over the whole scenario (`kubectl top`, every 5 s; k6 pod excluded from the bottleneck line):", "",
+    lines += ["", "CPU and memory per workload over the whole scenario (`kubectl top`, every 5 s; the highest value of any pod of the workload, the average column is the highest per-pod average; k6 pod excluded from the bottleneck line):", "",
               "| pod | CPU avg m | CPU peak m | memory avg MiB | memory peak MiB |", "| --- | ---: | ---: | ---: | ---: |"]
+    grouped: dict[str, dict] = {}  # pods are replaced by the baseline restores between variants: one row per workload, highest value of any of its pods
+    for pod, u in result["pods"].items():
+        g = grouped.setdefault(re.sub(r"-[a-z0-9]{6,10}-[a-z0-9]{5}$", "", pod), {"cpu_m_avg": 0, "cpu_m_max": 0, "mem_mi_avg": 0, "mem_mi_max": 0})
+        for k in g:
+            g[k] = max(g[k], u[k])
     lines += [f"| {pod} | {u['cpu_m_avg']:.0f} | {u['cpu_m_max']:.0f} | {u['mem_mi_avg']:.0f} | {u['mem_mi_max']:.0f} |"
-              for pod, u in result["pods"].items() if u["cpu_m_max"] >= 20 or u["mem_mi_max"] >= 300]
+              for pod, u in grouped.items() if u["cpu_m_max"] >= 20 or u["mem_mi_max"] >= 300]
     lines += ["", f"Bottleneck evidence: {busiest(result['pods'])}. Naming the bottleneck is a reading of this table and the variant rows, not computed.", ""]
     if scenario == "fairness" and {"fairness-on", "fairness-off"} <= set(result["variants"]):
         on, off = (result["variants"][k]["latency_ms"]["p50"] for k in ("fairness-on", "fairness-off"))
         lines += [f"Small tenant, median delay: {_fmt(on)} ms with fairness on, {_fmt(off)} ms with it off ({_fmt(off / on, 1) if on else '-'}x).", ""]
+    if scenario in NOTES:
+        lines += [NOTES[scenario], ""]
     lines += [f"Cannot be concluded from a laptop: {CANNOT[scenario]}", ""]
     return lines
 
@@ -205,8 +228,9 @@ def render(results: dict[str, dict]) -> str:
     banner = (f"> **Laptop scale.** The Docker VM has {amount} of memory (a full-scale run wants 12 GB or more), so the corpus, connection counts, "
               "replica counts and load are scaled down (`BENCH_SCALE=laptop`, `bench/README.md`) until no pod is evicted. "
               "Read every number as a property of this setup, not as capacity of the product.")
-    out = ["# aiplane benchmark report", "", banner, "",
-           "## Hardware and versions", "", *([f"- {k.replace('_', ' ')}: {v}" for k, v in env.items() if k != "helm_release" and v is not None] or ["No run yet."]), ""]
+    header = HERE / "report-header.md"
+    out = ["# aiplane benchmark report", "", *([header.read_text().rstrip(), ""] if header.exists() else []), banner, "",
+           "## Hardware and versions", "", *([f"- {'k6 on the host (not used; k6 ran in a pod)' if k == 'k6' else k.replace('_', ' ')}: {v}" for k, v in env.items() if k != "helm_release" and v is not None] or ["No run yet."]), ""]
     release = env.get("helm_release")
     if release:
         out += [f"- helm release: `{release}`", ""]
@@ -215,7 +239,7 @@ def render(results: dict[str, dict]) -> str:
     for name in ORDER:
         target, result = TARGETS.get(name), results.get(name)
         if result is None:
-            verdict = "no result"
+            verdict = "pending decision" if name == "realtime" else "not run: disk" if name in ("parsing", "scaling") else "no result"
         elif target is None:
             verdict = "measured, no target stated"
         else:

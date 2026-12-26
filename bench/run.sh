@@ -130,7 +130,7 @@ restore_baseline() {
   DIRTY=""
   kc -n aiplane-deps create configmap temporal-dynamicconfig --from-file=dynamicconfig.yaml="$REPO/deploy/temporal/dynamicconfig.yaml" --dry-run=client -o yaml | kc apply -f - >/dev/null
   kc -n aiplane-deps rollout restart deploy/temporal >/dev/null
-  kc -n $NS set env deploy/stubhost STUBHOST_GATEWAY_DELAY_S=0 STUBHOST_TPM- >/dev/null
+  kc -n $NS set env deploy/stubhost STUBHOST_GATEWAY_DELAY_S=0 STUBHOST_TPM- STUBHOST_GATEWAY_DELAY_CHAT_ONLY- STUBHOST_ANSWER_TOKENS- >/dev/null
   helm_apply
   kc -n aiplane-deps rollout status deploy/temporal --timeout=300s >/dev/null
 }
@@ -142,6 +142,14 @@ wait_idle() {   # the workers have finished what earlier runs queued: summed wor
     [ "$quiet" -ge 3 ] && return 0; sleep 10
   done
   echo "workers did not go idle within 20 minutes; continuing" >&2
+}
+
+check_clean() {   # no leftover work: workers idle, no running workflow in Temporal (its own schedules and the two sweep workflows excepted), every pod of the release Ready, baseline stub settings
+  wait_idle
+  local running; running=$(kc -n aiplane-deps exec postgres-0 -- psql -U aiplane -d temporal_visibility -Atc "select count(*) from executions_visibility where status=1 and workflow_type_name not like 'temporal-sys-%' and workflow_type_name <> 'SourceSweepWorkflow'" 2>/dev/null || echo "?")
+  local notready; notready=$(kc -n $NS get pods --no-headers | awk '{split($2, r, "/")} $1 !~ /^bench-k6/ && $3 != "Completed" && r[1] != r[2]' | wc -l | tr -d ' ')
+  echo "-- clean check before $1: running workflows=$running, pods not ready=$notready"
+  [ "$running" = 0 ] && [ "$notready" = 0 ] || return 1
 }
 
 # ---- corpus
@@ -263,7 +271,7 @@ scn_chat() {
   stub_env STUBHOST_TPM-
   restore_baseline
 }
-scn_chat-e2e() { [ "${E2E_VUS:-3}" -le 20 ] || { echo "E2E_VUS above 20: a bench tenant has 20 users and every VU needs its own" >&2; return 1; }; stub_env STUBHOST_GATEWAY_DELAY_S=$MODEL_DELAY_S STUBHOST_ANSWER_TOKENS=${E2E_TOKENS:-40}; set_rate_limit 100000000; k6run e2e 5b-chat-e2e.js VUS=${E2E_VUS:-3} MODEL_DELAY_S=$MODEL_DELAY_S TOKENS=${E2E_TOKENS:-40}; stub_env STUBHOST_ANSWER_TOKENS-; restore_baseline; }   # first token end to end vs the gateway's own: bench/k6/5b-chat-e2e.js; VU n is user u<n> of tenant t<n>, so its own partial channel
+scn_chat-e2e() { [ "${E2E_VUS:-3}" -le 20 ] || { echo "E2E_VUS above 20: a bench tenant has 20 users and every VU needs its own" >&2; return 1; }; stub_env STUBHOST_GATEWAY_DELAY_S=$MODEL_DELAY_S STUBHOST_GATEWAY_DELAY_CHAT_ONLY=1 STUBHOST_ANSWER_TOKENS=${E2E_TOKENS:-40}; DIRTY=1; set_rate_limit 100000000; k6run e2e 5b-chat-e2e.js VUS=${E2E_VUS:-3} MODEL_DELAY_S=$MODEL_DELAY_S TOKENS=${E2E_TOKENS:-40}; stub_env STUBHOST_ANSWER_TOKENS- STUBHOST_GATEWAY_DELAY_CHAT_ONLY-; restore_baseline; }   # first token end to end vs the gateway's own: bench/k6/5b-chat-e2e.js; VU n is user u<n> of tenant t<n>, so its own partial channel
 scn_parsing() {
   note parse_replicas "$(kc -n $NS get deploy $RELEASE-worker-parse -o jsonpath='{.spec.replicas}')"
   k6run text 6-parsing.js PART=text DOCS=$PARSE_TEXT_DOCS PAGES=$PARSE_TEXT_PAGES
@@ -274,6 +282,9 @@ scn_parsing() {
   note parse_pod_after_memory "$(restarts)"
   k6run time 6-parsing.js PART=time PAGES=$PARSE_TIME_PAGES
   note parse_pod_after_time "$(restarts)"
+}
+scn_stub() {   # the stub host alone: its share of a search (verify + principal + embedding); compare with retrieval
+  k6run stub 8-stub.js VUS=$(echo "$RETR_VUS" | awk '{print $NF}')
 }
 scn_scaling() {
   seed "$(largest_step)"
@@ -307,7 +318,9 @@ take_lock
 case "$cmd" in
   install) install ;;
   seed) installed; seed "$(largest_step)" verify ;;
-  retrieval|jobs|fairness|realtime|chat|chat-e2e|parsing|scaling) installed; ensure_metrics_server >/dev/null; run_scenario "$cmd" ;;
+  seq) installed; ensure_metrics_server >/dev/null; shift   # several scenarios under one lock; the state is checked clean before each
+       for s in "$@"; do check_clean "$s" || { echo "scenario $s: NOT RUN (state not clean)"; continue; }; run_scenario "$s" || echo "scenario $s: FAILED (see above)"; done ;;
+  retrieval|jobs|fairness|realtime|chat|chat-e2e|parsing|scaling|stub) installed; ensure_metrics_server >/dev/null; run_scenario "$cmd" ;;
   all) installed; ensure_metrics_server >/dev/null
        for s in retrieval jobs fairness realtime chat parsing scaling; do run_scenario $s || echo "scenario $s: NOT RUN (see above)"; done
        "$PY" "$BENCH/report.py" report ;;
