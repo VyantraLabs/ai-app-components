@@ -25,3 +25,23 @@ def test_another_tenants_audit_consumer_receives_nothing_of_this_tenants_actions
     ensure(all(e["tenant_id"] == b for e in seen[b]), "tenant B's consumer received an event of another tenant")
     ensure(not any(e["correlation_id"] == cid_a for e in seen[b]) and not any(e["correlation_id"] == cid_b for e in seen[a]),
            "a tenant's consumer received an event caused by the other tenant's request")
+
+
+def test_another_tenants_logs_and_telemetry_carry_nothing_of_this_tenants_requests(hooked, cfg, api, alice, carol, chaos, otlp, otlp_wait_s):
+    a, b = cfg.chat.tenant, cfg.chat.other_tenant
+    cid_a, trace_a, h_a = new_ids()
+    cid_b, trace_b, h_b = new_ids()
+    ensure(api.turn(alice, "zq-iso-log-a", cfg.chat.other_tenant_session, h_a).status_code == 403, "tenant A's denied turn did not answer 403")
+    ensure(api.turn(carol, "zq-iso-log-b", cfg.chat.session, h_b).status_code == 403, "tenant B's denied turn did not answer 403")
+    logs = chaos.logs(cfg.options.get("log_target", "chat")).splitlines()
+    mine = {cid: [line for line in logs if cid in line] for cid in (cid_a, cid_b)}
+    ensure(mine[cid_a] and mine[cid_b], "positive control: a tenant's request left no log line carrying its correlation id")
+    a_values = [a, cfg.chat.authorised_user, alice, "zq-iso-log-a"]
+    b_values = [b, cfg.chat.other_user, carol, "zq-iso-log-b"]
+    ensure(not any(v in line for line in mine[cid_b] for v in a_values), "a log line of tenant B's request holds a value of tenant A")
+    ensure(not any(v in line for line in mine[cid_a] for v in b_values), "a log line of tenant A's request holds a value of tenant B")
+    ensure(otlp.wait(lambda: otlp.spans_of(trace_a) and otlp.spans_of(trace_b), otlp_wait_s), "the spans of both requests did not reach the collector")
+    ensure(otlp.wait(lambda: otlp.named("http.server.request.duration"), otlp_wait_s), "no request metric reached the collector")
+    exported = [v for _, attrs in otlp.spans_of(trace_a) + otlp.spans_of(trace_b) for v in attrs.values()]
+    exported += [v for name in ("http.server.request.duration",) for attrs, _ in otlp.named(name) for v in attrs.values()]
+    ensure(not any(str(v) == s for v in exported for s in a_values + b_values), "a span or metric attribute holds a tenant, a user, a token or a request text")

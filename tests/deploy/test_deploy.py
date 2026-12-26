@@ -72,6 +72,13 @@ def test_image_extras_match_the_decision_table():
     assert build_lines() == expected
 
 
+def test_every_image_carries_the_otel_extra_and_the_apis_the_bus_extra():
+    """DECISIONS 2026-12-26: the chart sets OTEL_EXPORTER_OTLP_ENDPOINT and the audit bus sink for every API pod."""
+    lines = build_lines()
+    assert all("otel" in extras for extras in lines.values())
+    assert {"bus"} <= lines["retrieval-api"] and {"bus"} <= lines["chat-api"]
+
+
 IMAGE_MODULES = {
     "retrieval-api": "aiplane.services.retrieval_api",
     "job-api": "aiplane.services.job_api",

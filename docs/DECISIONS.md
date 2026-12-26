@@ -238,17 +238,19 @@ Retrieval stays in-process in the chat API and the workers. They need PostgreSQL
 
 | Process | Module | Command | Extras for its image | Port | Scales on |
 | --- | --- | --- | --- | --- | --- |
-| retrieval API | `aiplane.services.retrieval_api` | `python -m aiplane.services.retrieval_api` | retrieval | 8080 | HPA, CPU |
-| job API | `aiplane.services.job_api` | `python -m aiplane.services.job_api` | genflow, limiter, connectors, staging | 8080 | HPA, CPU |
-| chat API | `aiplane.services.chat_api` | `python -m aiplane.services.chat_api` | agents, retrieval, ctxbuild, limiter, realtime, connectors | 8080 | HPA, CPU |
-| interactive worker | `aiplane.services.worker` | `python -m aiplane.services.worker interactive` | genflow, retrieval, ctxbuild, limiter, bus, connectors, parsing | 8081 health | KEDA, `aiplane-interactive` backlog |
+| retrieval API | `aiplane.services.retrieval_api` | `python -m aiplane.services.retrieval_api` | retrieval, otel, bus | 8080 | HPA, CPU |
+| job API | `aiplane.services.job_api` | `python -m aiplane.services.job_api` | genflow, limiter, connectors, staging, otel | 8080 | HPA, CPU |
+| chat API | `aiplane.services.chat_api` | `python -m aiplane.services.chat_api` | agents, retrieval, ctxbuild, limiter, realtime, connectors, otel, bus | 8080 | HPA, CPU |
+| interactive worker | `aiplane.services.worker` | `python -m aiplane.services.worker interactive` | genflow, retrieval, ctxbuild, limiter, bus, connectors, parsing, otel | 8081 health | KEDA, `aiplane-interactive` backlog |
 | bulk worker | same | `python -m aiplane.services.worker bulk` | same | 8081 | KEDA, `aiplane-bulk` backlog |
 | ingest worker | same | `python -m aiplane.services.worker ingest` | same | 8081 | KEDA, `aiplane-ingest` backlog |
 | parse worker | same | `python -m aiplane.services.worker parse` | same | 8081 | KEDA, `aiplane-parse` backlog |
-| bus-to-realtime bridge | `aiplane.services.bridge` | `python -m aiplane.services.bridge` | realtime, bus, limiter | 8081 | fixed 2 replicas |
-| schema migration | `aiplane.services.migrate` | `python -m aiplane.services.migrate` | retrieval, genflow, speech, connectors, agents | none | Helm pre-install/pre-upgrade Job |
+| bus-to-realtime bridge | `aiplane.services.bridge` | `python -m aiplane.services.bridge` | realtime, bus, limiter, otel | 8081 | fixed 2 replicas |
+| schema migration | `aiplane.services.migrate` | `python -m aiplane.services.migrate` | retrieval, genflow, speech, connectors, agents, otel | none | Helm pre-install/pre-upgrade Job |
 
 2026-12-19: job API gains connector access for source routes; database role aiplane_job; Secret aiplane-job-db.
+
+2026-12-26: every image gains the `otel` extra (approved with telemetry); the retrieval and chat API images also gain `bus` (the audit bus sink needs nats-py). The first cluster run of the observability certification found the build had omitted them.
 
 2026-12-24: job API image gains the `staging` extra (boto3): with connectors and `config.stagingS3Bucket` the job API opens the staging bucket at start-up and crash-looped on the first local-cluster run without it.
 
