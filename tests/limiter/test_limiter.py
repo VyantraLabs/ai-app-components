@@ -10,6 +10,7 @@ from aiplane.limiter import (
     RedisTokenLimiter,
     TokenLimiter,
     guarded_chat,
+    guarded_chat_stream,
 )
 
 
@@ -215,3 +216,56 @@ async def test_guarded_chat_with_real_limiter_accounting():
     # reserved 140, refunded 90 -> 50 consumed, 950 left
     assert await lim.reserve("t", "m", 950) == 0.0
     assert await lim.reserve("t", "m", 1) > 0
+
+
+# ---------------------------------------------------------------- guarded_chat_stream
+
+
+class StreamLLM:
+    def __init__(self, items, fail_after=None):
+        self.items, self.fail_after, self.calls = items, fail_after, []
+
+    async def chat_stream(self, messages, model, *, max_tokens=1024, headers=None):
+        self.calls.append({"model": model, "max_tokens": max_tokens, "headers": headers})
+        for i, item in enumerate(self.items):
+            if self.fail_after == i:
+                raise RuntimeError("stream broke")
+            yield item
+
+
+async def test_guarded_chat_stream_settles_from_the_streamed_usage_and_passes_each_delta():
+    rec, got = Recorder(), []
+
+    async def on_delta(d):
+        got.append(d)
+
+    llm = StreamLLM(["a ", "b", Usage(prompt_tokens=40, completion_tokens=10)])
+    r = await guarded_chat_stream(llm, rec, tenant_id="t", model=MODEL, built=built(), feature="chat", session_id="s", on_delta=on_delta)
+    assert got == ["a ", "b"] and r.text == "a b" and r.usage.total == 50
+    assert rec.calls == [("acquire", "t", "m", 140), ("refund", "t", "m", 90)]
+    assert llm.calls[0]["headers"] == {"x-tenant-id": "t", "x-feature": "chat", "x-session-id": "s"} and llm.calls[0]["max_tokens"] == 100
+
+
+async def test_guarded_chat_stream_refunds_the_output_reservation_when_the_stream_or_the_callback_fails():
+    async def ignore(d):
+        pass
+
+    async def bad(d):
+        raise ValueError("callback")
+
+    for llm, cb, exc in [(StreamLLM(["a", "b"], fail_after=1), ignore, RuntimeError), (StreamLLM(["a"]), bad, ValueError)]:
+        rec = Recorder()
+        with pytest.raises(exc):
+            await guarded_chat_stream(llm, rec, tenant_id="t", model=MODEL, built=built(), feature="f", on_delta=cb)
+        assert rec.calls == [("acquire", "t", "m", 140), ("refund", "t", "m", 100)]
+
+
+async def test_guarded_chat_stream_with_real_limiter_accounting():
+    lim, _ = limiter(tpm=1000)
+
+    async def ignore(d):
+        pass
+
+    llm = StreamLLM(["x", Usage(prompt_tokens=40, completion_tokens=10)])
+    await guarded_chat_stream(llm, lim, tenant_id="t", model=MODEL, built=built(), feature="f", on_delta=ignore)
+    assert await lim.reserve("t", "m", 950) == 0.0  # 50 consumed

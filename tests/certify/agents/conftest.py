@@ -45,13 +45,13 @@ def seen(cfg) -> Seen:
 
 @pytest.fixture
 def listen(cfg):
-    """listen(user) -> a Listener on that user's channel (closed afterwards)."""
+    """listen(tenant, user[, session]) -> a Listener on that user's channel, and with a session on the interim chat text channel too (closed afterwards)."""
     if "realtime" not in cfg.urls or not cfg.tokens.realtime_secret:
         raise NotCertifiable("no real-time URL and token secret configured (urls.realtime, tokens.realtime_secret)")
     opened: list[Listener] = []
 
-    def make(tenant: str, user: str) -> Listener:
-        opened.append(Listener(cfg.urls["realtime"], cfg.tokens.realtime_secret, tenant, user))
+    def make(tenant: str, user: str, session: str | None = None) -> Listener:
+        opened.append(Listener(cfg.urls["realtime"], cfg.tokens.realtime_secret, tenant, user, session))
         return opened[-1]
 
     yield make

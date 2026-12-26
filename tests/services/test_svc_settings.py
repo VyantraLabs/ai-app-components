@@ -203,3 +203,8 @@ def test_the_tenant_job_cap_defaults_to_four_and_reads_the_environment():
 def test_the_tenant_job_cap_is_at_least_one(value):
     with pytest.raises(SettingsError, match="AIPLANE_TENANT_JOB_CAP must be an integer above 0"):
         load_settings({"AIPLANE_TENANT_JOB_CAP": value})
+
+
+def test_the_chat_partial_interval_defaults_to_50_ms_and_is_settable():
+    assert load_settings({}).chat_partial_interval_s == 0.05
+    assert load_settings({"AIPLANE_CHAT_PARTIAL_INTERVAL_S": "0"}).chat_partial_interval_s == 0.0

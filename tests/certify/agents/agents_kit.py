@@ -67,6 +67,12 @@ def jwt(secret: str, claims: dict, ttl_s: int = 300) -> str:
     return f"{head}.{body}.{_b64(hmac.new(secret.encode(), f'{head}.{body}'.encode(), hashlib.sha256).digest())}"
 
 
+def partial_channel(tenant: str, session: str, user: str) -> str:
+    """The asker's interim chat text channel (docs/REALTIME.md): the suffix `chat.<user>` holds a dot, so it is hashed."""
+    suffix = "~" + base64.b32encode(hashlib.sha256(f"chat.{user}".encode()).digest()).decode().rstrip("=").lower()[:32]
+    return f"ephemeral:{tenant}.session.{session}.{suffix}"
+
+
 def user_channel(tenant: str, user: str) -> str:
     return f"durable:{tenant}.user.{user}"   # docs/REALTIME.md: the asker's own channel
 
@@ -74,13 +80,19 @@ def user_channel(tenant: str, user: str) -> str:
 class Listener:
     """A Centrifugo client subscribed to one user's channel with signed connection and subscription tokens."""
 
-    def __init__(self, ws_url: str, secret: str, tenant: str, user: str):
+    def __init__(self, ws_url: str, secret: str, tenant: str, user: str, session: str | None = None):
+        """With `session`, also subscribed to the asker's interim chat text channel of that session."""
         self.channel = user_channel(tenant, user)
         self.ws = self._connect(ws_url)
         self.ws.send(json.dumps({"id": 1, "connect": {"token": jwt(secret, {"sub": user}), "name": "certify"}}))
         self.ws.send(json.dumps({"id": 2, "subscribe": {"channel": self.channel, "token": jwt(secret, {"sub": user, "channel": self.channel})}}))
         self.pushes: list[dict] = []
+        self.partials: list[tuple[float, dict]] = []   # (arrival time, payload) of `chat.partial`, in arrival order
         self._until(lambda m: m.get("id") == 2, 10, "the subscription was not confirmed")
+        if session is not None:
+            chat = partial_channel(tenant, session, user)
+            self.ws.send(json.dumps({"id": 3, "subscribe": {"channel": chat, "token": jwt(secret, {"sub": user, "channel": chat})}}))
+            self._until(lambda m: m.get("id") == 3 and "error" not in m, 10, "the interim chat text subscription was not confirmed")
 
     @staticmethod
     def _connect(ws_url: str):
@@ -105,7 +117,11 @@ class Listener:
                 if msg == {}:
                     self.ws.send("{}")   # answer the server's ping
                 elif "push" in msg and "pub" in msg["push"]:
-                    self.pushes.append(msg["push"]["pub"]["data"])
+                    data = msg["push"]["pub"]["data"]
+                    if data.get("type") == "chat.partial":
+                        self.partials.append((time.monotonic(), data["payload"]))
+                    else:
+                        self.pushes.append(data)
                 if done(msg):
                     return
         raise AssertionError(why)
@@ -116,6 +132,12 @@ class Listener:
             return self.pushes[-1]
         self._until(lambda m: "push" in m, timeout_s, f"no push on the user channel within {timeout_s:.0f}s")
         return self.pushes[-1]
+
+    def wait_partials_done(self, timeout_s: float = 60) -> list[tuple[float, dict]]:
+        """Read until a `done` partial has arrived; return every partial received."""
+        if not any(p["done"] for _, p in self.partials):
+            self._until(lambda m: any(p["done"] for _, p in self.partials), timeout_s, f"no final partial within {timeout_s:.0f}s")
+        return list(self.partials)
 
     def silent_for(self, seconds: float) -> bool:
         try:

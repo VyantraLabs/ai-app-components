@@ -10,7 +10,7 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpx
@@ -116,6 +116,69 @@ class GatewayLLMClient:
             model=data.get("model", model),
         )
 
+    async def chat_stream(
+        self,
+        messages: list[Message],
+        model: str,
+        *,
+        max_tokens: int = 1024,
+        headers: dict[str, str] | None = None,
+    ) -> AsyncIterator[str | Usage]:
+        """Text deltas as the gateway sends them (OpenAI SSE), then one `Usage` as the last item.
+        Not on the LLMClient port (a fixed contract): callers check for it. The usage comes from the
+        gateway's usage chunk, or is estimated from the text when the gateway sends none.
+        Errors before the first byte map as in `chat`; after it, a broken stream is NonRetryable
+        because the caller has already shown part of the answer. No error text carries the body."""
+        body = {
+            "model": model,
+            "messages": [m.model_dump() for m in messages],
+            "max_tokens": max_tokens,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        usage: dict[str, Any] = {}
+        text_len, started, done = 0, False, False
+        try:
+            async with self._client.stream(
+                "POST", f"{self._base_url}/v1/chat/completions", json=body, headers=headers or {}
+            ) as response:
+                status = response.status_code
+                if status == 429:
+                    raise RateLimited(retry_after=_retry_after(response))
+                if status in _NON_RETRYABLE_STATUS:
+                    raise NonRetryable(f"gateway returned {status}")
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        done = True
+                        break
+                    try:
+                        event = json.loads(data)
+                    except json.JSONDecodeError:
+                        raise NonRetryable("malformed event in the gateway stream") from None
+                    if event.get("error"):
+                        raise NonRetryable("the gateway reported an error in the stream")
+                    usage = event.get("usage") or usage
+                    for choice in event.get("choices") or []:
+                        delta = (choice.get("delta") or {}).get("content")
+                        if delta:
+                            started = True
+                            text_len += len(delta)
+                            yield delta
+        except httpx.TransportError as exc:
+            if not started:
+                raise
+            raise NonRetryable(f"the gateway stream broke ({type(exc).__name__})") from None
+        if not done:
+            raise NonRetryable("the gateway stream ended before [DONE]")
+        yield Usage(
+            prompt_tokens=usage.get("prompt_tokens", 0),
+            completion_tokens=usage.get("completion_tokens") or text_len // 4,
+        )
+
     async def embed(
         self, texts: list[str], model: str, *, headers: dict[str, str] | None = None
     ) -> list[list[float]]:
@@ -205,6 +268,20 @@ class FakeLLM:
             usage=Usage(prompt_tokens=prompt_tokens, completion_tokens=_estimate(text)),
             model=model,
         )
+
+    async def chat_stream(
+        self,
+        messages: list[Message],
+        model: str,
+        *,
+        max_tokens: int = 1024,
+        headers: dict[str, str] | None = None,
+    ) -> AsyncIterator[str | Usage]:
+        """The `chat` reply cut into word deltas, then its `Usage`."""
+        resp = await self.chat(messages, model, max_tokens=max_tokens, headers=headers)
+        for word in re.findall(r"\S+\s*", resp.text):
+            yield word
+        yield resp.usage
 
     async def embed(
         self, texts: list[str], model: str, *, headers: dict[str, str] | None = None

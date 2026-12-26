@@ -698,6 +698,7 @@ def build_agent_runtime(
             llm=llm, limiter=limiter, config=config, retriever=retrieval, principals=ports.principal_resolver,
             tools=tools or ports.tool_provider, conversations=conversations, session_context=ports.session_context,
             publish=realtime_publish(publisher) if publisher else None,
+            partial_interval_s=res.settings.chat_partial_interval_s,
             # Fused search scores are rank-based (at most ~0.03); only a reranker's can be thresholded.
             # shortcut: a failing reranker falls back to fused scores and chat answers "not covered".
             **({} if res.settings.reranker_url else {"min_evidence_score": 0.0}),

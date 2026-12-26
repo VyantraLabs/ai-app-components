@@ -10,7 +10,7 @@ Names come from `aiplane.core.events`: `{namespace}:{tenant}.session.{session}[.
 | class | namespace | history / recovery | used for |
 |---|---|---|---|
 | durable | `durable` | history 2000 messages, 12h, recovery and positioning forced | session updates named by the pack's role suffixes (the meetings pack uses transcript, slides, insights), per-user chat answers and job notifications (`durable:{tenant}.user.{user}`) |
-| ephemeral | `ephemeral` | none | interim captions, presence, chat tokens |
+| ephemeral | `ephemeral` | none | interim captions, presence, chat tokens (`chat.partial`, below) |
 
 Neither namespace allows client publish, and neither allows subscribing without a token
 (`allow_subscribe_for_client` is false). The only way into a channel is a subscription JWT from
@@ -26,6 +26,17 @@ Two types take back excluded speech (see `docs/SPEECH.md`), and clients must hon
   `end_ms` null means everything after `start_ms`.
 - A `segment` can arrive after its `segment.retracted`: once retracted, keep that `segment_id` removed.
   Ephemeral messages are not recovered, so also drop stale interim captions on reconnect.
+
+## Chat partials
+
+While the model streams a chat answer, chat-api publishes `chat.partial` messages to the asker's own ephemeral channel,
+`channel("ephemeral", tenant, session, "chat.<user_id>")` (the suffix has a dot, so it is hashed like any such id). It is
+in `allowed_channels` for that session's members only; another member or tenant cannot subscribe. Payload:
+`{tenant_id, session_id, conversation_id, user_id, turn_id, seq, text, done}` (+ `failed: true` on a failed turn).
+`seq` counts from 0 per turn with no gaps; `text` is a delta (several tokens when batched, `AIPLANE_CHAT_PARTIAL_INTERVAL_S`,
+default 50 ms); the last message has `done: true`. Client rules: join the deltas of one `turn_id` in `seq` order and drop a
+repeated `seq`; on `failed` discard the turn's text; the durable `chat.message` (same `turn_id`) is the answer of record and
+replaces what was shown. Ephemeral messages are not recovered: after a reconnect wait for `chat.message`. See `docs/AGENTS.md`.
 
 ## Library
 

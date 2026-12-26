@@ -4,7 +4,7 @@ Stdlib server; python-docx and python-pptx (the `retrieval` extra) build the see
 first use. Not a real host: the tokens are public and nothing is stored.
 Also a fake OpenAI-compatible model gateway (/v1/chat/completions, /v1/embeddings): a fixed answer, hashed
 bag-of-words embeddings, and a delay (STUBHOST_GATEWAY_DELAY_S, or the request header x-stub-delay-s) so a job runs long enough to kill a worker.
-Bench additions (bench/README.md): streaming replies at STUBHOST_STREAM_TOKENS_PER_S, a per-tenant token limiter (STUBHOST_TPM, 429 + Retry-After),
+Bench additions (bench/README.md): streaming replies at STUBHOST_STREAM_TOKENS_PER_S, answer length STUBHOST_ANSWER_TOKENS, a per-tenant token limiter (STUBHOST_TPM, 429 + Retry-After),
 STUBHOST_BENCH_TENANTS=N bench tenants t01..tNN with tokens bench-tNN-uM, and generated documents pdf-<pages>, scan-<pages>.
 Set STUBHOST_AUTH_HEADER to a full Authorization header value to require it on every call but /healthz.
 """
@@ -216,6 +216,7 @@ class Handler(BaseHTTPRequestHandler):
     bench_tenants: int = 0
     tokens_per_min: int = 0
     stream_tokens_per_s: float = 50.0
+    answer_tokens: int = 0   # default length of a gateway answer, in tokens; the header x-stub-answer-tokens overrides it
     _buckets: dict[str, tuple[float, float]]   # tenant -> (tokens left, time of that reading)
     _bucket_lock = threading.Lock()
     artifacts: list[dict]
@@ -325,7 +326,7 @@ class Handler(BaseHTTPRequestHandler):
                                      "usage": {"prompt_tokens": 0, "total_tokens": 0}})
         prompt = "\n".join(str(m.get("content", "")) for m in body.get("messages", []))
         schema = ((body.get("response_format") or {}).get("json_schema") or {}).get("schema")
-        n_answer = int(self._header_number("x-stub-answer-tokens", 0))
+        n_answer = int(self._header_number("x-stub-answer-tokens", self.answer_tokens))
         content = json.dumps(_fill(schema, prompt)) if schema is not None else " ".join(["tok"] * n_answer) if n_answer > 0 else GATEWAY_ANSWER
         usage = {"prompt_tokens": len(prompt) // 4, "completion_tokens": n_answer if n_answer > 0 and schema is None else len(content) // 4}
         if self.tokens_per_min and (wait := self._take_tokens(self.headers.get("x-tenant-id", ""), usage["prompt_tokens"] + usage["completion_tokens"])):
@@ -364,10 +365,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def make_server(host: str = "127.0.0.1", port: int = 0, auth_header: str | None = None,
                 gateway_delay_s: float = 0.0, embed_dim: int = 1536, bench_tenants: int = 0,
-                tokens_per_min: int = 0, stream_tokens_per_s: float = 50.0) -> ThreadingHTTPServer:
+                tokens_per_min: int = 0, stream_tokens_per_s: float = 50.0, answer_tokens: int = 0) -> ThreadingHTTPServer:
     handler = type("BoundHandler", (Handler,), {"auth_header": auth_header, "artifacts": [], "notifications": [], "chat_requests": [], "_cache": {},
                                                 "gateway_delay_s": gateway_delay_s, "embed_dim": embed_dim, "bench_tenants": bench_tenants,
-                                                "tokens_per_min": tokens_per_min, "stream_tokens_per_s": stream_tokens_per_s, "_buckets": {}})
+                                                "tokens_per_min": tokens_per_min, "stream_tokens_per_s": stream_tokens_per_s, "answer_tokens": answer_tokens, "_buckets": {}})
     return ThreadingHTTPServer((host, port), handler)
 
 
@@ -377,4 +378,5 @@ if __name__ == "__main__":
     make_server("0.0.0.0", int(os.environ.get("PORT", "8080")), os.environ.get("STUBHOST_AUTH_HEADER"),
                 float(os.environ.get("STUBHOST_GATEWAY_DELAY_S", "0")), int(os.environ.get("STUBHOST_EMBED_DIM", "1536")),
                 int(os.environ.get("STUBHOST_BENCH_TENANTS", "0")), int(os.environ.get("STUBHOST_TPM", "0")),
-                float(os.environ.get("STUBHOST_STREAM_TOKENS_PER_S", "50"))).serve_forever()
+                float(os.environ.get("STUBHOST_STREAM_TOKENS_PER_S", "50")),
+                int(os.environ.get("STUBHOST_ANSWER_TOKENS", "0"))).serve_forever()

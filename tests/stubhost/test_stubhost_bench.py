@@ -103,3 +103,34 @@ def test_generated_documents_are_pdfs_with_the_requested_page_count(stub):
 
 def test_the_two_page_memo_is_unchanged():
     assert stubhost._pdf_text().count(b"/Type /Page /Parent") == 2
+
+
+def test_the_default_answer_length_comes_from_the_server_setting_and_the_header_still_wins():
+    base, server = serve(answer_tokens=5)
+    try:
+        r = httpx.post(f"{base}/v1/chat/completions", json=chat(base))
+        assert len(r.json()["choices"][0]["message"]["content"].split()) == 5
+        r = httpx.post(f"{base}/v1/chat/completions", json=chat(base), headers={"x-stub-answer-tokens": "2"})
+        assert len(r.json()["choices"][0]["message"]["content"].split()) == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+async def test_the_gateway_client_streams_the_stubs_sse_in_order_at_the_token_rate():
+    from aiplane.core.llm import GatewayLLMClient
+    from aiplane.core.models import Message, Usage
+
+    base, server = serve(answer_tokens=8, stream_tokens_per_s=100.0)
+    client = GatewayLLMClient(base)
+    try:
+        t0, stamps, items = time.monotonic(), [], []
+        async for item in client.chat_stream([Message(role="user", content="hi")], "m", headers={"x-stub-delay-s": "0.2"}):
+            items.append(item)
+            stamps.append(time.monotonic() - t0)
+        assert "".join(i for i in items[:-1]) == "tok " * 7 + "tok" and isinstance(items[-1], Usage)
+        assert stamps[0] >= 0.2 and stamps[-2] - stamps[0] >= 7 / 100 * 0.8  # arrives spread out, not all at the end
+    finally:
+        await client.aclose()
+        server.shutdown()
+        server.server_close()

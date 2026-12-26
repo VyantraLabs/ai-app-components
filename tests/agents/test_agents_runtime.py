@@ -155,8 +155,9 @@ async def test_a_cached_answer_never_reaches_another_user_or_a_session_channel(c
     second = await rt.handle_turn(t, BOB)
     assert first.citations[0].doc_id == "alice-private"
     assert second.cached is False and second.citations[0].doc_id == "bob-private" and len(llm.calls) == 2
-    assert all(".user." in m.channel for m in publisher.messages)
-    assert len(publisher.messages) == (2 if sid else 0)
+    finals = [m for m in publisher.messages if m.type == "chat.message"]
+    assert all(".user." in m.channel for m in finals)
+    assert len(finals) == (2 if sid else 0)
 
 
 @pytest.mark.parametrize("change", [{"session_id": "s2"}, {"session_id": None}, {"conversation_id": "c2"}])
@@ -272,21 +273,23 @@ async def test_final_message_published_with_tenant_and_session(cfg):
 
     rt, _, _ = make(cfg, publish=publish)
     await rt.handle_turn(turn(persona_id="risk"), ALICE)
-    assert sent[0][:2] == ("user", "chat.message")
-    assert sent[0][2]["tenant_id"] == "t1" and sent[0][2]["session_id"] == "s1"
+    final = next(m for m in sent if m[1] == "chat.message")
+    assert final[0] == "user"
+    assert final[2]["tenant_id"] == "t1" and final[2]["session_id"] == "s1"
 
 
 async def test_a_chat_answer_reaches_only_the_asker_never_the_session_chat_channel(cfg):
     publisher = InMemoryPublisher()
     rt, _, _ = make(cfg, publish=realtime_publish(publisher))
     await rt.handle_turn(turn(persona_id="risk"), ALICE)
-    assert [m.channel for m in publisher.messages] == ["durable:t1.user.alice"]
+    assert [m.channel for m in publisher.messages if m.type == "chat.message"] == ["durable:t1.user.alice"]
     issuer = RealtimeTokenIssuer(
         "s" * 32, policy=ChannelPolicy(role_suffixes=cfg.realtime.role_suffixes), sessions=sessions()
     )
-    assert await issuer.subscription_token(ALICE, publisher.messages[0].channel, "s1")
-    with pytest.raises(PermissionError):
-        await issuer.subscription_token(BOB, publisher.messages[0].channel, "s1")
+    for message in publisher.messages:  # the answer and its interim text: Alice may join each, Bob neither
+        assert await issuer.subscription_token(ALICE, message.channel, "s1")
+        with pytest.raises(PermissionError):
+            await issuer.subscription_token(BOB, message.channel, "s1")
 
 
 async def test_old_turns_are_summarised_only_past_the_token_threshold(cfg):
@@ -365,7 +368,7 @@ async def test_an_email_style_user_id_gets_and_keeps_the_answer(cfg, caplog):
     who = ALICE.model_copy(update={"user_id": "ann@example.com"})
     answer = await rt.handle_turn(turn(persona_id="risk"), who)
     assert answer.text == "Capital is adequate [E1]."
-    assert [m.channel for m in publisher.messages] == [user_channel("t1", "ann@example.com")]
+    assert [m.channel for m in publisher.messages if m.type == "chat.message"] == [user_channel("t1", "ann@example.com")]
     state = await deps.conversations.load("t1", "ann@example.com", "c1")
     assert [t.role for t in state.turns] == ["user", "assistant"]
     assert "Capital" not in caplog.text and "ann@example.com" not in caplog.text
