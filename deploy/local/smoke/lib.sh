@@ -79,12 +79,11 @@ stub_up() {     # <ns>
 deps_scale() {
   local n=$1; shift
   for d in "$@"; do
-    kind=deploy; [ "$d" = postgres ] && kind=statefulset && d=postgres
-    [ "$kind" = statefulset ] && target=statefulset/postgres || target=deploy/$d
+    target=deploy/$d; case "$d" in postgres|nats) target=statefulset/$d;; esac   # nats is a StatefulSet since the volume change
     kc -n aiplane-deps scale "$target" --replicas="$n" >/dev/null
   done
   for d in "$@"; do
-    [ "$d" = postgres ] && target=statefulset/postgres || target=deploy/$d
+    target=deploy/$d; case "$d" in postgres|nats) target=statefulset/$d;; esac
     if [ "$n" -gt 0 ]; then kc -n aiplane-deps rollout status "$target" --timeout=180s >/dev/null
       if [ "$d" = minio ]; then ensure_bucket; fi
     else for _ in $(seq 60); do [ -z "$(kc -n aiplane-deps get pods -l "app=${d}" --no-headers 2>/dev/null)" ] && break; sleep 1; done; fi
