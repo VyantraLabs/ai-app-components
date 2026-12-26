@@ -1,5 +1,8 @@
 """Interim chat text: the model streams, the asker's ephemeral channel gets ordered deltas, the answer is unchanged."""
 
+import asyncio
+import time
+
 import pytest
 from conftest import FakeRetriever
 from test_agents_runtime import ALICE, BOB, make, responder, turn
@@ -167,3 +170,72 @@ async def test_a_membership_failure_stops_the_partials(caplog):
     await sender.add("x")
     await sender.finish()
     assert sent == []
+
+
+async def test_the_membership_recheck_runs_every_2_seconds_and_a_failure_stops_later_partials():
+    sent, checks, clock = [], [], Tick()
+    removed = False
+
+    async def publish(suffix, type, payload):
+        sent.append(payload["text"])
+
+    async def admit():
+        checks.append(clock.now)
+        if removed:
+            raise PermissionError("left")
+
+    async def settle():
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+    sender = PartialSender(publish, {}, 0, admit, clock=clock)
+    await sender.add("a")
+    await settle()
+    assert sent == ["a"] and len(checks) == 1
+    clock.now += 1.0
+    await sender.add("b")
+    await settle()
+    assert sent == ["a", "b"] and len(checks) == 1  # within 2 s: no new check
+    removed, clock.now = True, clock.now + 2.1
+    await sender.add("c")
+    await settle()
+    await sender.add("d")
+    await sender.finish()
+    assert sent == ["a", "b"] and len(checks) == 2
+
+
+async def test_finish_does_not_wait_for_a_publisher_that_hangs():
+    async def publish(suffix, type, payload):
+        await asyncio.sleep(60)
+
+    async def admit():
+        pass
+
+    sender = PartialSender(publish, {}, 0, admit)
+    await sender.add("a")
+    await asyncio.sleep(0.01)
+    started = time.monotonic()
+    await sender.finish(timeout_s=0.1)
+    assert time.monotonic() - started < 1 and sender._task.done()
+
+
+async def test_a_cancelled_turn_with_a_hanging_publisher_ends_without_hanging(run):
+    gate = asyncio.Event()
+
+    async def publish(suffix, type, payload):
+        if type == "chat.partial":
+            await asyncio.sleep(60)
+
+    class Slow(FakeLLM):
+        async def chat_stream(self, messages, model, **kw):
+            yield "one "
+            gate.set()
+            await asyncio.sleep(60)
+            yield "two"
+
+    rt, _, _, _ = await run(llm=Slow(responder()), publish=publish)
+    task = asyncio.create_task(rt.handle_turn(turn(persona_id="risk"), ALICE))
+    await gate.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import aclosing
 from typing import Any
 
 from ..core.llm import call_headers
@@ -59,21 +60,29 @@ async def guarded_chat_stream(
     await limiter.acquire(tenant_id, model.name, reserved)
     parts: list[str] = []
     usage = Usage()
+    sent_chars = 0
     try:
-        async for item in llm.chat_stream(  # type: ignore[attr-defined]  # not on the port: callers check for it
-            built.messages,
-            model.name,
-            max_tokens=built.max_output_tokens,
-            headers=call_headers(tenant_id, feature, session_id),
-        ):
-            if isinstance(item, Usage):
-                usage = item
-                continue
-            parts.append(item)
-            await on_delta(item)
+        async with aclosing(
+            llm.chat_stream(  # type: ignore[attr-defined]  # not on the port: callers check for it
+                built.messages,
+                model.name,
+                max_tokens=built.max_output_tokens,
+                headers=call_headers(tenant_id, feature, session_id),
+            )
+        ) as stream:
+            async for item in stream:
+                if isinstance(item, Usage):
+                    usage = item
+                    continue
+                parts.append(item)
+                sent_chars += len(item)
+                await on_delta(item)
     except BaseException:
-        await limiter.refund(tenant_id, model.name, built.max_output_tokens)
+        # text already handed on was produced and paid for (1 token per 4 characters): only the rest comes back
+        await limiter.refund(tenant_id, model.name, max(0, built.max_output_tokens - sent_chars // 4))
         raise
+    if not usage.prompt_tokens:  # no usage chunk from the gateway: the prompt was still sent
+        usage = usage.model_copy(update={"prompt_tokens": built.prompt_tokens})
     actual = usage.total
     if 0 < actual < reserved:
         await limiter.refund(tenant_id, model.name, reserved - actual)

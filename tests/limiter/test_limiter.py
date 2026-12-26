@@ -253,11 +253,11 @@ async def test_guarded_chat_stream_refunds_the_output_reservation_when_the_strea
     async def bad(d):
         raise ValueError("callback")
 
-    for llm, cb, exc in [(StreamLLM(["a", "b"], fail_after=1), ignore, RuntimeError), (StreamLLM(["a"]), bad, ValueError)]:
+    for llm, cb, exc in [(StreamLLM(["a", "b"], fail_after=0), ignore, RuntimeError), (StreamLLM(["a"]), bad, ValueError)]:
         rec = Recorder()
         with pytest.raises(exc):
             await guarded_chat_stream(llm, rec, tenant_id="t", model=MODEL, built=built(), feature="f", on_delta=cb)
-        assert rec.calls == [("acquire", "t", "m", 140), ("refund", "t", "m", 100)]
+        assert rec.calls == [("acquire", "t", "m", 140), ("refund", "t", "m", 100)]  # nothing was sent: all of it comes back
 
 
 async def test_guarded_chat_stream_with_real_limiter_accounting():
@@ -269,3 +269,66 @@ async def test_guarded_chat_stream_with_real_limiter_accounting():
     llm = StreamLLM(["x", Usage(prompt_tokens=40, completion_tokens=10)])
     await guarded_chat_stream(llm, lim, tenant_id="t", model=MODEL, built=built(), feature="f", on_delta=ignore)
     assert await lim.reserve("t", "m", 950) == 0.0  # 50 consumed
+
+
+async def test_guarded_chat_stream_without_a_usage_chunk_charges_the_built_prompt_too():
+    rec = Recorder()
+
+    async def ignore(d):
+        pass
+
+    llm = StreamLLM(["x", Usage(prompt_tokens=0, completion_tokens=10)])  # what the client reports when the gateway sends no usage
+    r = await guarded_chat_stream(llm, rec, tenant_id="t", model=MODEL, built=built(prompt=6000 // 100, out=100), feature="f", on_delta=ignore)
+    assert r.usage == Usage(prompt_tokens=60, completion_tokens=10)
+    assert rec.calls == [("acquire", "t", "m", 160), ("refund", "t", "m", 90)]  # only the unused output comes back, never the prompt
+
+
+async def test_guarded_chat_stream_failure_after_text_was_sent_keeps_the_charge_for_that_text():
+    async def ignore(d):
+        pass
+
+    rec = Recorder()
+    with pytest.raises(RuntimeError):
+        await guarded_chat_stream(StreamLLM(["x" * 80, "y"], fail_after=1), rec, tenant_id="t", model=MODEL, built=built(), feature="f", on_delta=ignore)
+    assert rec.calls == [("acquire", "t", "m", 140), ("refund", "t", "m", 80)]  # 80 chars sent = 20 tokens kept of 100
+
+
+async def test_guarded_chat_stream_cancelled_after_text_settles_the_same_way():
+    import asyncio
+
+    rec, started = Recorder(), asyncio.Event()
+
+    class Hangs:
+        async def chat_stream(self, messages, model, **kw):
+            yield "z" * 40
+            started.set()
+            await asyncio.sleep(60)
+
+    async def ignore(d):
+        pass
+
+    task = asyncio.create_task(guarded_chat_stream(Hangs(), rec, tenant_id="t", model=MODEL, built=built(), feature="f", on_delta=ignore))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert rec.calls == [("acquire", "t", "m", 140), ("refund", "t", "m", 90)]
+
+
+async def test_guarded_chat_stream_closes_the_stream_when_the_callback_fails():
+    closed = []
+
+    class Tracked:
+        async def chat_stream(self, messages, model, **kw):
+            try:
+                yield "a"
+                yield "b"
+            finally:
+                closed.append(True)
+
+    async def bad(d):
+        raise ValueError("x")
+
+    with pytest.raises(ValueError):
+        await guarded_chat_stream(Tracked(), Recorder(), tenant_id="t", model=MODEL, built=built(), feature="f", on_delta=bad)
+    assert closed == [True]

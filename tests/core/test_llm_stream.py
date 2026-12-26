@@ -42,9 +42,9 @@ async def test_deltas_arrive_in_order_then_the_gateways_usage_and_the_request_as
     assert seen["body"]["stream"] is True and seen["body"]["max_tokens"] == 9 and seen["tenant"] == "t"
 
 
-async def test_without_a_usage_chunk_completion_tokens_are_estimated_from_the_text():
+async def test_without_a_usage_chunk_the_prompt_is_reported_unknown_as_0_for_the_guard_to_fill_in():
     items = await collect(client(lambda r: httpx.Response(200, content=sse(delta("x" * 40), "[DONE]"))))
-    assert items[-1] == Usage(prompt_tokens=0, completion_tokens=10)
+    assert items[-1] == Usage(prompt_tokens=0, completion_tokens=10)  # guarded_chat_stream adds the built prompt's tokens
 
 
 @pytest.mark.parametrize(("status", "error"), [(429, RateLimited), (400, NonRetryable), (401, NonRetryable)])

@@ -36,7 +36,7 @@ in `allowed_channels` for that session's members only; another member or tenant 
 `seq` counts from 0 per turn with no gaps; `text` is a delta (several tokens when batched, `AIPLANE_CHAT_PARTIAL_INTERVAL_S`,
 default 50 ms); the last message has `done: true`. Client rules: join the deltas of one `turn_id` in `seq` order and drop a
 repeated `seq`; on `failed` discard the turn's text; the durable `chat.message` (same `turn_id`) is the answer of record and
-replaces what was shown. Ephemeral messages are not recovered: after a reconnect wait for `chat.message`. See `docs/AGENTS.md`.
+replaces what was shown. `done` is sent when the model stream ends, before the end-of-turn membership check and the durable publish: a `done` that is not followed by a `chat.message` means the answer was withheld (a member removed mid-turn) or the turn failed afterwards, so treat the shown text as unconfirmed. Ephemeral messages are not recovered: after a reconnect wait for `chat.message`. See `docs/AGENTS.md`.
 
 ## Library
 

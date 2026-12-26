@@ -67,6 +67,10 @@ production return 202 and deliver the answer over the asker's user channel, neve
 
 ### Streaming the answer
 
+A host's own `Publish` must send the suffix `user_ephemeral` to the asker alone (`realtime_publish` does: a `chat.{user_id}` channel of the session). Sending it to the session or to a shared channel would show one user's answer text to others.
+
+Accounting: when the gateway sends no usage chunk, `guarded_chat_stream` charges the built prompt's tokens plus 1 token per 4 characters of output. A failure or cancellation after text was handed on refunds only the output reservation not yet used by that text; before any text, all of it. The stream is closed with `aclosing`. `PartialSender.finish` waits at most 2 s for the publisher. The HTTP handler does not cancel a turn when the client disconnects (Starlette cancels only streaming responses), so the turn finishes, publishes its answer and records the conversation.
+
 The `LLMClient` port (a fixed contract) has no streaming method. `GatewayLLMClient.chat_stream(messages, model, *,
 max_tokens, headers)` is an async generator beside it: it asks the gateway for `stream: true` (OpenAI SSE, with
 `stream_options.include_usage`), yields text deltas, and yields one `Usage` last (the gateway's usage chunk, or an
