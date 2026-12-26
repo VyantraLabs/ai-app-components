@@ -109,6 +109,16 @@ spec:
             - name: AIPLANE_TEMPORAL_TLS_CA
               valueFrom: {secretKeyRef: {name: {{ $.Values.temporalTlsSecret }}, key: ca.crt, optional: true}}
             {{- end }}
+            {{- with $.Values.observability.otlpHeadersSecret }}
+            {{- if .name }}
+            - name: OTEL_EXPORTER_OTLP_HEADERS
+              valueFrom: {secretKeyRef: {name: {{ .name }}, key: {{ .key }}}}
+            {{- end }}
+            {{- end }}
+            {{- if and (eq $c.kind "api") (include "aiplane.auditBus" $) (not (hasKey $c.secretEnv "AIPLANE_NATS_URL")) }}
+            - name: AIPLANE_NATS_URL
+              valueFrom: {secretKeyRef: {name: {{ $.Values.audit.natsSecret.name }}, key: {{ $.Values.audit.natsSecret.key }}}}
+            {{- end }}
             {{- range $variable, $ref := $c.secretEnv }}
             {{- /* The bucket keys mean something only while a staging bucket is configured. */}}
             {{- if and (or (not (hasPrefix "AWS_" $variable)) $.Values.config.stagingS3Bucket) (not (and (eq $variable "AIPLANE_NATS_URL") (include "aiplane.eventsOff" $))) (not (and (eq $name "job-api") (eq $variable "AIPLANE_PG_URL") (not (include "aiplane.jobApiDatabase" $)))) }}

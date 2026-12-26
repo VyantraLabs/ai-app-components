@@ -17,7 +17,7 @@ REQUIRED = ("config_path", "host_ports_path", "pg_url", "gateway_url")
 async def build_app(settings: Settings) -> tuple[FastAPI, Resources]:
     if settings.mode == "production":
         settings.require(*REQUIRED)
-    res = Resources(settings)
+    res = Resources(settings, service="retrieval-api")
     async with compose.closes_on_error(res):
         secrets = compose.build_secret_store(res)
         config = compose.load_platform_config(res)
@@ -26,12 +26,12 @@ async def build_app(settings: Settings) -> tuple[FastAPI, Resources]:
         llm = compose.build_llm(res)
         app = create_app(compose.build_retrieval(res, config, llm, pool, ports), ports.token_verifier)
         add_health_routes(app, res)
-        add_correlation(app)
+        add_correlation(app, "retrieval-api")
     return app, res
 
 
 def main() -> None:
-    run_main(run_api(build_app))
+    run_main(run_api(build_app, "retrieval-api"))
 
 
 if __name__ == "__main__":

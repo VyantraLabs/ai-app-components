@@ -69,7 +69,7 @@ async def test_jetstream_mode_creates_the_stream_and_a_durable_consumer(dev_sett
     _, res = await bridge.build(dev_settings(redis_url=None))
     try:
         assert nats.js_calls == ["streams_info", "add_stream", "add_consumer", "pull_subscribe"]
-        assert nats.subscriptions == [("ai.>", "aiplane-bridge")]  # partials stay on the core queue group
+        assert nats.subscriptions == [("ai.*.job.>", "aiplane-bridge")]  # partials stay on the core queue group, job subjects only
         assert (await readiness(res))[1]["events_durability"] == "jetstream"
     finally:
         await res.aclose()

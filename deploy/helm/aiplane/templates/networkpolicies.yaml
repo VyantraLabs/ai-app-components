@@ -62,6 +62,15 @@ spec:
     {{- end }}
     {{- end }}
     {{- end }}
+    {{- if and (eq $c.kind "api") (include "aiplane.auditBus" $) (not (has "nats" $c.egress)) }}
+    {{- $target := $.Values.network.egress.nats }}
+    {{- include "aiplane.requireDestination" (dict "name" "nats" "target" $target) }}
+    - ports:
+        - {port: {{ $target.port }}, protocol: TCP}
+      {{- with $target.to }}
+      to: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
     {{- with $.Values.network.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

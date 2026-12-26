@@ -6,8 +6,11 @@ platform config are configured.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+import re
+import time
+from collections.abc import Awaitable, Callable, Iterator
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
@@ -31,6 +34,7 @@ from ..core.access import NotSessionMember, require_member
 from ..core.auth import verified_identity
 from ..core.models import Identity
 from ..core.ports import SessionAudience, TokenVerifier
+from ..core.telemetry import audit
 from ..genflow.api import create_app
 from ..genflow.source_sync import ensure_schedule, remove_schedule, schedule_id
 from . import compose, jobwatch
@@ -98,6 +102,45 @@ class AuthorizationComplete(BaseModel):
 _MAX_AUTHORIZATION_BODY = 8192
 
 
+_CODE = re.compile(r"[a-z_]{1,64}")
+
+
+def _code(value: str) -> str:
+    return value if _CODE.fullmatch(value) else "invalid"  # a caller-typed value must not fail the event
+
+
+@contextlib.contextmanager
+def audited(
+    action: str, who: Identity, target: dict[str, str], attributes: dict[str, int | str] | None = None,
+    *, denials_only: bool = False,
+) -> Iterator[dict[str, str]]:
+    """One audit event for the request inside: success, or denied (4xx) / error (5xx) with the status or the route's own code.
+    The body adds ids to `target` as it learns them. Nothing the caller typed goes into the event.
+    `denials_only`: the service behind the route audits success and its own failures, so the route reports only its refusals."""
+    started = time.monotonic()
+
+    def emit(outcome: str, reason: str = "") -> None:
+        audit(
+            action, tenant_id=who.tenant_id, user_id=who.user_id, target=target, outcome=outcome,  # type: ignore[arg-type]
+            reason=reason, attributes=attributes, duration_ms=int((time.monotonic() - started) * 1000),
+        )
+
+    try:
+        yield target
+    except HTTPException as exc:
+        if denials_only and exc.status_code >= 500:
+            raise
+        code = exc.detail if isinstance(exc.detail, str) and _CODE.fullmatch(exc.detail) else f"http_{exc.status_code}"
+        emit("denied" if exc.status_code < 500 else "error", code)
+        raise
+    except Exception as exc:
+        if not denials_only:
+            emit("error", type(exc).__name__)
+        raise
+    if not denials_only:
+        emit("success")
+
+
 def bearer_caller(token_verifier: TokenVerifier) -> Callable[..., Awaitable[tuple[Identity, str]]]:
     """Dependency giving the verified identity and the token it came from."""
 
@@ -153,20 +196,23 @@ def transcript_router(
         from ..speech.store import visible_segments
 
         who = auth[0]
-        try:
-            await require_member(sessions, who.tenant_id, session_id, who.user_id)
-        except NotSessionMember:
-            raise HTTPException(403, "not_a_session_member") from None
-        except Exception as exc:  # noqa: BLE001 - the host's port; its message may hold anything
-            log.warning("session membership not checked tenant=%s error=%s", who.tenant_id, type(exc).__name__)
-            raise HTTPException(503, "session membership could not be checked", headers={"Retry-After": "5"}) from None
-        if "transcript" not in policy.suffixes_for(who.roles):
-            raise HTTPException(403, "no_transcript_channel")
-        try:
-            rows = await visible_segments(segments, who.tenant_id, session_id)
-        except Exception as exc:  # noqa: BLE001 - the store's message may hold row data
-            log.warning("transcript not read tenant=%s error=%s", who.tenant_id, type(exc).__name__)
-            raise HTTPException(500, "transcript could not be read") from None
+        read = {"segments": 0}
+        with audited("transcript.read", who, {"session_id": session_id}, read):
+            try:
+                await require_member(sessions, who.tenant_id, session_id, who.user_id)
+            except NotSessionMember:
+                raise HTTPException(403, "not_a_session_member") from None
+            except Exception as exc:  # noqa: BLE001 - the host's port; its message may hold anything
+                log.warning("session membership not checked tenant=%s error=%s", who.tenant_id, type(exc).__name__)
+                raise HTTPException(503, "session membership could not be checked", headers={"Retry-After": "5"}) from None
+            if "transcript" not in policy.suffixes_for(who.roles):
+                raise HTTPException(403, "no_transcript_channel")
+            try:
+                rows = await visible_segments(segments, who.tenant_id, session_id)
+            except Exception as exc:  # noqa: BLE001 - the store's message may hold row data
+                log.warning("transcript not read tenant=%s error=%s", who.tenant_id, type(exc).__name__)
+                raise HTTPException(500, "transcript could not be read") from None
+            read["segments"] = len(rows)  # the event is written when the block ends, so it sees the count
         return {"segments": [s.model_dump(by_alias=True) for s in rows]}
 
     return router
@@ -244,6 +290,11 @@ def source_router(
 
     @router.post("", status_code=201)
     async def create_source(body: SourceCreate, auth: tuple[Identity, str] = signed_in) -> dict[str, Any]:
+        attributes = {"kind": _code(body.kind), "access_mode": _code(body.access_mode)}
+        with audited("source.registered", auth[0], {}, attributes, denials_only=True):
+            return await register(body, auth)
+
+    async def register(body: SourceCreate, auth: tuple[Identity, str]) -> dict[str, Any]:
         who, token = auth
         if reason := _REFUSED_KINDS.get(body.kind) or _REFUSED_MODES.get(body.access_mode):
             raise HTTPException(422, reason)
@@ -285,7 +336,10 @@ def source_router(
 
     @router.post("/{source_id}/sync", status_code=202)
     async def sync_source(source_id: str, auth: tuple[Identity, str] = signed_in) -> dict[str, Any]:
-        who = auth[0]
+        with audited("source.sync_requested", auth[0], {"source_id": source_id}):
+            return await request_sync(source_id, auth[0])
+
+    async def request_sync(source_id: str, who: Identity) -> dict[str, Any]:
         if (await owned(source_id, who)).frozen_at is not None:
             raise HTTPException(409, "source is frozen")
         try:
@@ -299,7 +353,10 @@ def source_router(
 
     @router.post("/{source_id}/freeze")
     async def freeze_source(source_id: str, auth: tuple[Identity, str] = signed_in) -> dict[str, Any]:
-        who = auth[0]
+        with audited("source.frozen", auth[0], {"source_id": source_id}, denials_only=True):
+            return await freeze(source_id, auth[0])
+
+    async def freeze(source_id: str, who: Identity) -> dict[str, Any]:
         await owned(source_id, who)
         source = await service.freeze(source_id, who)
         try:
@@ -342,7 +399,7 @@ async def build_app(
     """Test seams: `temporal` (Temporal has no in-memory stand-in), `sources` and `authorizer`."""
     if settings.mode == "production":
         settings.require(*REQUIRED)
-    res = Resources(settings)
+    res = Resources(settings, service="job-api")
     async with compose.closes_on_error(res):
         secrets = compose.build_secret_store(res)
         config = compose.load_platform_config(res)
@@ -371,12 +428,12 @@ async def build_app(
                 ports.session_context, policy,
             ))
         add_health_routes(app, res)
-        add_correlation(app)
+        add_correlation(app, "job-api")
     return app, res
 
 
 def main() -> None:
-    run_main(run_api(build_app))
+    run_main(run_api(build_app, "job-api"))
 
 
 if __name__ == "__main__":

@@ -70,6 +70,13 @@ affinity: {{- toYaml . | nindent 2 }}
 {{- if and (eq .Values.config.events "off") (not .Values.components.bridge.enabled) -}}true{{- end -}}
 {{- end -}}
 
+{{/* "true" when audit.sinks has a bus sink, which makes API pods clients of NATS. Call with the root context. */}}
+{{- define "aiplane.auditBus" -}}
+{{- range .Values.audit.sinks -}}
+{{- if eq (.adapter | default "") "bus" -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* "true" when the job API is given PostgreSQL: its URL and its egress rule come and go together, because
      a URL without egress leaves the pod never Ready. Connectors need it; so does the transcript route.
      Call with the root context. */}}

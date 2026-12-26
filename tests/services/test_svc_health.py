@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from aiplane.services.compose import Resources
 from aiplane.services.health import (
     READY_TIMEOUT_S,
+    VERSION,
     add_health_routes,
     liveness,
     readiness,
@@ -70,7 +71,7 @@ async def test_readiness_is_ready_when_every_check_passes_and_when_there_are_non
 def test_liveness_checks_nothing_external_but_follows_the_alive_probes():
     res = resources_with_failing_and_hanging_checks()
     res.stand_in("redis")
-    assert liveness(res) == (200, {"status": "ok", "mode": "dev", "in_memory": ["redis"]})
+    assert liveness(res) == (200, {"status": "ok", "version": VERSION, "mode": "dev", "in_memory": ["redis"]})
     res.alive.append(lambda: False)
     assert liveness(res)[0] == 503
 

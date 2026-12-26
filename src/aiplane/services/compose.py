@@ -22,10 +22,12 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import ValidationError
 
+from ..core import telemetry
 from ..core.bus import InMemoryBus, NatsBus
 from ..core.config import DuplicateName, PlatformConfig, load_config
 from ..core.llm import FakeLLM, GatewayLLMClient
 from .settings import Settings, SettingsError, StartupError, env_name
+from .telemetry import configure_telemetry
 
 if TYPE_CHECKING:
     from psycopg_pool import AsyncConnectionPool
@@ -33,7 +35,7 @@ if TYPE_CHECKING:
     from temporalio.client import Client
 
     from ..agents.runtime import AgentRuntime
-    from ..connectors.contracts import SecretStore
+    from ..connectors.contracts import AuditRecord, SecretStore
     from ..connectors.harness import DefaultConnectorHarness
     from ..connectors.registry import ApprovalStore, ConnectionStore, ManifestRegistry
     from ..connectors.tools import ConnectorToolProvider
@@ -60,6 +62,7 @@ class Resources:
     """What one process opened: readiness checks, liveness probes, close order and dev stand-ins."""
 
     settings: Settings
+    service: str = "aiplane"  # names this process in audit events, metrics and logs
     checks: dict[str, Check] = field(default_factory=dict)
     alive: list[Callable[[], bool]] = field(default_factory=list)
     in_memory: list[str] = field(default_factory=list)
@@ -68,7 +71,12 @@ class Resources:
     connectors: Connectors | None = None
     # The one staging store of source sync: the parse activity and the sync service must share it.
     staging: SyncStagingStore | None = None
+    bus: EventBus | None = None  # the one bus connection of this process, shared by the audit sink and the component
     _closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if (stop := configure_telemetry(self.service, self.settings)) is not None:  # first: Temporal's runtime must precede its client
+            self.on_close(lambda: asyncio.to_thread(stop))
 
     def on_close(self, fn: Callable[[], Awaitable[None]]) -> None:
         self._closers.append(fn)
@@ -158,6 +166,7 @@ async def connect_temporal(res: Resources, *, lazy: bool = True) -> Client:
     run a worker on one: workers connect eagerly and the process exits if the server is not there.
     """
     from temporalio.client import Client, TLSConfig
+    from temporalio.contrib.opentelemetry import TracingInterceptor
     from temporalio.contrib.pydantic import pydantic_data_converter
 
     s = res.settings
@@ -177,7 +186,7 @@ async def connect_temporal(res: Resources, *, lazy: bool = True) -> Client:
     try:
         client = await Client.connect(
             str(s.temporal_address), namespace=s.temporal_namespace, data_converter=pydantic_data_converter,
-            tls=tls, lazy=lazy,
+            tls=tls, lazy=lazy, interceptors=[TracingInterceptor()],  # workers made from this client inherit it
         )
     except RuntimeError:  # how the SDK reports an unreachable server; its text can echo the address and TLS detail
         raise StartupError(f"cannot connect to Temporal at {env_name('temporal_address')}") from None
@@ -198,6 +207,12 @@ class NullBus:
 
 
 async def connect_bus(res: Resources) -> EventBus:
+    if res.bus is None:
+        res.bus = await _open_bus(res)
+    return res.bus
+
+
+async def _open_bus(res: Resources) -> EventBus:
     if res.settings.events == "off":
         log.warning("job events disabled: no bus configured")
         return NullBus()
@@ -467,17 +482,30 @@ async def build_host_ports(res: Resources, secrets: SecretStore) -> HostPorts:
     from ..core.adapters.registry import build_ports
 
     spec = await load_host_port_spec(res, secrets)
+    bus = None
+    if any(s.get("adapter") == "bus" for s in spec.get("audit") or []):
+        if res.settings.events == "off":
+            raise SettingsError(f"the bus audit sink needs the event bus, but {env_name('events')}=off")
+        bus = await connect_bus(res)
     try:
-        ports = build_ports(spec)
+        ports = build_ports(spec, bus=bus, production=res.settings.mode == "production")
     except ValueError as exc:  # the registry's messages name the port and adapter, never an option value
         raise SettingsError(f"{env_name('host_ports_path')}: {exc}") from None
     for port, port_spec in spec.items():
-        if port_spec.get("adapter") == "memory":
+        if port != "audit" and port_spec.get("adapter") == "memory":
             res.stand_in(f"host port {port}")
     for f in fields(ports):
         close = getattr(getattr(ports, f.name), "aclose", None)
         if close is not None:
             res.on_close(close)
+    emitter = telemetry.AuditEmitter(ports.audit)
+    telemetry.install(emitter, service=res.service)
+
+    async def close_audit() -> None:
+        await emitter.aclose()  # drains for at most telemetry.DRAIN_TIMEOUT_S, before the bus it may publish to closes
+        telemetry.install(None)
+
+    res.on_close(close_audit)
     return ports
 
 
@@ -529,6 +557,27 @@ async def _sweep_audit(harness: DefaultConnectorHarness, settings: Settings) -> 
 async def _cancel(task: asyncio.Task[None]) -> None:
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
+
+
+class AuditToEvents:
+    """The connector ledger's sink plus one `connector.call` audit event per record (ids and codes only)."""
+
+    def __init__(self, inner: Any):
+        self._inner = inner
+
+    async def record(self, record: AuditRecord) -> None:
+        telemetry.audit(
+            "connector.call", tenant_id=record.tenant_id, user_id=record.user_id,
+            target={"connection_id": record.connection_id} if record.connection_id else {},
+            outcome={"ok": "success", "denied": "denied"}.get(record.outcome, "error"),  # type: ignore[arg-type]
+            reason="" if record.outcome == "ok" else record.detail or record.outcome,
+            attributes={
+                "connector": record.connector, "operation": record.operation, "kind": record.kind or "",
+                "args_hash": record.args_hash, "result_bytes": record.result_bytes,
+            },
+            duration_ms=record.duration_ms,
+        )
+        await self._inner.record(record)
 
 
 @dataclass
@@ -589,7 +638,7 @@ async def build_connectors(
     res.on_close(lambda: _cancel(refresher))
     spool_dir = res.settings.connector_outcome_spool_dir or Path(tempfile.gettempdir()) / "aiplane-outcome-spool"
     harness = DefaultConnectorHarness(
-        manifests, connections, TokenBroker(secrets, client_factory_for()), audit,
+        manifests, connections, TokenBroker(secrets, client_factory_for()), AuditToEvents(audit),
         ledger=ledger, spool=OutcomeSpool(spool_dir), intent_alert_after_s=res.settings.connector_intent_alert_after_s,
     )
     sweeper = asyncio.create_task(_sweep_audit(harness, res.settings))
