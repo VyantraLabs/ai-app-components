@@ -40,12 +40,17 @@ class PartialSender:
         if self._clock() - self._last >= self._interval:
             self._flush()
 
-    async def finish(self, *, failed: bool = False) -> None:
-        """Send what is buffered, then the `done` marker (`failed`: the client must discard the text)."""
+    async def finish(self, *, failed: bool = False, timeout_s: float = 2.0) -> None:
+        """Send what is buffered, then the `done` marker (`failed`: the client must discard the text).
+        Waits at most `timeout_s` for the publisher; what is still queued then is dropped, because
+        a slow Centrifugo must not hold the turn (or its cancellation) up."""
         self._flush()
         self._put({"text": "", "done": True, **({"failed": True} if failed else {})})
         self._queue.put_nowait(None)
-        await self._task
+        try:
+            await asyncio.wait_for(self._task, timeout_s)  # on timeout it cancels the drain task
+        except TimeoutError:
+            log.warning("chat partials dropped at the end of the turn (publisher too slow)")
 
     def _flush(self) -> None:
         if self._buffer:

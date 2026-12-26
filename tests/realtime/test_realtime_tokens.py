@@ -164,3 +164,13 @@ async def test_an_audience_port_error_issues_nothing_for_the_session_but_keeps_t
     with pytest.raises(ConnectionError):
         await iss.subscription_token(ident(["director"]), "durable:t1.session.s1.transcript")
     assert await iss.subscription_token(ident(["director"]), "durable:t1.user.u1")
+
+
+async def test_the_interim_chat_channel_is_refused_to_another_tenant_and_to_a_removed_member():
+    iss = issuer()
+    foreign = Identity(tenant_id="t2", user_id="u1", roles=["member"], session_id="s1")
+    with pytest.raises(PermissionError):
+        await iss.subscription_token(foreign, CHAT_PARTIALS)  # t1's channel name, t2's identity
+    assert CHAT_PARTIALS not in await issuer(sessions=StaticSessionContext(None, audience=["someone-else"])).allowed_channels(ident(["member"]), "s1")
+    with pytest.raises(PermissionError):
+        await issuer(sessions=StaticSessionContext(None, audience=["someone-else"])).subscription_token(ident(["member"]), CHAT_PARTIALS)
