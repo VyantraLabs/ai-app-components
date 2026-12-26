@@ -4,6 +4,15 @@ metadata:
   name: {{ .Release.Name }}-env
 data:
   AIPLANE_LOG_LEVEL: {{ .Values.config.logLevel | quote }}
+  {{- with .Values.observability.logFormat }}
+  AIPLANE_LOG_FORMAT: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.observability.otlpEndpoint }}
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ . | quote }}
+  {{- end }}
+  {{- if and (include "aiplane.auditBus" .) (include "aiplane.eventsOff" .) }}
+  {{- fail "audit.sinks has a bus sink but job events are off (config.events: off without a bridge): enable the bridge or drop the bus sink" }}
+  {{- end }}
   {{- with .Values.config.packs }}
   AIPLANE_PACKS: {{ . | quote }}
   {{- end }}
@@ -111,6 +120,10 @@ data:
     {{- required "files.platformConfig is required: --set-file files.platformConfig=config/default.yaml" .Values.files.platformConfig | nindent 4 }}
   host-ports.yaml: |
     {{- tpl .Values.files.hostPorts . | nindent 4 }}
+    {{- with .Values.audit.sinks }}
+    audit:
+    {{- toYaml . | nindent 6 }}
+    {{- end }}
   rate-limits.yaml: |
     {{- .Values.files.rateLimits | nindent 4 }}
 {{- if .Values.files.connectorManifests }}

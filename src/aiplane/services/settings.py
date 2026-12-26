@@ -52,6 +52,9 @@ class Settings(BaseModel):
 
     mode: Mode = "production"
     log_level: str = "INFO"
+    log_format: Literal["json", "text"] | None = None  # None: json in production, text in dev
+    otlp_endpoint: str | None = None  # OTEL_EXPORTER_OTLP_ENDPOINT: telemetry export is off while it is unset
+    otlp_headers: SecretStr | None = None  # OTEL_EXPORTER_OTLP_HEADERS, "name=value,..." (the values are credentials)
     http_port: int = 8080
     health_port: int = 8081
     config_path: Path | None = None
@@ -122,9 +125,13 @@ class Settings(BaseModel):
 
     def redact(self, text: str) -> str:
         """`text` with every secret value replaced, for the few log lines that echo library errors."""
-        for value in vars(self).values():
-            if isinstance(value, SecretStr) and value.get_secret_value():
-                text = text.replace(value.get_secret_value(), "[redacted]")
+        secrets = [v.get_secret_value() for v in vars(self).values() if isinstance(v, SecretStr)]
+        if self.otlp_headers:  # each header value is a credential on its own, not only the joined string
+            for pair in self.otlp_headers.get_secret_value().split(","):
+                value = pair.partition("=")[2].strip()
+                secrets += [value, *value.split()[-1:]]  # "Bearer abc": the scheme is not secret, the token is
+        for secret in filter(None, secrets):
+            text = text.replace(secret, "[redacted]")
         return text
 
 
@@ -132,6 +139,9 @@ _TABLE: tuple[tuple[str, str, Callable[[str], Any], str], ...] = (
     # field, env var, parser, what the parser expects (for the error message)
     ("mode", "AIPLANE_MODE", _choice("production", "dev"), "production or dev"),
     ("log_level", "AIPLANE_LOG_LEVEL", str, "text"),
+    ("log_format", "AIPLANE_LOG_FORMAT", _choice("json", "text"), "json or text"),
+    ("otlp_endpoint", "OTEL_EXPORTER_OTLP_ENDPOINT", str, "text"),
+    ("otlp_headers", "OTEL_EXPORTER_OTLP_HEADERS", SecretStr, "text"),
     ("http_port", "AIPLANE_HTTP_PORT", int, "an integer"),
     ("health_port", "AIPLANE_HEALTH_PORT", int, "an integer"),
     ("config_path", "AIPLANE_CONFIG_PATH", Path, "a path"),

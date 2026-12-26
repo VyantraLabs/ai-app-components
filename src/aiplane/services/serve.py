@@ -8,7 +8,7 @@ import signal
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import TYPE_CHECKING, Any
 
-from ..core.correlation import CorrelationFilter
+from ..core.correlation import CorrelationFilter, JsonFormatter, RedactFilter
 from .compose import Resources
 from .settings import Settings, SettingsError, StartupError, env_name, load_settings
 
@@ -16,13 +16,17 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
 
 
-def configure_logging(settings: Settings) -> None:
+def configure_logging(settings: Settings, service: str = "aiplane") -> None:
     level = settings.log_level.upper()
     if level not in logging.getLevelNamesMapping():
         raise SettingsError(f"{env_name('log_level')} must be a logging level such as INFO or DEBUG")
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s [%(correlation_id)s] %(message)s")
+    as_json = (settings.log_format or ("json" if settings.mode == "production" else "text")) == "json"
     for handler in logging.getLogger().handlers:
         handler.addFilter(CorrelationFilter())
+        handler.addFilter(RedactFilter(settings.redact))
+        if as_json:
+            handler.setFormatter(JsonFormatter(service, settings.redact))
 
 
 def stop_on_signal() -> asyncio.Event:
@@ -48,9 +52,9 @@ async def serve_app(app: FastAPI, port: int, stop: asyncio.Event) -> None:
     await serving
 
 
-async def run_api(build_app: Callable[[Settings], Awaitable[tuple[FastAPI, Resources]]]) -> None:
+async def run_api(build_app: Callable[[Settings], Awaitable[tuple[FastAPI, Resources]]], service: str) -> None:
     settings = load_settings()
-    configure_logging(settings)
+    configure_logging(settings, service)
     stop = stop_on_signal()
     app, res = await build_app(settings)
     try:

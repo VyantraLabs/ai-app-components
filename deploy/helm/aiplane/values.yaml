@@ -92,6 +92,20 @@ files:
     default_tpm: 200000
   connectorManifests: {}  # file name -> manifest YAML; empty keeps connectors off
 
+# Telemetry (docs/OBSERVABILITY.md). Everything is off until an endpoint is set.
+observability:
+  otlpEndpoint: ""        # OTLP/HTTP collector base URL (OTEL_EXPORTER_OTLP_ENDPOINT); traces and metrics are exported only while set.
+                          # Pods need egress to it: add a rule under network.extraEgress.
+  otlpHeadersSecret: {name: "", key: headers}   # Secret holding "name=value,..." for OTEL_EXPORTER_OTLP_HEADERS; empty sends none
+  logFormat: ""           # json or text (AIPLANE_LOG_FORMAT); empty means json, since pods always run in production mode
+
+# Audit events (docs/OBSERVABILITY.md). Rendered as the `audit:` list of host-ports.yaml, so do not also put one in files.hostPorts.
+# Empty keeps the default (the log sink). Entries: {adapter: log}, {adapter: bus}, {adapter: plugin, class: pkg.mod:Sink, options: {...}}
+# with {secret_ref: ...} for secrets. A bus sink gives the API pods AIPLANE_NATS_URL (natsSecret) and the nats egress rule.
+audit:
+  sinks: []
+  natsSecret: {name: aiplane-nats, key: url}
+
 connectorOutcomeSpool:    # where the job API keeps call outcomes it could not write; only a claim survives a pod replacement
   existingClaim: ""       # name of a PersistentVolumeClaim; empty uses an emptyDir (lost when the pod is replaced)
 

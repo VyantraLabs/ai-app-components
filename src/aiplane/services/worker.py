@@ -141,7 +141,7 @@ async def build(settings: Settings, pool: str, *, temporal: Client | None = None
         raise SettingsError(f"pool {pool!r} parses documents and this image has no docling; use the aiplane-worker-parse image")
     if PARSE_QUEUE in POOLS[pool] and settings.mode == "production":
         await _require_parse_sandbox(settings)
-    res = Resources(settings)
+    res = Resources(settings, service=f"worker-{pool}")
     async with compose.closes_on_error(res):
         deps = await compose.build_genflow_deps(res)
         client = temporal if temporal is not None else await compose.connect_temporal(res, lazy=False)
@@ -177,7 +177,7 @@ def _log_when_stopped(settings: Settings) -> Callable[[asyncio.Task[None]], None
 
 async def _serve(pool: str) -> None:
     settings = load_settings()
-    configure_logging(settings)
+    configure_logging(settings, f"worker-{pool}")
     stop = stop_on_signal()
     workers, res = await build(settings, pool)
     running = [asyncio.create_task(w.run()) for w in workers]

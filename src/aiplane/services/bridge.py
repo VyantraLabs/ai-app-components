@@ -5,11 +5,14 @@ is delivered to exactly one of them.
 """
 from __future__ import annotations
 
+import inspect
 import logging
 from functools import partial
+from typing import Any
 
-from ..core import durable
+from ..core import correlation, durable
 from ..core.bus import NatsBus
+from ..core.events import job_subject
 from ..realtime import BusToRealtimeBridge
 from . import compose, jobwatch
 from .compose import Resources
@@ -23,6 +26,31 @@ REQUIRED = ("nats_url", "redis_url", "centrifugo_api_url", "centrifugo_api_key")
 QUEUE_GROUP = "aiplane-bridge"
 
 
+def job_prefix(bus: Any) -> str:
+    """What the bridge subscribes to: `ai.*.job.` on NATS (any tenant), whose wildcard the in-memory bus does not match."""
+    root, _, kind, *_ = job_subject("t", "j", "k").split(".")
+    return ".".join([root, "*", kind] if isinstance(bus, NatsBus) else [root]) + "."
+
+
+def _per_message(bridge: BusToRealtimeBridge) -> Any:
+    """`bridge.handle` run under the message's correlation id and tenant, which are gone again afterwards."""
+
+    async def handle(subject: str, payload: dict[str, Any], **options: Any) -> None:
+        cid = payload.get("correlation_id")
+        tenant = payload.get("tenant_id")
+        tokens = (
+            correlation.current.set(cid if isinstance(cid, str) and correlation.valid(cid) else None),
+            correlation.tenant.set(tenant if isinstance(tenant, str) else None),
+        )
+        try:
+            await bridge.handle(subject, payload, **options)
+        finally:
+            correlation.current.reset(tokens[0])
+            correlation.tenant.reset(tokens[1])
+
+    return handle
+
+
 async def _nobody(tenant_id: str, job_id: str) -> list[str]:
     return []
 
@@ -33,7 +61,7 @@ async def build(settings: Settings) -> tuple[BusToRealtimeBridge, Resources]:
         raise SettingsError("AIPLANE_EVENTS=off: the bridge consumes job events; leave events on or do not run it")
     if settings.mode == "production":
         settings.require(*REQUIRED)
-    res = Resources(settings)
+    res = Resources(settings, service="bridge")
     compose.load_packs(settings)
     async with compose.closes_on_error(res):
         ports = await compose.build_host_ports(res, compose.build_secret_store(res))
@@ -49,8 +77,9 @@ async def build(settings: Settings) -> tuple[BusToRealtimeBridge, Resources]:
             subscribe, publisher, jobwatch.lookup(redis, ports.session_context) if redis is not None else _nobody,
             durable_kinds=durable.DURABLE_JOB_KINDS if stream else (),
         )
+        handle = _per_message(bridge)
         if stream:
-            consumer = durable.DurableConsumer(bus.jetstream(), partial(bridge.handle, strict=True))
+            consumer = durable.DurableConsumer(bus.jetstream(), partial(handle, strict=True))
             try:
                 await consumer.start()
             except durable.DurableStreamError as exc:
@@ -58,13 +87,15 @@ async def build(settings: Settings) -> tuple[BusToRealtimeBridge, Resources]:
             res.on_close(consumer.close)
             res.alive.append(lambda: consumer.running)
         log.info("bridge started, events durability %s", "jetstream" if stream else "core")
-        await bridge.start()
+        started = subscribe(job_prefix(bus), handle)
+        if inspect.isawaitable(started):
+            await started
     return bridge, res
 
 
 async def _serve() -> None:
     settings = load_settings()
-    configure_logging(settings)
+    configure_logging(settings, "bridge")
     stop = stop_on_signal()
     _, res = await build(settings)
     try:

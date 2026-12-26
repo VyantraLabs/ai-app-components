@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any
 
 from .compose import Resources
@@ -19,6 +20,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("aiplane.services.health")
 
+try:
+    VERSION = version("aiplane")
+except PackageNotFoundError:  # run from a source tree that was never installed
+    VERSION = "unknown"
 READY_TIMEOUT_S = 2.0
 _REASONS = {200: "OK", 404: "Not Found", 503: "Service Unavailable"}
 
@@ -26,7 +31,7 @@ _REASONS = {200: "OK", 404: "Not Found", 503: "Service Unavailable"}
 def liveness(res: Resources) -> tuple[int, dict[str, Any]]:
     healthy = all(probe() for probe in res.alive)
     return (200 if healthy else 503), {
-        "status": "ok" if healthy else "unhealthy", "mode": res.settings.mode, "in_memory": res.in_memory,
+        "status": "ok" if healthy else "unhealthy", "version": VERSION, "mode": res.settings.mode, "in_memory": res.in_memory,
     }
 
 

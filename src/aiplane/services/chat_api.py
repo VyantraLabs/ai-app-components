@@ -17,7 +17,7 @@ REQUIRED = ("config_path", "host_ports_path", "pg_url", "redis_url", "gateway_ur
 async def build_app(settings: Settings) -> tuple[FastAPI, Resources]:
     if settings.mode == "production":
         settings.require(*REQUIRED)
-    res = Resources(settings)
+    res = Resources(settings, service="chat-api")
     async with compose.closes_on_error(res):
         secrets = compose.build_secret_store(res)
         config = compose.load_platform_config(res)
@@ -31,12 +31,12 @@ async def build_app(settings: Settings) -> tuple[FastAPI, Resources]:
         runtime = compose.build_agent_runtime(res, config, llm, limiter, retrieval, ports, connectors, publisher, pool)
         app = create_app(runtime, ports.token_verifier)
         add_health_routes(app, res)
-        add_correlation(app)
+        add_correlation(app, "chat-api")
     return app, res
 
 
 def main() -> None:
-    run_main(run_api(build_app))
+    run_main(run_api(build_app, "chat-api"))
 
 
 if __name__ == "__main__":

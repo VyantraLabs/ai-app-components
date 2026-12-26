@@ -121,3 +121,7 @@ Session artifacts and live insights run no connector or web search. Connector se
 ## Chat answers
 
 A chat answer is built with the asker's access, so it is published to the asker's own channel `durable:{tenant}.user.{user}` (every identity may subscribe to its own), never to a session channel. Clients that listened on the session `chat` channel must move. A user id containing `. : * > #` or a space names no channel: the answer is returned and kept, but not published.
+
+## Audit sinks
+
+Optional `audit:` list in the host-ports YAML (`log`, `bus`, `plugin`), see `docs/OBSERVABILITY.md`. Production needs at least one entry when the key is present; absent means the log sink.
