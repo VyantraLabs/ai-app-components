@@ -6,19 +6,25 @@ Each disturbance is run once (a module fixture) and several checks read its reco
 - a duplicate anywhere fails;
 - events published WHILE a hop is down are checked separately and strictly: NATS core and the bridge keep nothing, so a
   deployment without a replay path fails those checks, and that is a finding, not a flake.
+- the bridge's durability mode (options.events_durability: jetstream | core, the setting the deployment runs) decides what is
+  promised for events published while the bridge is down: in jetstream mode they must arrive exactly once; in core mode that
+  loss is accepted, so the check is reported "not certified: durability mode core (loss accepted)", never passed. Every check
+  that depends on the mode names it in its note.
 Without a chaos hook every check here is "not certified".
 """
 import asyncio
 import time
 from dataclasses import dataclass, field
 
+import nats
 import pytest
 import realtime_kit as kit
 from realtime_kit import Client, Listener, Producer, run, seq_of, until
 
-from aiplane.certify import ensure
+from aiplane.certify import NotCertifiable, ensure
 
 pytestmark = pytest.mark.certify("resilience")
+STREAM = "AIPLANE_DURABLE_EVENTS"
 PRE, POST = [1, 2, 3], [4, 5, 6]
 DURING = [10, 11]
 
@@ -131,7 +137,7 @@ async def stream(wire, ids, chaos, cfg, target: str) -> Stream:
         async def emitter():
             n = 0
             while not stop.is_set():
-                await prod.emit(tenant, job, seq=n)
+                await prod.emit(tenant, job, "completed", 100, seq=n, event_id=f"{job}/{n}")   # a final event: the kind JetStream keeps
                 out.emitted.append((n, time.monotonic()))
                 n += 1
                 await asyncio.sleep(0.05)
@@ -171,10 +177,89 @@ def test_killing_the_bridge_mid_stream_duplicates_nothing_and_resumes(bridge_kil
                             f"({rec.marks['ready'] - rec.marks['kill']:.0f}s from kill to ready)")
 
 
-def test_events_published_while_the_bridge_is_down_are_delivered(bridge_kill):
-    """Strict: NATS core keeps nothing for a subscriber that is not there (a JetStream consumer would)."""
+@pytest.fixture(scope="module")
+def mode(wire, cfg) -> str:
+    """The durability mode the deployment runs, as declared by the operator; in jetstream mode the stream must exist."""
+    declared = cfg.options.get("events_durability")
+    if declared not in ("jetstream", "core"):
+        raise NotCertifiable("options.events_durability (jetstream or core) is not declared: the report cannot say which mode ran")
+    if declared == "jetstream":
+        async def stream_exists():
+            nc = await nats.connect(wire.nats, connect_timeout=10)
+            try:
+                await nc.jetstream().stream_info(STREAM)
+            finally:
+                await nc.drain()
+        try:
+            run(stream_exists())
+        except Exception as exc:  # noqa: BLE001 - the type is the finding
+            ensure(False, f"events_durability is jetstream but stream {STREAM} is not there ({type(exc).__name__})")
+    return declared
+
+
+def test_the_report_states_the_durability_mode_that_ran(mode, record_property):
+    record_property("note", f"events durability mode: {mode}")
+
+
+def _jetstream_only(mode: str) -> None:
+    if mode != "jetstream":
+        raise NotCertifiable("not certified: durability mode core (loss accepted)")
+
+
+def test_events_published_while_the_bridge_is_down_are_delivered(bridge_kill, mode, record_property):
+    """Strict, jetstream mode only: the stream keeps final events for the durable consumer. Core keeps nothing for a subscriber that is not there."""
+    _jetstream_only(mode)
+    record_property("note", f"durability mode jetstream: all {len(bridge_kill.emitted)} events published across the bridge outage arrived")
     lost = [s for s, _ in bridge_kill.emitted if s not in set(bridge_kill.listener.seqs())]
     ensure(not lost, f"{len(lost)} of {len(bridge_kill.emitted)} events published during the bridge outage never arrived (no replay path)")
+
+
+async def durable_outage(wire, ids, chaos, cfg) -> dict:
+    """Final events with event_ids (some published twice, as an activity retry does); every bridge pod is killed with grace 0 and the
+    deployment is held at zero for 8 s while events keep coming; then the bridge is brought back."""
+    tenant, user, job = ids.new("t"), ids.new("u"), ids.new("j")
+    sent: dict[int, str] = {}
+    async with Producer(wire) as prod:
+        await prod.watch(tenant, job, user)
+        listener = Listener(wire, tenant, user).start()
+        ensure(await until(lambda: listener.connects >= 1, 30), "the listener did not connect")
+
+        async def send(seq: int, repeat: bool = False):
+            sent[seq] = f"{job}/{seq}"
+            for _ in range(2 if repeat else 1):
+                await prod.emit(tenant, job, "completed", 100, seq=seq, event_id=sent[seq])
+
+        for seq in range(10):
+            await send(seq, repeat=seq % 3 == 0)
+        ensure(await until(lambda: len(listener.got) >= 10, 30), "the events before the kill did not arrive")
+        replicas = int(cfg.options.get("bridge_replicas", 2))
+        await asyncio.to_thread(chaos.kill_pod, "bridge", True)
+        await asyncio.to_thread(chaos.scale, "bridge", 0)
+        down_since = time.monotonic()
+        seq = 10
+        while time.monotonic() - down_since < 8:
+            await send(seq, repeat=seq % 4 == 0)
+            seq += 1
+            await asyncio.sleep(0.4)
+        await asyncio.to_thread(chaos.scale, "bridge", replicas)
+        for _ in range(10):
+            await send(seq, repeat=seq % 5 == 0)
+            seq += 1
+        await until(lambda: set(sent) <= set(listener.seqs()), cfg.recovery_s)
+        await asyncio.sleep(3)   # a duplicate would arrive about now
+        await listener.stop()
+    return {"sent": sent, "got_ids": [i for i in listener.event_ids], "seqs": listener.seqs(), "down_s": time.monotonic() - down_since}
+
+
+def test_killing_every_bridge_pod_for_8s_loses_and_duplicates_no_final_event(wire, ids, chaos, cfg, mode, record_property):
+    _jetstream_only(mode)
+    chaos.wait_ready("bridge", 5)
+    out = run(durable_outage(wire, ids, chaos, cfg))
+    sent_ids, got_ids = set(out["sent"].values()), out["got_ids"]
+    ensure(set(got_ids) == sent_ids, f"{len(sent_ids - set(got_ids))} of {len(sent_ids)} event_ids were never delivered (lost)")
+    ensure(len(got_ids) == len(sent_ids), f"{len(got_ids)} messages for {len(sent_ids)} distinct event_ids (duplicated)")
+    record_property("note", f"durability mode jetstream: {len(sent_ids)} distinct event_ids (repeats included), every bridge pod killed with grace 0, "
+                            f"0 pods for {out['down_s']:.0f}s, zero lost, zero duplicated")
 
 
 def test_restarting_nats_resumes_delivery_without_duplicates(wire, ids, chaos, cfg, record_property):

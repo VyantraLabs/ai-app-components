@@ -50,13 +50,11 @@ async def build(settings: Settings) -> tuple[BusToRealtimeBridge, Resources]:
             durable_kinds=durable.DURABLE_JOB_KINDS if stream else (),
         )
         if stream:
-            js = bus.jetstream()
+            consumer = durable.DurableConsumer(bus.jetstream(), partial(bridge.handle, strict=True))
             try:
-                await durable.ensure_stream(js)
+                await consumer.start()
             except durable.DurableStreamError as exc:
                 raise StartupError(str(exc)) from None
-            consumer = durable.DurableConsumer(js, partial(bridge.handle, strict=True))
-            await consumer.start()
             res.on_close(consumer.close)
             res.alive.append(lambda: consumer.running)
         log.info("bridge started, events durability %s", "jetstream" if stream else "core")

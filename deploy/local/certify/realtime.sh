@@ -2,6 +2,8 @@
 # Certification: install shape C (the bridge), run the aiplane.certify CLI (component realtime) against port-forwards of Centrifugo,
 # NATS and the cache, with the chaos hook on and then off, uninstall. Usage: realtime.sh   Env: OUT (report directory), PY (python with
 # the dev extra plus websockets, nats-py, redis, pyjwt), LOCK (cluster lock directory shared by every certify script).
+# Three runs: JetStream mode with the chaos hook on, JetStream mode with it off, then core mode (helm upgrade, events.durability=core)
+# with it on. The report of each run states the mode; in core mode the bridge-outage check is "not certified: durability mode core".
 # Shape C has no public token or event endpoint and no seed path: the suite signs tokens with the dev HMAC secret, writes the job API's
 # "who asked" record to the cache and publishes job events on NATS itself (tests/certify/README.md, real-time).
 set -euo pipefail
@@ -9,7 +11,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../smoke/lib.sh"; guard
 NS=aiplane-shape-c; OUT="${OUT:-$REPO/certify-reports}"; CONF="$HERE/certify/realtime.local.yaml"
 LOCK="${LOCK:-/private/tmp/claude-501/s/490894524300/scratchpad/aiplane-cluster.lock}"
 PFS=(); HAVE_LOCK=""
-cleanup() { for p in ${PFS[@]+"${PFS[@]}"}; do pkill -P "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true; done; rm -f "${CONFIG:-}" "${NOCHAOS:-}"
+cleanup() { for p in ${PFS[@]+"${PFS[@]}"}; do pkill -P "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true; done; rm -f "${CONFIG:-}" "${NOCHAOS:-}" "${COREONLY:-}"
   if [ -n "$HAVE_LOCK" ]; then
     echo "-- uninstall"; shape_down $NS "" || true
     echo "-- restoring dependencies"; deps_scale 1 postgres temporal minio redis || true
@@ -36,8 +38,12 @@ forward() {   # <local port> <namespace> <svc> <remote port>: restarted in a loo
 CP=${CP:-18000}; NP=${NP:-14222}; RP=${RP:-16379}
 forward $CP aiplane-deps centrifugo 8000; forward $NP aiplane-deps nats 4222; forward $RP aiplane-deps valkey 6379
 for _ in $(seq 60); do curl -fs --max-time 2 "http://127.0.0.1:$CP/health" >/dev/null 2>&1 && break; sleep 1; done
-CONFIG=$(mktemp); sed "s/@CENTRIFUGO@/$CP/; s/@NATS@/$NP/; s/@CACHE@/$RP/" "$CONF" > "$CONFIG"
+CONFIG=$(mktemp); sed "s/@CENTRIFUGO@/$CP/; s/@NATS@/$NP/; s/@CACHE@/$RP/; s/@DURABILITY@/jetstream/" "$CONF" > "$CONFIG"
 certify() { PYTHONPATH="$REPO/src" "$PY" -m aiplane.certify --component realtime --out "$OUT" --config "$1"; }
-echo "== run 1: chaos hook on"; certify "$CONFIG" || echo "exit $?"
+echo "== run 1: jetstream mode, chaos hook on"; certify "$CONFIG" || echo "exit $?"
 NOCHAOS=$(mktemp); sed 's/kind: kubectl/kind: none/' "$CONFIG" > "$NOCHAOS"
-echo "== run 2: chaos hook off (resilience must be reported not certified)"; certify "$NOCHAOS" || echo "exit $?"
+echo "== run 2: jetstream mode, chaos hook off (resilience must be reported not certified)"; certify "$NOCHAOS" || echo "exit $?"
+echo "== run 3: core mode, chaos hook on"
+shape_upgrade realtime $NS --set config.eventsDurability=core
+COREONLY=$(mktemp); sed 's/events_durability: jetstream/events_durability: core/' "$CONFIG" > "$COREONLY"
+certify "$COREONLY" || echo "exit $?"

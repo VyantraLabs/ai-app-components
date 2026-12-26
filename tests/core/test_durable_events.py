@@ -149,3 +149,32 @@ async def test_the_consumer_is_durable_explicit_ack_with_the_architect_limits():
     assert consumer.running
     await consumer.close()
     assert not consumer.running
+
+
+async def test_after_an_error_the_consumer_binds_again_so_a_nats_that_lost_its_store_recovers():
+    binds, fetched = [], []
+
+    class Sub:
+        def __init__(self, n):
+            self.n = n
+
+        async def fetch(self, size, timeout):
+            if self.n == 1:
+                raise NotFoundError
+            fetched.append(self.n)
+            await asyncio.sleep(10)
+
+    class Js(FakeJs):
+        async def pull_subscribe(self, subject, durable, stream):
+            binds.append(1)
+            return Sub(len(binds))
+
+    js = Js()
+    consumer = durable.DurableConsumer(js, None)
+    await consumer.start()
+    for _ in range(50):
+        if fetched:
+            break
+        await asyncio.sleep(0.1)
+    await consumer.close()
+    assert fetched == [2] and len(js.added) == 2  # the stream was made again on the second bind (the fake keeps none)

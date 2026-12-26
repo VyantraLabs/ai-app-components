@@ -78,8 +78,18 @@ Client steps:
 Server side: `RealtimePublisher.history_remove(channel)` calls Centrifugo's `history_remove` (one field,
 `channel`; the stream position is kept, so offsets do not restart) and `clear_history(tenant_id, session_id, suffix)`
 does it for a session's durable channel. Any JetStream stream a deployment adds over `ai.*.session.*.transcript` must
-have `max_age` 600 s or less, so a retracted segment does not outlive the recall; aiplane creates none (core NATS
-keeps nothing).
+have `max_age` 600 s or less, so a retracted segment does not outlive the recall; aiplane creates none, and the bridge
+refuses to start when one is longer (see Delivery guarantees).
+
+## Delivery guarantees (`events.durability`)
+
+- `jetstream` (default): the final job events (`completed`, `failed`) are kept in the JetStream stream `AIPLANE_DURABLE_EVENTS` (1 h, 512 MiB, file storage) and delivered by a durable consumer, so they are **at-least-once within 1 hour**: a bridge that is down for less than that loses none. The bridge acks after Centrifugo accepted every watcher's publish; a redelivery carries the same idempotency key (SHA-256 of `event_id|user_id`), and the client body carries `event_id`: **clients drop a repeat by `event_id`**.
+- There is **no ordering across kinds**: progress travels on core NATS, final events through the stream, so a `progress` can arrive after a `completed`.
+- The history of the user's durable channel and the "who asked" record (`aiplane:jobwatch:...`, 7 days) live in the cache and Centrifugo's engine: **both must persist** (Redis or Valkey with persistence). If the cache loses them, history is lost and a job's user is no longer known, so its events are dropped.
+- Session subjects, audit events and job progress stay **at-most-once** (core NATS). No stream is created over them, and the bridge refuses to start when another stream keeps `ai.*.session.>` longer than 600 s (excluded speech must not outlive a recall).
+- `core`: everything is core NATS, an event published while the bridge is down is lost. Choose it when that loss is accepted.
+- NATS must run with JetStream (`-js`) and a persistent store for the stream to outlive a NATS restart. The local kind NATS (`deploy/local/deps/nats.yaml`) has none: a restart empties it.
+- The bridge logs the mode at start and `/readyz` reports `events_durability`; certification declares it (`options.events_durability`) and states it in the report.
 
 ## Envoy route notes
 
@@ -128,4 +138,5 @@ outage you want recovery to cover.
   confirms it and skips without Centrifugo; it has not run.
 - The transcript route against a real PostgreSQL through `build_app` and the job API's `aiplane_job` role was not
   run end to end; the route tests use the in-memory store, and the grant test only checks the role's privileges.
-- The JetStream `max_age` rule is advice for deployments that add a stream; nothing here checks it.
+- The JetStream `max_age` rule is checked by the bridge at start-up (fake and a real NATS 2.15.4 in `tests/core/test_durable_integration.py`).
+- Workers publish final events with core `publish` plus `Nats-Msg-Id`; they do not wait for a JetStream ack.

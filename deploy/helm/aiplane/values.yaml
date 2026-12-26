@@ -31,6 +31,12 @@ config:
   # off: workers publish job events to a no-op sink and need no NATS (AIPLANE_EVENTS=off). Honoured only while
   # the bridge is disabled: with a bridge the bus is always wired. Set it for an install nothing consumes events from.
   events: "on"
+  # jetstream (default): final job events (completed, failed) are kept in the JetStream stream AIPLANE_DURABLE_EVENTS (1 h, 512 MiB,
+  # file storage) until the bridge has delivered them, so a bridge restart loses none; the bridge creates the stream. NATS must run
+  # with JetStream (-js) and a persistent volume for the store (without one a NATS restart empties the stream). Progress and session
+  # subjects stay on NATS core. core: nothing is kept and an event published while the bridge is down is lost (loss accepted).
+  # The bridge refuses to start when a stream over session subjects keeps messages longer than 600 s.
+  eventsDurability: "jetstream"
   pgPoolMax: ""
   workerMaxConcurrentActivities: ""
   tenantJobCap: 4           # bulk and ingest jobs one tenant may run at once; the rest show as queued

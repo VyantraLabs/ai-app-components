@@ -126,13 +126,18 @@ class DurableConsumer:
         self._js, self._handler = js, handler
         self._task: asyncio.Task | None = None
 
-    async def start(self) -> None:
+    async def _bind(self) -> Any:
+        """Stream, consumer and a pull subscription; again after an error, because a NATS whose store was lost has none of them."""
+        await ensure_stream(self._js)
         await self._js.add_consumer(STREAM, ConsumerConfig(
             durable_name=CONSUMER, ack_policy=AckPolicy.EXPLICIT, ack_wait=ACK_WAIT_S,
             max_deliver=MAX_DELIVER, filter_subjects=durable_filters(),
         ))
-        sub = await self._js.pull_subscribe(durable_filters()[0], durable=CONSUMER, stream=STREAM)
-        self._task = asyncio.create_task(self._run(sub))
+        return await self._js.pull_subscribe(durable_filters()[0], durable=CONSUMER, stream=STREAM)
+
+    async def start(self) -> None:
+        """Raises DurableStreamError when the setup breaks a rule, so the bridge does not start."""
+        self._task = asyncio.create_task(self._run(await self._bind()))
 
     @property
     def running(self) -> bool:
@@ -146,11 +151,14 @@ class DurableConsumer:
     async def _run(self, sub: Any) -> None:
         while True:
             try:
+                if sub is None:
+                    sub = await self._bind()
                 msgs = await sub.fetch(10, timeout=5)
-            except TimeoutError:
+            except asyncio.TimeoutError:
                 continue
-            except nats.errors.Error as exc:  # a lost connection or consumer: try again, the client reconnects
+            except (nats.errors.Error, DurableStreamError) as exc:  # a lost connection, stream or consumer: bind again
                 log.warning("durable event fetch failed (%s)", type(exc).__name__)
+                sub = None
                 await asyncio.sleep(1)
                 continue
             for msg in msgs:

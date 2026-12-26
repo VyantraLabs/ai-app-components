@@ -217,12 +217,17 @@ class Producer:
                 await asyncio.sleep(1)
 
     async def emit(self, tenant: str, job: str, kind: str = "progress", percent: int = 0, seq: int | None = None, *,
-                   detail: dict | None = None, subject_tenant: str | None = None, subject_kind: str | None = None) -> None:
+                   detail: dict | None = None, subject_tenant: str | None = None, subject_kind: str | None = None,
+                   event_id: str | None = None) -> None:
+        """`event_id` is what the worker's publish_progress adds: it rides in the body and as the Nats-Msg-Id header."""
         body = {"tenant_id": tenant, "job_id": job, "kind": kind, "percent": percent, "detail": detail or ({"seq": seq} if seq is not None else {})}
-        await self.raw(job_subject(subject_tenant or tenant, job, subject_kind or kind), json.dumps(body).encode())
+        if event_id:
+            body["event_id"] = event_id
+        await self.raw(job_subject(subject_tenant or tenant, job, subject_kind or kind), json.dumps(body).encode(),
+                       {"Nats-Msg-Id": event_id} if event_id else None)
 
-    async def raw(self, subject: str, data: bytes) -> None:
-        await self.nc.publish(subject, data)
+    async def raw(self, subject: str, data: bytes, headers: dict | None = None) -> None:
+        await self.nc.publish(subject, data, headers=headers)
         await self.nc.flush(10)
 
 
@@ -239,6 +244,7 @@ class Listener:
     tenant: str
     user: str
     got: list[tuple[int, int]] = field(default_factory=list)
+    event_ids: list[str | None] = field(default_factory=list)   # the event_id of every delivery, in step with `got`
     recovered: list[bool] = field(default_factory=list)
     connects: int = 0
     _epoch: str | None = None
@@ -251,6 +257,7 @@ class Listener:
 
     def _take(self, pub: dict) -> None:
         self.got.append((pub["offset"], seq_of(pub)))
+        self.event_ids.append(pub["data"]["payload"].get("event_id"))
         self._offset = max(self._offset, pub["offset"])
 
     async def _run(self) -> None:
