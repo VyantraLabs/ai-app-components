@@ -11,6 +11,7 @@ Trace propagation works without the OTel SDK (the API's non-recording spans stil
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
@@ -192,6 +193,11 @@ def install(emitter: AuditEmitter | None, service: str = "aiplane") -> None:
     _emitter, _service = emitter, service
 
 
+def deterministic_event_id(*parts: str) -> str:
+    """Same parts, same id: a retried activity re-emits an event the bus can drop by Nats-Msg-Id."""
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:32]
+
+
 def audit(
     action: str,
     *,
@@ -202,12 +208,14 @@ def audit(
     reason: str = "",
     attributes: Mapping[str, int | float | bool | str] | None = None,
     duration_ms: int | None = None,
+    event_id: str | None = None,
 ) -> None:
     if _emitter is None:
         return
     trace_id, span_id = correlation.trace_ids()
     try:
         _emitter.emit(AuditEvent(
+            **({"event_id": event_id} if event_id else {}),
             tenant_id=tenant_id, user_id=user_id, service=_service, action=action, target=dict(target or {}),
             outcome=outcome, reason=reason, attributes=dict(attributes or {}), duration_ms=duration_ms,
             correlation_id=correlation.current.get(), trace_id=trace_id, span_id=span_id,

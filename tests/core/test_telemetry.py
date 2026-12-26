@@ -157,3 +157,26 @@ def test_every_audit_literal_is_in_the_closed_actions_tuple():
                 used.add(n.args[0].value)
     assert "access.denied" in used and used <= set(telemetry.ACTIONS)
     assert len(set(telemetry.ACTIONS)) == len(telemetry.ACTIONS) == 26
+
+
+def test_deterministic_event_id_is_stable_and_action_sensitive():
+    a = telemetry.deterministic_event_id("wf-1", "act-1", "source.synced")
+    assert a == telemetry.deterministic_event_id("wf-1", "act-1", "source.synced")
+    assert a != telemetry.deterministic_event_id("wf-1", "act-1", "source.frozen")
+    assert len(a) == 32 and int(a, 16) >= 0
+
+
+async def test_audit_event_id_reaches_the_bus_payload_and_default_stays_unique():
+    bus = InMemoryBus()
+    emitter = AuditEmitter([BusSink(bus)])
+    telemetry.install(emitter)
+    try:
+        eid = telemetry.deterministic_event_id("wf", "act", "job.completed")
+        telemetry.audit("job.completed", tenant_id="t1", event_id=eid)
+        telemetry.audit("job.completed", tenant_id="t1")
+        telemetry.audit("job.completed", tenant_id="t1")
+        await emitter.aclose()
+    finally:
+        telemetry.install(None)
+    ids = [p["event_id"] for _, p in bus.published]
+    assert ids[0] == eid and len(set(ids)) == 3

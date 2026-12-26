@@ -12,6 +12,8 @@ What never appears: prompts, queries, answers, document text, file names, titles
 
 Call `audit(action, tenant_id=..., user_id=..., target={"session_id": ...}, outcome=..., reason=..., attributes=..., duration_ms=...)`. It fills time, service, correlation id and trace ids. It is a no-op until a service calls `install(emitter, service=name)`, and it never raises: an invalid event is counted (`aiplane.audit.invalid`) and logged by exception class name. Tests reset with `telemetry.install(None)`.
 
+Deterministic ids: `audit(..., event_id=...)` overrides the random id (default: uuid4 hex). Code that runs inside a Temporal activity, where a retry would emit again, passes `telemetry.deterministic_event_id(workflow_id, activity_id, action)` (sha256 of the parts joined by `|`, first 32 hex chars; never the run id), so `Nats-Msg-Id` repeats and JetStream drops the duplicate. `SourceService.finish` does this for `source.synced`; outside an activity it stays random.
+
 Delivery is best effort: `emit` never blocks; a full queue (10 000) drops the newest event and counts it; a sink that raises is counted and logged by class name, with no retry. Connector call intents are not covered by this path: they stay fail-closed in the connector ledger.
 
 A rejected token is a metric only (`aiplane.auth.rejected`, no attributes): it has no trusted tenant, so it is never an audit event.

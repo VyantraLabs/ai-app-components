@@ -73,8 +73,22 @@ def validate_ref(ref: SourceRef) -> None:
         raise ValueError("assigned_principals only apply to access_mode='assigned'")
 
 
-def _audit(action: str, tenant_id: str, user_id: str | None, source_id: str, kind: str) -> None:
-    telemetry.audit(action, tenant_id=tenant_id, user_id=user_id, target={"source_id": source_id}, attributes={"kind": kind})
+def _activity_event_id(action: str) -> str | None:
+    """Stable across retries of one activity (workflow id + activity id, not the run id); None outside one."""
+    try:
+        from temporalio import activity
+
+        info = activity.info()
+    except (ImportError, RuntimeError):
+        return None
+    return telemetry.deterministic_event_id(info.workflow_id, info.activity_id, action)
+
+
+def _audit(action: str, tenant_id: str, user_id: str | None, source_id: str, kind: str, *, deterministic: bool = False) -> None:
+    telemetry.audit(
+        action, tenant_id=tenant_id, user_id=user_id, target={"source_id": source_id}, attributes={"kind": kind},
+        event_id=_activity_event_id(action) if deterministic else None,
+    )
 
 
 class SourceService:
@@ -604,7 +618,7 @@ class SourceService:
             ):
                 return SyncFinish(status="superseded")  # taken over, or removed, since the summary
             out.cursor_stored = advance
-            _audit("source.synced", tenant, identity.user_id, source_id, source.ref.kind)
+            _audit("source.synced", tenant, identity.user_id, source_id, source.ref.kind, deterministic=True)
         # the only record of these documents is the row: no item row means nothing else refers to them
         await self._drop_orphans(tenant, summary.indexing)
         await self._staging.clear(tenant, source_id, owner)
