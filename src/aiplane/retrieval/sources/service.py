@@ -20,6 +20,7 @@ import time
 import uuid
 from collections.abc import Callable
 
+from aiplane.core import telemetry
 from aiplane.core.access import NOBODY
 from aiplane.core.models import DocumentTree, Identity
 
@@ -70,6 +71,10 @@ def validate_ref(ref: SourceRef) -> None:
             raise ValueError("assigned access needs assigned_principals, or options.tenant_wide=True")
     elif ref.assigned_principals:
         raise ValueError("assigned_principals only apply to access_mode='assigned'")
+
+
+def _audit(action: str, tenant_id: str, user_id: str | None, source_id: str, kind: str) -> None:
+    telemetry.audit(action, tenant_id=tenant_id, user_id=user_id, target={"source_id": source_id}, attributes={"kind": kind})
 
 
 class SourceService:
@@ -136,6 +141,7 @@ class SourceService:
             status="frozen" if ref.frozen else "active",
         )
         await self._store.put_source(source)
+        _audit("source.registered", source.tenant_id, identity.user_id, source.source_id, ref.kind)
         return source
 
     async def freeze(self, source_id: str, identity: Identity) -> RegisteredSource:
@@ -146,6 +152,7 @@ class SourceService:
         source.status = "frozen"
         if not await self._store.update_source(source):
             raise KeyError(source_id)
+        _audit("source.frozen", source.tenant_id, identity.user_id, source_id, source.ref.kind)
         return source
 
     async def remove(self, source_id: str, identity: Identity) -> None:
@@ -154,6 +161,7 @@ class SourceService:
         # First, so no running sync writes anything back; it stays retryable if a delete fails.
         await self._store.mark_removing(source.tenant_id, source.source_id)
         await self._purge(source)
+        _audit("source.removed", source.tenant_id, identity.user_id, source_id, source.ref.kind)
 
     async def _purge(self, source: RegisteredSource) -> None:
         """Finish a removal: every document the source may have produced (committed, pending or named by a
@@ -596,6 +604,7 @@ class SourceService:
             ):
                 return SyncFinish(status="superseded")  # taken over, or removed, since the summary
             out.cursor_stored = advance
+            _audit("source.synced", tenant, identity.user_id, source_id, source.ref.kind)
         # the only record of these documents is the row: no item row means nothing else refers to them
         await self._drop_orphans(tenant, summary.indexing)
         await self._staging.clear(tenant, source_id, owner)
@@ -625,6 +634,9 @@ class SourceService:
     ) -> SourceIngestReport:
         """All steps in this process: staging in memory unless a store was given."""
         owner = "inline-" + uuid.uuid4().hex
+        # shortcut: audited only for this in-process run; a workflow-driven sync is requested at the route
+        source = await self.get(source_id, identity)
+        _audit("source.sync_requested", source.tenant_id, identity.user_id, source_id, source.ref.kind)
         plan, unchanged = await self._plan(source_id, identity, owner, user_token, full=full, reconcile=reconcile)
         report = SourceIngestReport(source_id=source_id, frozen=plan.status == "frozen", warnings=plan.warnings)
         if plan.status != "planned":
