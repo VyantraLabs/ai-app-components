@@ -54,6 +54,14 @@ helm_shape() {   # <install|upgrade> <tree> <tag> <hostports file or ''>
 # the session_context entry of the host ports file changed after v0.2.0 (static audience -> http adapter): each side gets its own tree's file
 hostports() { [ ${#HP[@]} -gt 0 ] && echo "$1/deploy/local/smoke/${HP[0]}" || true; }
 
+# A forward is bound to one pod: after an install or upgrade restart them (the outer loops reconnect) and wait until they answer,
+# or the check's first request lands on a dead forward ("server disconnected").
+refresh_forwards() {
+  pkill -f "kubectl.* -n $NS port-forward" 2>/dev/null || true
+  local ports; case "$COMP" in retrieval) ports=18080;; jobs) ports="18082 18083";; sources) ports="18081 18082";; agents) ports="18190 18191";; esac
+  sleep 2; for p in $ports; do for _ in $(seq 60); do curl -fs --max-time 2 "http://127.0.0.1:$p/healthz" >/dev/null 2>&1 && break; sleep 1; done; done
+}
+
 hook() {
   [ -n "${AIPLANE_UPGRADE_OUTER:-}" ] || { echo "refusing: this hook runs only under 'upgrade.sh $COMP' (it holds the cluster lock and the port-forwards)" >&2; exit 2; }
   conf "$COMP"
@@ -62,12 +70,11 @@ hook() {
       echo "-- prepare_old: $COMP at $OLD_REF"
       preclean $NS; ensure_roles; create_db $DB; [ "$COMP" = sources ] && ensure_bucket
       deps_scale 0 $OFF; ns_up $NS; secrets; stub_up $NS
-      helm_shape install "$OLD" "$OLD_REF" "$(hostports "$OLD")"; seed ;;
+      helm_shape install "$OLD" "$OLD_REF" "$(hostports "$OLD")"; seed; refresh_forwards ;;
     upgrade)
       echo "-- upgrade: $COMP to the working tree"
       helm_shape upgrade "$REPO" local "$(hostports "$REPO")"
-      # a port-forward is bound to a pod that no longer exists: the loops reconnect
-      pkill -f "kubectl.* -n $NS port-forward" 2>/dev/null || true; sleep 3 ;;
+      refresh_forwards ;;
     *) echo "unknown phase $PHASE" >&2; exit 2 ;;
   esac
 }
@@ -99,6 +106,7 @@ run_one() {
   esac
   # some suites' fixtures call the API before the check runs prepare_old (it installs the old version again, from scratch)
   AIPLANE_UPGRADE_OUTER=1 "$0" "$comp" prepare_old
+  for _ in $(seq 60); do curl -fs --max-time 2 "$url/healthz" >/dev/null 2>&1 && break; sleep 2; done   # the forward loops need a moment
   echo "== $comp: upgrade checks ($OLD_REF -> working tree)"
   AIPLANE_UPGRADE_OUTER=1 PYTEST_ADDOPTS="-k upgrade" PYTHONPATH="$REPO/src" \
     "$PY" -m aiplane.certify --component "$comp" --url "$url" --config "$tmp" --out "$OUT" || echo "exit $?"

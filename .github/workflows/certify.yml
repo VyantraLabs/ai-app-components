@@ -162,7 +162,7 @@ jobs:
       - name: Shape C, real-time
         if: ${{ !cancelled() }}
         run: deploy/local/certify/realtime.sh
-      # KNOWN FINDINGS, decision pending: events lost during a bridge outage, and the cache restart check. The suite reports them as
+      # KNOWN FINDINGS, fix pending (the JetStream work): events lost during a bridge outage, and the cache restart check. The suite reports them as
       # failures (nothing is excluded); this step keeps the workflow green until the fix is decided. Drop continue-on-error then.
       - name: Gate, real-time (known failures, pending decision)
         if: ${{ !cancelled() }}
