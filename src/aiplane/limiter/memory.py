@@ -5,6 +5,7 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable
 
+from ..core.telemetry import counter
 from .config import RateConfig
 
 
@@ -46,6 +47,7 @@ class InMemoryTokenLimiter:
             if wait <= 0:
                 return
             if deadline is not None and self._clock() + wait > deadline:
+                counter("aiplane.limiter.rejections").add(1, {"reason": "timeout"})
                 raise TimeoutError(f"rate limit wait of {wait:.1f}s exceeds timeout")
             await self._sleep(wait)
 

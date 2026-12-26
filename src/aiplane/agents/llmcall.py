@@ -38,12 +38,13 @@ class ModelCaller:
         response_schema: dict[str, Any] | None = None,
         max_output_tokens: int = 1024,
         on_delta: Callable[[str], Awaitable[None]] | None = None,
+        user_id: str | None = None,
     ) -> tuple[LLMResponse, BuiltPrompt]:
         model = self.config.model_for(tier)
         built = ContextBuilder(model).build(
             system, task, slots or [], max_output_tokens=min(max_output_tokens, model.max_output_tokens)
         )
-        common = {"tenant_id": tenant_id, "model": model, "built": built, "feature": feature, "session_id": session_id}
+        common = {"tenant_id": tenant_id, "model": model, "built": built, "feature": feature, "session_id": session_id, "user_id": user_id}
         if on_delta is not None and response_schema is None and hasattr(self.llm, "chat_stream"):
             resp = await guarded_chat_stream(self.llm, self.limiter, on_delta=on_delta, **common)
         else:  # no streaming client, or JSON output that is only useful whole

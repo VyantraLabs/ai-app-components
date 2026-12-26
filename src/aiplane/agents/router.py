@@ -65,6 +65,7 @@ class Router:
         resp, _ = await self.caller.call(
             tenant_id=identity.tenant_id,
             session_id=turn.session_id,
+            user_id=identity.user_id,
             tier="small",
             feature="chat_route",
             system=ROUTER_PROMPT,

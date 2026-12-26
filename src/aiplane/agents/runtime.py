@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
@@ -30,6 +31,7 @@ from ..core.models import (
     content_hash,
 )
 from ..core.ports import LLMClient, PrincipalResolver, Retriever, Tool, ToolProvider
+from ..core.telemetry import audit
 from ..ctxbuild import (
     Slot,
     TokenCounter,
@@ -67,6 +69,7 @@ SUMMARY_SYSTEM = (
 )
 
 _TURN_ID: ContextVar[str] = ContextVar("chat_turn_id", default="")  # one per handle_turn; ties partials to the final answer
+_STATS: ContextVar[dict[str, Any]] = ContextVar("chat_turn_stats")  # partials sent and cache hit, read by the turn's audit event
 OnToken = Callable[[str], Awaitable[None]]
 Publish = Callable[[str, str, dict[str, Any]], Awaitable[None]]
 
@@ -125,6 +128,35 @@ class AgentRuntime:
     async def handle_turn(
         self, turn: ChatTurn, identity: Identity, on_token: OnToken | None = None
     ) -> ChatAnswer:
+        """One audit event per turn, whatever its outcome: ids, counts and codes, never text."""
+        stats = {"partials": 0, "cache_hit": False, "model_calls": 0}
+        _STATS.set(stats)
+        started = time.monotonic()
+        outcome, reason = "success", ""
+        try:
+            answer = await self._turn(turn, identity, on_token)
+            stats["model_calls"] = answer.model_calls
+            return answer
+        except NotSessionMember:
+            outcome, reason = "denied", "not_a_session_member"
+            raise
+        except BaseException as exc:
+            outcome, reason = "error", type(exc).__name__
+            raise
+        finally:
+            audit(
+                "chat.turn", tenant_id=identity.tenant_id, user_id=identity.user_id or None,
+                target={"session_id": turn.session_id, "conversation_id": turn.conversation_id} if turn.session_id
+                else {"conversation_id": turn.conversation_id},
+                outcome=outcome, reason=reason,  # type: ignore[arg-type]
+                attributes={
+                    "persona": turn.persona_id or "", "model_calls": stats["model_calls"],
+                    "partial_count": stats["partials"], "cache_hit": stats["cache_hit"],
+                },
+                duration_ms=int((time.monotonic() - started) * 1000),
+            )
+
+    async def _turn(self, turn: ChatTurn, identity: Identity, on_token: OnToken | None) -> ChatAnswer:
         d = self.deps
         _TURN_ID.set(uuid.uuid4().hex)
         await self._admit(turn, identity)  # before anything, the answer cache included
@@ -137,6 +169,7 @@ class AgentRuntime:
         cacheable = bool(identity.user_id)  # callers without an id cannot be told apart
         hit = d.cache.get(key) if cacheable else None
         if hit is not None:
+            _STATS.get()["cache_hit"] = True
             return await self._finish(turn, identity, hit, on_token)
 
         decision = await self.router.route(turn, identity)
@@ -296,6 +329,7 @@ class AgentRuntime:
             resp, built = await self.caller.call(
                 tenant_id=identity.tenant_id,
                 session_id=turn.session_id,
+                user_id=identity.user_id,
                 tier=persona.model_tier if persona else "large",
                 feature=f"chat_{route}",
                 system=persona.system_prompt if persona else GENERIC_SYSTEM,
@@ -307,9 +341,11 @@ class AgentRuntime:
         except BaseException:
             if sender:
                 await sender.finish(failed=True)
+                _STATS.get()["partials"] += sender.published
             raise
         if sender:
             await sender.finish()
+            _STATS.get()["partials"] += sender.published
         ids = extract_citation_ids(resp.text)
         valid, invalid = verify_citations(ids, id_map, kept=built.kept_items.get("evidence", []))
         text = resp.text
@@ -383,6 +419,7 @@ class AgentRuntime:
         resp, _ = await self.caller.call(
             tenant_id=identity.tenant_id,
             session_id=turn.session_id,
+            user_id=identity.user_id,
             tier="small",
             feature="chat_summary",
             system=SUMMARY_SYSTEM,

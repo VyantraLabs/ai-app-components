@@ -13,6 +13,8 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from ..core.telemetry import counter
+
 log = logging.getLogger(__name__)
 
 
@@ -33,6 +35,7 @@ class PartialSender:
         self._last = float("-inf")  # the first delta goes out at once: it is the first-token latency
         self._seq = 0
         self._broken = False
+        self.published = 0  # text messages that went out, the done marker excluded
         self._task = asyncio.create_task(self._drain())
 
     async def add(self, delta: str) -> None:
@@ -71,6 +74,8 @@ class PartialSender:
                     await self._admit()  # still a member? it raises when not, which stops the partials
                     self._admitted_at = self._clock()
                 await self._publish("user_ephemeral", "chat.partial", payload)
+                self.published += not payload["done"]
             except Exception as exc:  # noqa: BLE001  partials are best effort; the class name only, ids and text stay out of the log
                 self._broken = True
+                counter("aiplane.chat.partial_failures").add(1)
                 log.warning("chat partials stopped (%s)", type(exc).__name__)
