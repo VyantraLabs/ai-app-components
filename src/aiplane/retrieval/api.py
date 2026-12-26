@@ -9,6 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
+from aiplane.core import telemetry
 from aiplane.core.auth import verified_identity
 from aiplane.core.models import Identity, Passage, SearchRequest, SearchScope
 from aiplane.core.ports import TokenVerifier
@@ -38,7 +39,19 @@ def create_app(service: RetrievalService, token_verifier: TokenVerifier) -> Fast
         request = SearchRequest(
             tenant_id=who.tenant_id, user_id=who.user_id, query=body.query, scope=body.scope, k=body.k
         )
-        return await service.search(request)
+        try:
+            passages = await service.search(request)
+        except PermissionError:  # e.g. a chat audience the caller is not part of; the message is host text, never audited
+            telemetry.audit("retrieval.search", tenant_id=who.tenant_id, user_id=who.user_id, outcome="denied",
+                            reason="forbidden", attributes={"k": body.k})
+            raise HTTPException(403, "forbidden") from None
+        except Exception as exc:
+            telemetry.audit("retrieval.search", tenant_id=who.tenant_id, user_id=who.user_id, outcome="error",
+                            reason=type(exc).__name__, attributes={"k": body.k})
+            raise
+        telemetry.audit("retrieval.search", tenant_id=who.tenant_id, user_id=who.user_id,
+                        attributes={"result_count": len(passages), "empty": not passages, "k": body.k})
+        return passages
 
     @app.get("/v1/documents/{doc_id}/outline")
     async def get_outline(doc_id: str, who: Identity = Depends(identity)) -> list[dict]:  # noqa: B008

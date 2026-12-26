@@ -15,6 +15,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from aiplane.core import telemetry
 from aiplane.core.access import common_principals
 from aiplane.core.models import DocumentBlob, DocumentTree, Passage, SearchRequest
 from aiplane.core.ports import PrincipalResolver, Reranker
@@ -95,6 +96,26 @@ class RetrievalService:
     # ------------------------------------------------------------ search
 
     async def search(self, request: SearchRequest) -> list[Passage]:
+        # metrics only: this runs inside chat turns, whose own event is the audit record
+        start, outcome, found = time.perf_counter(), "ok", []
+        try:
+            found = await self._search(request)
+            return found
+        except PermissionError:
+            outcome = "denied"
+            raise
+        except Exception:
+            outcome = "error"
+            raise
+        finally:
+            telemetry.histogram("aiplane.retrieval.search.duration", "s").record(
+                time.perf_counter() - start, {"outcome": outcome})
+            if outcome == "ok":
+                telemetry.histogram("aiplane.retrieval.results").record(len(found))
+                if not found:
+                    telemetry.counter("aiplane.retrieval.empty").add(1)
+
+    async def _search(self, request: SearchRequest) -> list[Passage]:
         if not request.query.strip():
             return []
         principals, vector = await asyncio.gather(
