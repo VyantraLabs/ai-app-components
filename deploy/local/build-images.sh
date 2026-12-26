@@ -24,7 +24,7 @@ case "${1:-slim}" in
     load "aiplane-worker-parse:$TAG" ;;
   stubhost)  # hook: the stub host image is owned by deploy/stubhost/Dockerfile
     [ -f deploy/stubhost/Dockerfile ] || { echo "deploy/stubhost/Dockerfile does not exist yet" >&2; exit 1; }
-    need 10
+    need 6   # a 210 MB image
     docker build -f deploy/stubhost/Dockerfile --label com.docker.compose.project=aiplane \
       -t "aiplane-stubhost:$TAG" deploy/stubhost
     load "aiplane-stubhost:$TAG" ;;

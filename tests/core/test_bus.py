@@ -45,3 +45,18 @@ async def test_nats_publish_serialises_json():
     assert isinstance(bus, EventBus)
     await bus.publish("s", {"k": 1})
     assert sent == [("s", b'{"k": 1}')]
+
+
+async def test_nats_connect_reconnects_forever(monkeypatch):
+    # the default (60 attempts, about 2 minutes) closes the client for good after a longer NATS outage; the pod then stays unready
+    import nats
+
+    seen = {}
+
+    async def fake_connect(url, **kwargs):
+        seen.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(nats, "connect", fake_connect)
+    await NatsBus.connect("nats://x")
+    assert seen["max_reconnect_attempts"] == -1

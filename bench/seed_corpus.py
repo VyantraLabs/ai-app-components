@@ -99,6 +99,8 @@ def load(pg_url: str, tenants: int, per_tenant: int, dim: int) -> int:
         raise SystemExit(f"--per-tenant must be a multiple of {CHUNKS_PER_DOC} (whole documents)")
     wanted, added = per_tenant // CHUNKS_PER_DOC, 0
     with psycopg.connect(pg_url, autocommit=True) as conn:
+        # HNSW inserts slow down as the graph grows (minutes per tenant at 12k chunks on 8 GB): load without it, build it once at the end
+        conn.execute("DROP INDEX IF EXISTS ai_chunks_vec_idx")
         for table in ("ai_documents", "ai_sections", "ai_chunks"):   # no generated column (tsv), no policy, emptied at every commit
             conn.execute(f"CREATE TEMP TABLE stage_{table} (LIKE {table} INCLUDING DEFAULTS) ON COMMIT DELETE ROWS")
         for t in range(1, tenants + 1):
@@ -124,6 +126,9 @@ def load(pg_url: str, tenants: int, per_tenant: int, dim: int) -> int:
                         cur.execute(f"INSERT INTO {table} ({columns}) SELECT {columns} FROM stage_{table}")
                     added += len(chunks)
             print(f"{tenant}: {wanted * CHUNKS_PER_DOC} chunks ({wanted - have} documents added)", flush=True)
+        conn.execute("SET maintenance_work_mem = '400MB'")
+        conn.execute("SET max_parallel_maintenance_workers = 0")   # a parallel build needs more /dev/shm than the pod's 64 MB
+        conn.execute("CREATE INDEX ai_chunks_vec_idx ON ai_chunks USING hnsw (embedding vector_cosine_ops)")
         conn.execute("ANALYZE ai_chunks")
     return added
 
