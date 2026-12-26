@@ -93,3 +93,67 @@ async def test_a_long_lived_transcript_stream_stops_the_bridge(dev_settings, nat
     monkeypatch.setattr(durable, "ensure_stream", refuse)
     with pytest.raises(StartupError, match="max_age"):
         await bridge.build(dev_settings(redis_url=None))
+
+
+@pytest.mark.usefixtures("session_member")
+async def test_a_completed_event_reaches_the_user_once_through_the_durable_consumer(dev_settings, nats, monkeypatch):
+    """`ai.*.job.>` also carries completed/failed on core NATS; only the durable consumer may deliver them."""
+    import asyncio
+    import json
+
+    core_cb, made = [], {}
+
+    async def subscribe(subject, queue="", cb=None):
+        core_cb.append(cb)
+
+    nats.subscribe = subscribe
+
+    class Msg:
+        def __init__(self, subject, kind):
+            self.subject, self.data = subject, json.dumps({"tenant_id": "t1", "job_id": "j1", "kind": kind, "percent": 100}).encode()
+            self.acked = False
+
+        async def ack(self):
+            self.acked = True
+
+    completed, progress = Msg("ai.t1.job.j1.completed", "completed"), Msg("ai.t1.job.j1.progress", "progress")
+    fetched = asyncio.Event()
+
+    class Sub:
+        async def fetch(self, n, timeout):
+            if fetched.is_set():
+                await asyncio.sleep(10)
+            fetched.set()
+            return [completed]
+
+    real_js = nats.jetstream
+
+    def js():
+        j = real_js()
+        j.pull_subscribe = lambda *a, **k: _async(Sub())
+        return j
+
+    async def _async(v):
+        return v
+
+    nats.jetstream = js
+    real_publisher = compose.build_publisher
+    monkeypatch.setattr(compose, "build_publisher", lambda res: made.setdefault("p", real_publisher(res)))
+
+    async def lookup(tenant, job):
+        return ["u1"]
+
+    monkeypatch.setattr(bridge.jobwatch, "lookup", lambda *a: lookup)
+    monkeypatch.setattr(compose, "open_redis", lambda res: object())
+    _, res = await bridge.build(dev_settings(redis_url="redis://x"))
+    try:
+        for _ in range(100):  # the durable consumer acks after the handler returns
+            if completed.acked:
+                break
+            await asyncio.sleep(0.01)
+        assert completed.acked
+        for m in (completed, progress):  # the core subscription sees both
+            await core_cb[0](m)
+        assert [m.type for m in made["p"].messages] == ["job.completed", "job.progress"]  # completed once, not twice
+    finally:
+        await res.aclose()

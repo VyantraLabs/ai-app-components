@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Certification of telemetry (suite tests/certify/observability): install shape E with audit to NATS and OTLP export to this machine,
+# run the aiplane.certify CLI (component observability) against port-forwards, then once more with the chaos hook off, and uninstall.
+# Usage: observability.sh   Env: OUT (report directory), PY (python with aiplane's dev and bus extras).
+# NOT RUN YET: written for the same cluster conventions as agents.sh. Holds the cluster lock from install to uninstall.
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../smoke/lib.sh"; guard
+NS=aiplane-shape-e; DB=aiplane_shape_e; OUT="${OUT:-$REPO/certify-reports}"; CONF="$HERE/certify/observability.local.yaml"
+LOCK="${CLUSTER_LOCK:-/private/tmp/claude-501/s/490894524300/scratchpad/aiplane-cluster.lock}"
+PFS=(); LOCKED=""
+[ "$(free_gb)" -ge 6 ] || { echo "refusing: $(free_gb) GB free, need >= 6" >&2; exit 3; }
+for _ in $(seq 180); do mkdir "$LOCK" 2>/dev/null && { LOCKED=1; break; }; sleep 20; done
+[ -n "$LOCKED" ] || { echo "no cluster lock after 60 minutes" >&2; exit 4; }
+cleanup() {
+  for p in "${PFS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done; rm -f "${NOCHAOS:-}"
+  echo "-- uninstall"; shape_down $NS $DB || true
+  echo "-- restoring dependencies"; deps_scale 1 temporal minio redis nats || true
+  rmdir "$LOCK" 2>/dev/null || true; }
+trap cleanup EXIT
+forward() { ( while true; do kc -n "$1" port-forward "svc/$2" "$3:$4" >/dev/null 2>&1 || true; sleep 0.3; done ) & PFS+=($!); }
+preclean $NS
+ensure_roles; create_db $DB
+echo "-- scaling Temporal, MinIO and the second cache (redis) to 0"; deps_scale 0 temporal minio redis
+ns_up $NS
+secret $NS aiplane-owner-db "url=$(dsn aiplane_owner $DB)"
+secret $NS aiplane-retrieval-db "url=$(dsn aiplane_retrieval $DB)"
+secret $NS aiplane-chat-db "url=$(dsn aiplane_chat $DB)"
+secret $NS aiplane-redis url=redis://valkey.aiplane-deps.svc:6379
+secret $NS aiplane-nats url=nats://nats.aiplane-deps.svc:4222
+secret $NS aiplane-centrifugo api-key=dev-api-key-change-me
+secret $NS aiplane-host-api token=stub-token
+stub_up $NS
+shape_install chat $NS -f "$SMOKE/hostports-session.yaml" -f "$HERE/certify/observability.values.yaml"
+forward $NS aiplane-chat-api 18190 8080; forward aiplane-deps nats 18193 4222
+for _ in $(seq 60); do curl -fs http://127.0.0.1:18190/healthz >/dev/null 2>&1 && break; sleep 1; done
+certify() { PYTHONPATH="$REPO/src" "$PY" -m aiplane.certify --component observability --url http://127.0.0.1:18190 --out "$OUT" "$@"; }
+echo "== run 1: chaos hook on"; certify --config "$CONF" || echo "exit $?"
+NOCHAOS=$(mktemp); sed 's/kind: kubectl/kind: none/' "$CONF" > "$NOCHAOS"
+echo "== run 2: chaos hook off (log and bus-outage checks must be reported not certified)"; certify --config "$NOCHAOS" || echo "exit $?"

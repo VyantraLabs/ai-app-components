@@ -1,0 +1,10 @@
+# Extra chart values for deploy/local/certify/observability.sh (shape E): audit to the log and to NATS, traces and metrics to the
+# suite's own OTLP receiver on the host (Docker Desktop's host.docker.internal), JSON logs. Port 14318 matches observability.local.yaml.
+observability:
+  otlpEndpoint: http://host.docker.internal:14318
+  logFormat: json
+audit:
+  sinks: [{adapter: log}, {adapter: bus}]
+network:
+  extraEgress:
+    - ports: [{port: 14318, protocol: TCP}]   # any destination: the host's address is not stable

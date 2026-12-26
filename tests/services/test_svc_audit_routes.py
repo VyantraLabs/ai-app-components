@@ -5,6 +5,8 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from aiplane.connectors.contracts import AuthorizationRequired, ConnectorDenied
+from aiplane.connectors.errors import UpstreamError
 from aiplane.core import telemetry
 from aiplane.services import job_api
 from aiplane.speech.store import InMemorySegmentStore
@@ -47,7 +49,9 @@ def no_user_text(events, *needles):
 async def test_register_success_is_left_to_the_source_service(http, world, recorder):  # noqa: F811
     r = await http.post("/v1/sources", json={"uri": URL, "connection_id": "c-m365"}, headers=auth())
     assert r.status_code == 201
-    assert await recorder.events() == []  # SourceService audits its own registration
+    (event,) = await recorder.events()  # SourceService's own event; the route adds none
+    assert (event.action, event.outcome, event.user_id, event.attributes) == ("source.registered", "success", "alice", {"kind": "link"})
+    assert list(event.target) == ["source_id"]
 
 
 async def test_a_refused_registration_is_denied_with_its_status(http, world, recorder):  # noqa: F811
@@ -60,17 +64,27 @@ async def test_a_refused_registration_is_denied_with_its_status(http, world, rec
     no_user_text([event], "sharepoint", "Board", "tok-carol")
 
 
-async def test_sync_is_audited_here_freeze_only_when_denied(http, world, recorder):  # noqa: F811
+@pytest.mark.parametrize("error", [ConnectorDenied("SECRET"), UpstreamError(403, "SECRET"), AuthorizationRequired("https://auth.invalid/x")])
+async def test_a_connector_403_inside_registration_is_audited_once(http, world, recorder, error):  # noqa: F811
+    world.harness.fail_ops["resolve_link"] = error
+    assert (await register(http)).status_code == 403
+    events = [e for e in await recorder.events() if e.action == "source.registered"]
+    assert [(e.outcome, e.reason) for e in events] == [("denied", "http_403")]  # the service audits success only
+    no_user_text(events, "SECRET", "auth.invalid")
+
+
+async def test_sync_is_audited_here_freeze_denied_here_success_in_the_service(http, world, recorder):  # noqa: F811
     source_id = (await register(http)).json()["source_id"]
     assert (await http.post(f"/v1/sources/{source_id}/sync", headers=auth("bob"))).status_code == 404
     assert (await http.post(f"/v1/sources/{source_id}/freeze", headers=auth("bob"))).status_code == 404
     assert (await http.post(f"/v1/sources/{source_id}/sync", headers=auth())).status_code == 202
     assert (await http.post(f"/v1/sources/{source_id}/freeze", headers=auth())).status_code == 200
-    events = await recorder.events()
+    events = [e for e in await recorder.events() if e.action != "source.registered"]  # the registration's own event is not under test
     assert [(e.action, e.outcome, e.user_id, e.target) for e in events] == [
         ("source.sync_requested", "denied", "bob", {"source_id": source_id}),
         ("source.frozen", "denied", "bob", {"source_id": source_id}),
         ("source.sync_requested", "success", "alice", {"source_id": source_id}),
+        ("source.frozen", "success", "alice", {"source_id": source_id}),  # SourceService's own event; the route added none
     ]
     assert events[0].reason == "http_404"
 

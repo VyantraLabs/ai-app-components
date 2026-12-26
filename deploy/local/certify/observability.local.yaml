@@ -1,0 +1,21 @@
+# Certification config for the local kind cluster (deploy/local/certify/observability.sh): shape E (chat) with audit to NATS and OTLP to
+# the suite. The API under test is the chat API. Adopters copy this file and replace URLs, tokens, options and the chaos selectors.
+shape: "E chat + telemetry (kind-aiplane-local)"
+tokens:
+  authorised: dev-alice      # acme, member of s-acme
+  other_tenant: dev-carol    # globex
+options:
+  nats_url: nats://127.0.0.1:18193      # port-forward of aiplane-deps/nats (observability.sh)
+  otlp_listen: 0.0.0.0:14318            # the deployment exports here (observability.values.yaml)
+  otlp_wait_s: 90                       # the SDK's default metric export interval is 60 s
+  log_target: chat
+  bus_target: nats
+# chat: omitted, so the defaults are the stub host's (acme and globex; alice is not a member of s-empty)
+chaos:
+  kind: kubectl
+  context: kind-aiplane-local    # the only context this file lets the suite touch
+  targets:
+    chat: {namespace: aiplane-shape-e, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=chat-api"}
+    nats: {namespace: aiplane-deps, selector: "app=nats", workload: deployment/nats}
+  ready_timeout_s: 180
+recovery_s: 90

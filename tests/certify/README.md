@@ -290,3 +290,10 @@ Seed contract: as for retrieval (same three documents; indexed through your host
 | individual | readiness names no other component; a turn is answered with the retrieval API stopped and with the bridge stopped |
 
 There is no idempotency key on `POST /v1/chat/turns`: a client retry is a new turn (new model calls, appended again). That is a stated limit, not a check.
+
+## Observability suite (`--component observability`)
+
+`--url` is the chat API. Options, checks and what is not certified without them: `docs/OBSERVABILITY.md`, section Certification. Needs `nats-py`
+(the `bus` extra) for the audit checks and `opentelemetry-proto` (installed with the `otel` extra) for the receiver. The suite listens on
+`options.otlp_listen`; point the deployment's `OTEL_EXPORTER_OTLP_ENDPOINT` at it and open egress to that port. Local recipe (not run yet):
+`deploy/local/certify/observability.sh`.

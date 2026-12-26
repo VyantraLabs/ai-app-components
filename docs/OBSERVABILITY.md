@@ -87,3 +87,27 @@ Services: `configure_logging(settings, service)` installs `JsonFormatter` and `R
 - A tenant's consumer may subscribe to `ai.{tenant}.audit.>`; an auditor to `ai.*.audit.>`.
 - Audit on the bus is core NATS. For durable audit the deployment creates a JetStream stream over `ai.*.audit.>`; the `Nats-Msg-Id` header (the event id) removes duplicates.
 - The bridge subscribes to `ai.*.job.>` on NATS (job subjects of every tenant), no longer `ai.>`. Core NATS cannot narrow further with this subscribe API, so completed and failed events also arrive there and the bridge skips them when the durable consumer delivers them.
+
+## Certification
+
+Suite `tests/certify/observability/` (`python -m aiplane.certify --component observability --url <chat API> --config observability.yaml`; local recipe `deploy/local/certify/observability.sh`, config `observability.local.yaml`, values `observability.values.yaml`). It observes the deployment from outside: the audit bus, an OTLP/HTTP receiver the suite runs, and the pod logs.
+
+| option | meaning |
+| --- | --- |
+| `nats_url` | the deployment's NATS as the suite reaches it (a URL with credentials also goes in `options.secrets`). Without it the bus checks are not certified |
+| `otlp_listen` | `host:port` the suite listens on as an OTLP collector; the deployment's `OTEL_EXPORTER_OTLP_ENDPOINT` must point at it. Without it the trace, metric and outage checks are not certified |
+| `otlp_wait_s` | how long to wait for an export (default 90; the SDK exports metrics every 60 s) |
+| `log_target`, `bus_target` | chaos targets: the pods whose logs are read (default `chat`), the NATS server (default `nats`) |
+
+Tenants, users and sessions come from `chat:` (defaults: the stub host). Checks:
+
+| check | category | proves |
+| --- | --- | --- |
+| a denied turn | functional | on `ai.{tenant}.audit.>`: every event carrying the sent `X-Correlation-Id` is denied with a reason code and the sent `traceparent` trace id; `access.denied` exactly once and no action twice (the chat runtime adds its own `chat.turn` denial: two actions, one event each); neither the question nor the token appears in the JSON |
+| tenant isolation | isolation | tenant B's consumer on `ai.{b}.audit.>` receives none of tenant A's events and the reverse; each receives its own (positive control) |
+| `GET /healthz` | functional | reports `version` (equal to `deployed_version` when stated) |
+| trace and metric | functional | a span with the sent trace id reaches the collector; `http.server.request.duration` arrives with attributes inside the closed set and no tenant, user or token value |
+| pod logs | functional | with `AIPLANE_LOG_FORMAT=json` every log line naming the request's correlation id is a JSON object with `ts`, `level`, `logger`, `msg`, `service`, `tenant_id`, `correlation_id`; the question is not in the logs. Needs the chaos hook and a `log` audit sink (what writes a line for a denied turn) |
+| audit sink outage | resilience | with the NATS server scaled to 0, requests still answer (403 for the denied turn, 200 for `/healthz`) and `aiplane.audit.dropped` or `aiplane.audit.sink_failures` increases. Needs the chaos hook and the collector |
+
+A check that cannot run is "not certified" with the reason, never passed. Status: the kit is tested offline (receiver decoding, event parser); the suite has not run against a cluster. Unknown until it does: whether nats-py buffers publishes while disconnected (then the outage counter may rise only after the bus returns, and the last check fails honestly), and whether the collector accepts Temporal's runtime metrics at the base URL.
