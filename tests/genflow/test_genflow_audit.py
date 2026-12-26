@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 from types import SimpleNamespace
 
 import httpx
@@ -145,7 +144,7 @@ async def test_reading_a_job_emits_nothing(call, events):
 # ------------------------------------------------------------------ activities
 
 def eid(action, key=""):
-    return hashlib.sha256("|".join(["test", "test", action, *([key] if key else [])]).encode()).hexdigest()
+    return telemetry.deterministic_event_id("test", "test", action, *([key] if key else []))
 
 
 def art(**kw):

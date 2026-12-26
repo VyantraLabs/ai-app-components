@@ -211,7 +211,7 @@ def python_m_commands(text: str) -> set[str]:
 def test_modules_referenced_in_deploy_files_are_in_the_decision_table():
     table_modules = {row["command"].split()[2] for row in entrypoint_rows()}
     deploy_text = "\n".join(
-        p.read_text() for p in (ROOT / "deploy").rglob("*") if p.is_file() and "compose" not in p.parts
+        p.read_text() for p in (ROOT / "deploy").rglob("*") if p.is_file() and "compose" not in p.parts and "__pycache__" not in p.parts
     )
     values_modules = {c["module"] for c in VALUES["components"].values()} | {"aiplane.services.migrate"}
     referenced = python_m_commands(deploy_text) | values_modules

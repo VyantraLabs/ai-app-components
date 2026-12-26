@@ -8,6 +8,8 @@ Audit events, metrics, traces and logs. Code: `src/aiplane/core/telemetry.py` an
 
 Actions are a closed tuple (`telemetry.ACTIONS`): access.denied, retrieval.search, chat.turn, job.submitted, job.cancelled, job.retried, job.completed, job.failed, artifact.stored, artifact.refused, transcript.read, source.registered, source.sync_requested, source.synced, source.frozen, source.removed, connector.call, connector.authorized, connector.approved, connector.revoked, connector.blocked, realtime.token_issued, speech.span_excluded, speech.segments_retracted, parse.rejected, usage.model. A test checks that every `audit("...")` literal in `src/` is in the tuple.
 
+Reserved (in the tuple, no emitter in `src/` yet; the services lane adds them): `connector.call`, `transcript.read`. `usage.model` is emitted only by `limiter/guard.py`.
+
 What never appears: prompts, queries, answers, document text, file names, titles, URLs, exception messages, tokens. The validators enforce it: `target` keys match `*_id` with values of at most 256 characters; `reason` and string attributes match `[A-Za-z0-9._:-]{0,64}` (a deny code or an exception class name); attributes are numbers, booleans or those codes.
 
 Call `audit(action, tenant_id=..., user_id=..., target={"session_id": ...}, outcome=..., reason=..., attributes=..., duration_ms=...)`. It fills time, service, correlation id and trace ids. It is a no-op until a service calls `install(emitter, service=name)`, and it never raises: an invalid event is counted (`aiplane.audit.invalid`) and logged by exception class name. Tests reset with `telemetry.install(None)`.
