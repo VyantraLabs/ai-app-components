@@ -4,6 +4,7 @@ Stdlib server; python-docx and python-pptx (the `retrieval` extra) build the see
 first use. Not a real host: the tokens are public and nothing is stored.
 Also a fake OpenAI-compatible model gateway (/v1/chat/completions, /v1/embeddings): a fixed answer, hashed
 bag-of-words embeddings, and a delay (STUBHOST_GATEWAY_DELAY_S, or the request header x-stub-delay-s) so a job runs long enough to kill a worker.
+STUBHOST_GATEWAY_DELAY_CHAT_ONLY=1 limits that default delay to chat completions (embeddings stay fast); the header still applies to both.
 Bench additions (bench/README.md): streaming replies at STUBHOST_STREAM_TOKENS_PER_S, answer length STUBHOST_ANSWER_TOKENS, a per-tenant token limiter (STUBHOST_TPM, 429 + Retry-After),
 STUBHOST_BENCH_TENANTS=N bench tenants t01..tNN with tokens bench-tNN-uM, and generated documents pdf-<pages>, scan-<pages>.
 Set STUBHOST_AUTH_HEADER to a full Authorization header value to require it on every call but /healthz.
@@ -216,6 +217,7 @@ class Handler(BaseHTTPRequestHandler):
     bench_tenants: int = 0
     tokens_per_min: int = 0
     stream_tokens_per_s: float = 50.0
+    delay_chat_only: bool = False   # STUBHOST_GATEWAY_DELAY_CHAT_ONLY: the default delay applies to chat completions, not embeddings (a header still applies to both)
     answer_tokens: int = 0   # default length of a gateway answer, in tokens; the header x-stub-answer-tokens overrides it
     _buckets: dict[str, tuple[float, float]]   # tenant -> (tokens left, time of that reading)
     _bucket_lock = threading.Lock()
@@ -319,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
         delay = self._header_number("x-stub-delay-s", self.gateway_delay_s)
         model = body.get("model", "stub")
         if self.path == "/v1/embeddings":
-            time.sleep(min(max(delay, 0.0), MAX_DELAY_S))
+            time.sleep(min(max(self._header_number("x-stub-delay-s", 0.0 if self.delay_chat_only else self.gateway_delay_s), 0.0), MAX_DELAY_S))
             texts = body.get("input", [])
             texts = [texts] if isinstance(texts, str) else texts
             return self._reply(200, {"model": model, "data": [{"index": i, "embedding": embed(t, self.embed_dim)} for i, t in enumerate(texts)],
@@ -365,10 +367,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def make_server(host: str = "127.0.0.1", port: int = 0, auth_header: str | None = None,
                 gateway_delay_s: float = 0.0, embed_dim: int = 1536, bench_tenants: int = 0,
-                tokens_per_min: int = 0, stream_tokens_per_s: float = 50.0, answer_tokens: int = 0) -> ThreadingHTTPServer:
+                tokens_per_min: int = 0, stream_tokens_per_s: float = 50.0, answer_tokens: int = 0, delay_chat_only: bool = False) -> ThreadingHTTPServer:
     handler = type("BoundHandler", (Handler,), {"auth_header": auth_header, "artifacts": [], "notifications": [], "chat_requests": [], "_cache": {},
                                                 "gateway_delay_s": gateway_delay_s, "embed_dim": embed_dim, "bench_tenants": bench_tenants,
-                                                "tokens_per_min": tokens_per_min, "stream_tokens_per_s": stream_tokens_per_s, "answer_tokens": answer_tokens, "_buckets": {}})
+                                                "tokens_per_min": tokens_per_min, "stream_tokens_per_s": stream_tokens_per_s, "answer_tokens": answer_tokens, "delay_chat_only": delay_chat_only, "_buckets": {}})
     return ThreadingHTTPServer((host, port), handler)
 
 
@@ -379,4 +381,4 @@ if __name__ == "__main__":
                 float(os.environ.get("STUBHOST_GATEWAY_DELAY_S", "0")), int(os.environ.get("STUBHOST_EMBED_DIM", "1536")),
                 int(os.environ.get("STUBHOST_BENCH_TENANTS", "0")), int(os.environ.get("STUBHOST_TPM", "0")),
                 float(os.environ.get("STUBHOST_STREAM_TOKENS_PER_S", "50")),
-                int(os.environ.get("STUBHOST_ANSWER_TOKENS", "0"))).serve_forever()
+                int(os.environ.get("STUBHOST_ANSWER_TOKENS", "0")), os.environ.get("STUBHOST_GATEWAY_DELAY_CHAT_ONLY") == "1").serve_forever()

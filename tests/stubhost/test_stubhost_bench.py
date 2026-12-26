@@ -134,3 +134,18 @@ async def test_the_gateway_client_streams_the_stubs_sse_in_order_at_the_token_ra
         await client.aclose()
         server.shutdown()
         server.server_close()
+
+
+def test_a_chat_only_default_delay_leaves_embeddings_fast_and_the_header_still_wins():
+    base, server = serve(gateway_delay_s=0.4, delay_chat_only=True)
+    try:
+        def took(path: str, body: dict, **headers) -> float:
+            t0 = time.monotonic()
+            httpx.post(f"{base}{path}", json=body, headers=headers).raise_for_status()
+            return time.monotonic() - t0
+        assert took("/v1/embeddings", {"input": "x"}) < 0.2
+        assert took("/v1/chat/completions", chat(base)) >= 0.4
+        assert took("/v1/embeddings", {"input": "x"}, **{"x-stub-delay-s": "0.3"}) >= 0.3
+    finally:
+        server.shutdown()
+        server.server_close()
