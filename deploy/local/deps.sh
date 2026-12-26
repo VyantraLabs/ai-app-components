@@ -10,11 +10,12 @@ case "${1:-}" in
     # Same dynamic config (fairness) as a self-hosted server and compose.
     kc -n aiplane-deps create configmap temporal-dynamicconfig \
       --from-file=dynamicconfig.yaml="$REPO/deploy/temporal/dynamicconfig.yaml" --dry-run=client -o yaml | kc apply -f -
+    kc -n aiplane-deps delete deploy/nats --ignore-not-found   # NATS was a Deployment without a store; it is a StatefulSet now
     kc apply -f "$HERE/deps/"
     broker="${CENTRIFUGO_BROKER:-valkey}"
     case "$broker" in valkey|redis) ;; *) echo "CENTRIFUGO_BROKER must be valkey or redis" >&2; exit 2;; esac
     kc -n aiplane-deps set env deploy/centrifugo "CENTRIFUGO_ENGINE_REDIS_ADDRESS=redis://$broker.aiplane-deps.svc:6379"
-    for w in statefulset/postgres deploy/valkey deploy/redis deploy/temporal deploy/nats deploy/centrifugo deploy/minio; do
+    for w in statefulset/postgres deploy/valkey deploy/redis deploy/temporal statefulset/nats deploy/centrifugo deploy/minio; do
       kc -n aiplane-deps rollout status "$w" --timeout=300s
     done
     kc -n aiplane-deps wait --for=condition=complete job/minio-init job/temporal-ns-init --timeout=300s ;;

@@ -8,9 +8,10 @@ spec:
     - {name: monitor, port: 8222, targetPort: 8222}
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata: {name: nats, namespace: aiplane-deps}
 spec:
+  serviceName: nats
   replicas: 1
   selector: {matchLabels: {app: nats}}
   template:
@@ -19,10 +20,16 @@ spec:
       containers:
         - name: nats
           image: nats:2.15.4-alpine
-          # -js: JetStream, which the bridge's durable stream needs. The store is the container's own filesystem: a pod restart empties it.
-          args: ["-js", "-m", "8222"]
+          # -js: JetStream, which the bridge's durable stream needs. -sd: its store, on the claim below, so a pod restart keeps the stream.
+          args: ["-js", "-sd", "/data", "-m", "8222"]
           ports: [{containerPort: 4222}, {containerPort: 8222}]
           readinessProbe:
             httpGet: {path: /healthz, port: 8222}
             periodSeconds: 5
+          volumeMounts: [{name: data, mountPath: /data}]
           resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 512Mi}}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 1Gi}}
