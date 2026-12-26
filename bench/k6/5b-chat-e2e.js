@@ -16,7 +16,9 @@ import { URLS, env, errors, failedRate, headers, latency, num, pad, pick, summar
 
 const WS_URL = env('CENTRIFUGO_WS', 'ws://centrifugo.aiplane-deps.svc:8000/connection/websocket');
 const SECRET = env('CENTRIFUGO_TOKEN_SECRET', 'dev-token-secret-change-me'); // the public dev value of deploy/local/deps/centrifugo.yaml
-const SESSION = 's-bench'; // the session the bench turns name; every bench user is a member
+// Bench users by default (tenants t01.., session s-bench, every bench user a member, corpus seeded by bench/seed_corpus.py). A smaller install can name one
+// user with E2E_TENANT, E2E_USER, E2E_TOKEN, E2E_SESSION and a question its documents answer in E2E_MESSAGE (the stub host's dev-alice of shape E).
+const SESSION = env('E2E_SESSION', 's-bench');
 const TENANTS = num('CHAT_TENANTS', 20);
 
 const e2e = new Trend('x_first_token_e2e_ms', true), gateway = new Trend('x_first_token_gateway_ms', true);
@@ -59,9 +61,11 @@ function gatewayFirstToken() {
 export default async function () {
   const gw = gatewayFirstToken();
   if (gw === null) { failedRate.add(true); errors.add(1); return; }
-  const tenant = `t${pad(pick(TENANTS))}`, user = `u${pick(USERS)}`, channel = partialChannel(tenant, user);
-  const tok = token(Number(tenant.slice(1)), Number(user.slice(1)));
-  const body = { conversation_id: `c-${__VU}-${__ITER}-${Date.now()}`, session_id: SESSION, message: words(6) };
+  const fixed = env('E2E_TOKEN', '');
+  const tenant = fixed ? env('E2E_TENANT', '') : `t${pad(pick(TENANTS))}`, user = fixed ? env('E2E_USER', '') : `u${pick(USERS)}`, channel = partialChannel(tenant, user);
+  const tok = fixed || token(Number(tenant.slice(1)), Number(user.slice(1)));
+  const message = fixed ? `${env('E2E_MESSAGE', '')} ${words(1)}` : words(6);
+  const body = { conversation_id: `c-${__VU}-${__ITER}-${Date.now()}`, session_id: SESSION, message };
   const seen = new Map();
   let t0 = 0, tFirst = 0, tLast = 0, tHttp = 0, id = 0, finished = false, answer = null;
 
