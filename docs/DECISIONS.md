@@ -939,3 +939,17 @@ Design (architect, narrowed by the scope above):
 - Transcript rule: at start-up the bridge lists every JetStream stream; one whose subjects overlap `ai.*.session.>` with `max_age` above 600 s (or unlimited) stops it with `StartupError`. Our own stream captures no session subject.
 - Setting: `AIPLANE_EVENTS_DURABILITY` / chart `config.eventsDurability`, `jetstream` (default) or `core`. Core is the earlier behaviour: no JetStream call at all. The mode is logged by the bridge and shown as `events_durability` in `/readyz`. Certification declares it in `options.events_durability` and reports it.
 - Not done: the worker publishes with core `publish` (the stream captures it) and does not wait for a JetStream ack, so an event published while no stream exists yet, or lost between the server's receipt and its write, is not detected.
+
+## 2026-12-26 Audit events, metrics, tracing and logs for every component
+
+Status: accepted.
+
+Approved by the user: `opentelemetry-api` as a base dependency; an `otel` extra (`opentelemetry-sdk`, `opentelemetry-exporter-otlp-proto-http`) in every image; `AIPLANE_LOG_FORMAT=json` by default in production; `log` as the default audit sink and an empty audit list refused in production; best-effort audit for every action except connector calls (connector intents stay fail-closed in the existing ledger); `traceparent` sent to the host API and the model gateway, never to third-party connector egress; `AuditEventSink` lives in `core/telemetry.py`, not in `core/ports.py`.
+
+Design (full reference in `docs/OBSERVABILITY.md`):
+- Fixed contracts (`core/events.py`, `ports.py`, `models.py`, `connectors/contracts.py`) are unchanged.
+- `AuditEvent` is a frozen model whose validators make free text impossible: ids under `*_id` keys (at most 256 characters), a closed `ACTIONS` tuple of `subject.verb` names, `reason` and string attributes as short codes (`[A-Za-z0-9._:-]{0,64}`, a deny code or an exception class name), `tenant_id` required.
+- `AuditEmitter.emit` is synchronous and never blocks: a bounded queue (10 000), newest dropped when full and counted, one drain task fanning out to every sink, a failing sink counted and logged by class name only. `audit()` is a no-op when no emitter is installed and never raises into the request path.
+- Sinks: `log` (default), `bus` (through `audit_subject`, with `event_id` so NATS sets `Nats-Msg-Id`), `plugin` (`module:Class`, `secret_ref` options resolved like the other host ports). A tenant's rejected token is a metric only (`aiplane.auth.rejected`), never an audit event: it has no trusted tenant.
+- Tracing uses the OTel API only (the SDK is optional). Verified against the installed packages: without the SDK, extract and inject of W3C `traceparent` work and the ids reach audit events and log lines. Only `traceparent` is propagated (no baggage). It rides NATS headers and the httpx request hook of the gateway client and the host adapters.
+- Metric attributes come from closed sets only, never a tenant, user or other id.

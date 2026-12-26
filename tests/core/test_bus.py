@@ -44,7 +44,7 @@ async def test_nats_publish_serialises_json():
     bus = NatsBus(Client())
     assert isinstance(bus, EventBus)
     await bus.publish("s", {"k": 1})
-    assert sent == [("s", b'{"k": 1}', None)]
+    assert sent[0][:2] == ("s", b'{"k": 1}') and set(sent[0][2]) == {"aiplane-published-at"}
 
 
 async def test_nats_connect_reconnects_forever(monkeypatch):
@@ -73,4 +73,4 @@ async def test_nats_publish_sets_the_message_id_header_only_with_an_event_id():
     await bus.publish("s", {"event_id": "run/7"})
     await bus.publish("s", {"event_id": ""})
     await bus.publish("s", {"k": 1})
-    assert sent == [{"Nats-Msg-Id": "run/7"}, None, None]
+    assert [h.get("Nats-Msg-Id") for h in sent] == ["run/7", None, None]

@@ -30,3 +30,22 @@ async def test_a_port_error_propagates():
 
     with pytest.raises(ConnectionError):
         await require_member(Down(), "t1", "s1", "u1")
+
+
+async def test_a_refusal_is_audited_with_the_code_and_no_text():
+    from aiplane.core import telemetry
+    from aiplane.core.telemetry import AuditEmitter
+
+    got = []
+
+    class Sink:
+        async def record(self, event):
+            got.append(event)
+
+    emitter = AuditEmitter([Sink()])
+    telemetry.install(emitter)
+    with pytest.raises(NotSessionMember):
+        await require_member(SESSIONS, "t1", "s9", "u2")
+    await emitter.aclose()
+    e = got[0]
+    assert (e.action, e.outcome, e.reason, e.target, e.user_id) == ("access.denied", "denied", "not_member", {"session_id": "s9"}, "u2")

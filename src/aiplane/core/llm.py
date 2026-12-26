@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 
+from . import telemetry
 from .models import LLMResponse, Message, Usage
 from .ports import NonRetryable, RateLimited
 
@@ -54,7 +55,9 @@ class GatewayLLMClient:
         headers = dict(default_headers or {})
         if api_key:
             headers["authorization"] = f"Bearer {api_key}"
-        self._client = httpx.AsyncClient(timeout=timeout_s, headers=headers, transport=transport)
+        self._client = httpx.AsyncClient(
+            timeout=timeout_s, headers=headers, transport=transport, event_hooks={"request": [telemetry.inject_request]}
+        )
 
     async def aclose(self) -> None:
         await self._client.aclose()

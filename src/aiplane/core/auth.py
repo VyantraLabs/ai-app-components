@@ -11,6 +11,7 @@ import logging
 
 from fastapi import HTTPException
 
+from . import correlation, telemetry
 from .models import Identity
 from .ports import TokenVerifier
 
@@ -21,6 +22,8 @@ async def verified_identity(verifier: TokenVerifier, token: str) -> Identity:
     try:
         identity = await verifier.verify(token)
     except PermissionError:  # an OSError subclass: a verifier must raise it only for a rejected token, never for an unreadable key file
+        # a rejected token has no trusted tenant: a metric with no attributes, never an audit event
+        telemetry.counter("aiplane.auth.rejected").add(1)
         raise HTTPException(401, "invalid token") from None
     except Exception as exc:  # noqa: BLE001 - the host's port; CancelledError is not an Exception
         log.warning("token not checked error=%s", type(exc).__name__)
@@ -28,4 +31,5 @@ async def verified_identity(verifier: TokenVerifier, token: str) -> Identity:
     # a verifier that answers nothing, or a blank id, must not reach a handler: tenants sharing " " would see each other's data
     if not isinstance(identity, Identity) or not identity.tenant_id.strip() or not identity.user_id.strip():
         raise HTTPException(503, "token could not be checked", headers={"Retry-After": "5"})
+    correlation.tenant.set(identity.tenant_id)
     return identity

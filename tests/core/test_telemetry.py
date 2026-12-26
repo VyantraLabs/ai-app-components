@@ -1,0 +1,159 @@
+"""Audit events: the shape makes free text impossible; the emitter never blocks a request."""
+import asyncio
+import logging
+
+import pytest
+from pydantic import ValidationError
+
+from aiplane.core import telemetry
+from aiplane.core.bus import InMemoryBus
+from aiplane.core.events import audit_subject
+from aiplane.core.telemetry import AuditEmitter, AuditEvent, BusSink, LogSink
+
+
+def ev(**kw):
+    base = {"event_id": "e1", "ts": 1.0, "tenant_id": "t1", "service": "s", "action": "chat.turn", "outcome": "success"}
+    return AuditEvent(**(base | kw))
+
+
+@pytest.mark.parametrize("kw", [
+    {"reason": "the user asked about salaries"},
+    {"reason": "x" * 65},
+    {"attributes": {"q": "what is the salary of bob"}},
+    {"attributes": {"q": {"nested": 1}}},
+    {"target": {"title": "x"}},
+    {"target": {"Session_id": "x"}},
+    {"target": {"session_id": "x" * 257}},
+    {"tenant_id": "   "},
+    {"tenant_id": ""},
+    {"action": "Chat.Turn"},
+    {"action": "chat"},
+    {"outcome": "maybe"},
+])
+def test_validators_reject_free_text_and_bad_shape(kw):
+    with pytest.raises(ValidationError):
+        ev(**kw)
+
+
+def test_good_event_is_frozen_and_accepts_ids_and_codes():
+    e = ev(target={"session_id": "x" * 256}, reason="NotSessionMember", attributes={"n": 3, "ok": True, "kind": "a.b:c-d"})
+    with pytest.raises(ValidationError):
+        e.tenant_id = "other"
+
+
+class Collect:
+    def __init__(self):
+        self.got = []
+
+    async def record(self, event):
+        self.got.append(event)
+
+
+class Boom:
+    async def record(self, event):
+        raise RuntimeError("secret-token-123")
+
+
+async def test_one_failing_sink_does_not_stop_the_others(caplog):
+    good = Collect()
+    emitter = AuditEmitter([Boom(), good])
+    emitter.emit(ev())
+    await emitter.aclose()
+    assert len(good.got) == 1
+    assert "RuntimeError" in caplog.text and "secret-token-123" not in caplog.text
+
+
+async def test_full_queue_drops_newest_and_never_blocks(caplog):
+    sink = Collect()
+    emitter = AuditEmitter([sink], max_queue=2)
+    for i in range(5):  # no await: the drain task cannot run, so the queue fills
+        emitter.emit(ev(event_id=f"e{i}"))
+    assert emitter.dropped == 3
+    await emitter.aclose()
+    assert [e.event_id for e in sink.got] == ["e0", "e1"]
+    assert sum("dropped" in r.message for r in caplog.records if r.levelno == logging.WARNING) == 1
+
+
+async def test_aclose_counts_what_it_could_not_drain(monkeypatch):
+    class Slow:
+        async def record(self, event):
+            await asyncio.sleep(10)
+
+    monkeypatch.setattr(telemetry, "DRAIN_TIMEOUT_S", 0.05)
+    emitter = AuditEmitter([Slow()])
+    for i in range(3):
+        emitter.emit(ev(event_id=f"e{i}"))
+    await emitter.aclose()
+    assert emitter.dropped >= 2
+
+
+async def test_bus_sink_uses_audit_subject_and_event_id_for_dedup():
+    bus = InMemoryBus()
+    await BusSink(bus).record(ev(tenant_id="acme.corp", action="job.completed"))
+    subject, payload = bus.published[0]
+    assert subject == audit_subject("acme.corp", "job")
+    assert "acme.corp" not in subject and payload["event_id"] == "e1" and payload["tenant_id"] == "acme.corp"
+
+
+async def test_log_sink_writes_one_json_line(caplog):
+    caplog.set_level(logging.INFO, logger="aiplane.audit")
+    await LogSink().record(ev())
+    rec = [r for r in caplog.records if r.name == "aiplane.audit"]
+    assert len(rec) == 1 and AuditEvent.model_validate_json(rec[0].getMessage()).event_id == "e1"
+
+
+async def test_audit_fills_context_and_is_a_noop_when_not_installed():
+    telemetry.audit("chat.turn", tenant_id="t1")  # nothing installed: no error
+    sink = Collect()
+    emitter = AuditEmitter([sink])
+    telemetry.install(emitter, service="chat-api")
+    from aiplane.core import correlation
+
+    token = correlation.current.set("corr-1")
+    try:
+        telemetry.audit("chat.turn", tenant_id="t1", user_id="u", target={"session_id": "s"}, duration_ms=5)
+    finally:
+        correlation.current.reset(token)
+    await emitter.aclose()
+    e = sink.got[0]
+    assert (e.service, e.correlation_id, e.user_id, e.target, e.duration_ms) == ("chat-api", "corr-1", "u", {"session_id": "s"}, 5)
+
+
+async def test_audit_never_raises_on_an_invalid_event(caplog):
+    emitter = AuditEmitter([Collect()])
+    telemetry.install(emitter)
+    telemetry.audit("chat.turn", tenant_id="t1", reason="free text with spaces")
+    telemetry.audit("chat.turn", tenant_id="")
+    await emitter.aclose()
+    assert "ValidationError" in caplog.text and "free text" not in caplog.text
+
+
+async def test_trace_ids_flow_from_the_current_span():
+    from opentelemetry import context, propagate
+
+    ctx = propagate.extract({"traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"})
+    sink = Collect()
+    emitter = AuditEmitter([sink])
+    telemetry.install(emitter)
+    tok = context.attach(ctx)
+    try:
+        telemetry.audit("chat.turn", tenant_id="t1")
+    finally:
+        context.detach(tok)
+    await emitter.aclose()
+    assert sink.got[0].trace_id == "0af7651916cd43dd8448eb211c80319c" and sink.got[0].span_id == "b7ad6b7169203331"
+
+
+def test_every_audit_literal_is_in_the_closed_actions_tuple():
+    import ast
+    import pathlib
+
+    src = pathlib.Path(telemetry.__file__).parents[1]
+    used = set()
+    for path in src.rglob("*.py"):
+        for n in ast.walk(ast.parse(path.read_text("utf-8"))):
+            name = getattr(getattr(n, "func", None), "attr", getattr(getattr(n, "func", None), "id", ""))
+            if isinstance(n, ast.Call) and name == "audit" and n.args and isinstance(n.args[0], ast.Constant):
+                used.add(n.args[0].value)
+    assert "access.denied" in used and used <= set(telemetry.ACTIONS)
+    assert len(set(telemetry.ACTIONS)) == len(telemetry.ACTIONS) == 26

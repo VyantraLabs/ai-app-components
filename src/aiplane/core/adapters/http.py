@@ -27,6 +27,7 @@ from urllib.parse import quote, urljoin
 
 import httpx
 
+from .. import telemetry
 from ..models import Artifact, DocumentBlob, Identity, JobEvent
 
 
@@ -42,7 +43,9 @@ class _HttpBase:
             raise ValueError("base_url must not carry credentials; use auth_header")
         self._base = base_url.rstrip("/")
         headers = {auth_header[0]: auth_header[1]} if auth_header else {}
-        self._client = httpx.AsyncClient(timeout=timeout_s, headers=headers, transport=transport)
+        self._client = httpx.AsyncClient(
+            timeout=timeout_s, headers=headers, transport=transport, event_hooks={"request": [telemetry.inject_request]}
+        )
 
     async def aclose(self) -> None:
         await self._client.aclose()

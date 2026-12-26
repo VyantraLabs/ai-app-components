@@ -28,6 +28,8 @@ def _docstrings(tree: ast.AST) -> set[int]:
 
 
 def _suspect(text: str) -> bool:
+    if text.startswith("aiplane."):  # a metric name, never a subject or channel
+        return False
     return (
         any(i in text for i in INFIXES)
         or text.startswith(PREFIXES)

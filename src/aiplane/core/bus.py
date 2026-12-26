@@ -3,11 +3,17 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from opentelemetry import context
+
+from . import telemetry
+
 log = logging.getLogger(__name__)
 
+PUBLISHED_AT = "aiplane-published-at"  # epoch seconds, for the delivery lag metric
 Handler = Callable[[str, dict], Awaitable[None]]
 
 
@@ -46,7 +52,9 @@ class NatsBus:
 
     async def publish(self, subject: str, payload: dict[str, Any]) -> None:
         event_id = payload.get("event_id")  # JetStream drops a repeat of the same id inside its duplicate window
-        headers = {"Nats-Msg-Id": event_id} if isinstance(event_id, str) and event_id else None
+        headers = {"Nats-Msg-Id": event_id} if isinstance(event_id, str) and event_id else {}
+        telemetry.inject_traceparent(headers)
+        headers[PUBLISHED_AT] = str(time.time())
         await self._nc.publish(subject, json.dumps(payload, default=str).encode("utf-8"), headers=headers)
 
     def jetstream(self) -> Any:
@@ -69,7 +77,16 @@ class NatsBus:
             if not isinstance(payload, dict):
                 log.warning("dropping a message on %s that is not a JSON object", msg.subject)
                 return
-            await handler(msg.subject, payload)
+            headers = getattr(msg, "headers", None) or {}
+            try:
+                telemetry.histogram("aiplane.bus.delivery_lag", "s").record(max(0.0, time.time() - float(headers[PUBLISHED_AT])))
+            except (KeyError, ValueError):
+                pass  # published by something that does not stamp the time
+            token = context.attach(telemetry.extract_context(headers))
+            try:
+                await handler(msg.subject, payload)
+            finally:
+                context.detach(token)
 
         await self._nc.subscribe(f"{prefix}>", queue=queue, cb=deliver)
 

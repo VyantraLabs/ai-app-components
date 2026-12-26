@@ -17,7 +17,7 @@ typically an adapter a domain pack provides.
 from __future__ import annotations
 
 import importlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..models import Identity
@@ -29,6 +29,7 @@ from ..ports import (
     TokenVerifier,
     ToolProvider,
 )
+from ..telemetry import AuditEventSink, BusSink, LogSink
 from . import http, memory
 
 
@@ -41,6 +42,7 @@ class HostPorts:
     notification_sink: NotificationSink
     tool_provider: ToolProvider
     session_context: Any = None  # agents.SessionContextSource; core cannot import the component's type
+    audit: list[AuditEventSink] = field(default_factory=lambda: [LogSink()])
 
 
 def _load(ref: str) -> Any:
@@ -129,9 +131,36 @@ def _build_session_context(spec: dict[str, Any]) -> Any:
     return obj
 
 
-def build_ports(spec: dict[str, dict[str, Any]]) -> HostPorts:
+def build_audit_sinks(specs: list[dict[str, Any]] | None, bus: Any = None, production: bool = False) -> list[AuditEventSink]:
+    """Sinks from the `audit:` list. Absent means the log sink; an empty list means no audit at all,
+    which production refuses. `plugin` options arrive with their secret_refs already resolved."""
+    if specs is None:
+        return [LogSink()]
+    if not specs and production:
+        raise ValueError("audit: production needs at least one sink")
+    sinks: list[AuditEventSink] = []
+    for spec in specs:
+        adapter = spec.get("adapter")
+        if adapter == "log":
+            sink = LogSink()
+        elif adapter == "bus":
+            if bus is None:
+                raise ValueError("audit: the bus sink needs the event bus")
+            sink = BusSink(bus)
+        elif adapter == "plugin":
+            sink = _load(spec["class"])(**spec.get("options", {}))
+        else:
+            raise ValueError(f"audit: unknown adapter {adapter!r}")
+        if not isinstance(sink, AuditEventSink):
+            raise TypeError(f"audit: {type(sink).__name__} has no async record(event)")
+        sinks.append(sink)
+    return sinks
+
+
+def build_ports(spec: dict[str, Any], bus: Any = None, production: bool = False) -> HostPorts:
     context = spec.get("session_context")
-    spec = {port: s for port, s in spec.items() if port != "session_context"}
+    audit = build_audit_sinks(spec.get("audit"), bus, production)
+    spec = {port: s for port, s in spec.items() if port not in ("session_context", "audit")}
     unknown = set(spec) - set(_PROTOCOLS)
     if unknown:
         raise ValueError(f"unknown port names: {sorted(unknown)}")
@@ -142,4 +171,5 @@ def build_ports(spec: dict[str, dict[str, Any]]) -> HostPorts:
     return HostPorts(
         **{port: _build_one(port, spec[port]) for port in _PROTOCOLS},
         session_context=None if context is None else _build_session_context(context),
+        audit=audit,
     )
