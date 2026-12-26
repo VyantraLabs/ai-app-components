@@ -12,13 +12,17 @@ import encoding from 'k6/encoding';
 import http from 'k6/http';
 import { Counter, Trend } from 'k6/metrics';
 import { WebSocket } from 'k6/websockets';
-import { URLS, env, errors, failedRate, headers, latency, num, pad, pick, summaryOf, summaryOptions, token, USERS, words } from './lib.js';
+import { URLS, env, errors, failedRate, headers, latency, num, pad, summaryOf, summaryOptions, token, USERS, words } from './lib.js';
 
 const WS_URL = env('CENTRIFUGO_WS', 'ws://centrifugo.aiplane-deps.svc:8000/connection/websocket');
 const SECRET = env('CENTRIFUGO_TOKEN_SECRET', 'dev-token-secret-change-me'); // the public dev value of deploy/local/deps/centrifugo.yaml
-// Bench users by default (tenants t01.., session s-bench, every bench user a member, corpus seeded by bench/seed_corpus.py). A smaller install can name one
-// user with E2E_TENANT, E2E_USER, E2E_TOKEN, E2E_SESSION and a question its documents answer in E2E_MESSAGE (the stub host's dev-alice of shape E).
+// Every virtual user is its own user, so its own partial channel (a channel is tenant + session + user): two VUs on one channel would interleave
+// their partials and fail the reassembly check. Bench users by default: VU n is user u<n> of tenant t<n> (tenants t01.., session s-bench, every bench user
+// a member, corpus seeded by bench/seed_corpus.py), unique up to 20 VUs. A smaller install names its users in E2E_CREDENTIALS, a JSON array of
+// {"tenant","user","token","session"} with one entry per VU (shape E: dev-alice and dev-bob of acme/s-acme, dev-carol of globex/s-globex); E2E_TOKEN with
+// E2E_TENANT, E2E_USER, E2E_SESSION is the one-entry form. A question its documents answer goes in E2E_MESSAGE. The subscription tokens are minted per user below.
 const SESSION = env('E2E_SESSION', 's-bench');
+const FIXED = env('E2E_CREDENTIALS', '') ? JSON.parse(env('E2E_CREDENTIALS', '')) : env('E2E_TOKEN', '') ? [{ tenant: env('E2E_TENANT', ''), user: env('E2E_USER', ''), token: env('E2E_TOKEN', ''), session: SESSION }] : null;
 const TENANTS = num('CHAT_TENANTS', 20);
 
 const e2e = new Trend('x_first_token_e2e_ms', true), gateway = new Trend('x_first_token_gateway_ms', true);
@@ -43,7 +47,17 @@ function hashed(id) {
   }
   return '~' + out.slice(0, 32);
 }
-export const partialChannel = (tenant, user) => `ephemeral:${tenant}.session.${SESSION}.${hashed(`chat.${user}`)}`;
+export const partialChannel = (tenant, session, user) => `ephemeral:${tenant}.session.${session}.${hashed(`chat.${user}`)}`;
+
+// The credentials of virtual user `vu` (1-based).
+export function credentials(vu, fixed = FIXED, tenants = TENANTS) {
+  if (fixed) {
+    if (vu > fixed.length) throw new Error(`${vu} VUs need ${vu} users, E2E_CREDENTIALS has ${fixed.length}`);
+    return { session: SESSION, ...fixed[vu - 1] };
+  }
+  const tenant = ((vu - 1) % tenants) + 1, user = ((vu - 1) % USERS) + 1;
+  return { tenant: `t${pad(tenant)}`, user: `u${user}`, token: token(tenant, user), session: SESSION };
+}
 
 function jwt(claims) {
   const part = (o) => encoding.b64encode(JSON.stringify(o), 'rawurl');
@@ -61,11 +75,9 @@ function gatewayFirstToken() {
 export default async function () {
   const gw = gatewayFirstToken();
   if (gw === null) { failedRate.add(true); errors.add(1); return; }
-  const fixed = env('E2E_TOKEN', '');
-  const tenant = fixed ? env('E2E_TENANT', '') : `t${pad(pick(TENANTS))}`, user = fixed ? env('E2E_USER', '') : `u${pick(USERS)}`, channel = partialChannel(tenant, user);
-  const tok = fixed || token(Number(tenant.slice(1)), Number(user.slice(1)));
-  const message = fixed ? `${env('E2E_MESSAGE', '')} ${words(1)}` : words(6);
-  const body = { conversation_id: `c-${__VU}-${__ITER}-${Date.now()}`, session_id: SESSION, message };
+  const { tenant, user, token: tok, session } = credentials(__VU), channel = partialChannel(tenant, session, user);
+  const message = FIXED ? `${env('E2E_MESSAGE', '')} ${words(1)}` : words(6);
+  const body = { conversation_id: `c-${__VU}-${__ITER}-${Date.now()}`, session_id: session, message };
   const seen = new Map();
   let t0 = 0, tFirst = 0, tLast = 0, tHttp = 0, id = 0, finished = false, answer = null;
 

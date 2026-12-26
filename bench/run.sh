@@ -263,7 +263,7 @@ scn_chat() {
   stub_env STUBHOST_TPM-
   restore_baseline
 }
-scn_chat-e2e() { stub_env STUBHOST_GATEWAY_DELAY_S=$MODEL_DELAY_S STUBHOST_ANSWER_TOKENS=${E2E_TOKENS:-40}; set_rate_limit 100000000; k6run e2e 5b-chat-e2e.js VUS=${E2E_VUS:-3} MODEL_DELAY_S=$MODEL_DELAY_S TOKENS=${E2E_TOKENS:-40}; stub_env STUBHOST_ANSWER_TOKENS-; restore_baseline; }   # first token end to end vs the gateway's own: bench/k6/5b-chat-e2e.js
+scn_chat-e2e() { [ "${E2E_VUS:-3}" -le 20 ] || { echo "E2E_VUS above 20: a bench tenant has 20 users and every VU needs its own" >&2; return 1; }; stub_env STUBHOST_GATEWAY_DELAY_S=$MODEL_DELAY_S STUBHOST_ANSWER_TOKENS=${E2E_TOKENS:-40}; set_rate_limit 100000000; k6run e2e 5b-chat-e2e.js VUS=${E2E_VUS:-3} MODEL_DELAY_S=$MODEL_DELAY_S TOKENS=${E2E_TOKENS:-40}; stub_env STUBHOST_ANSWER_TOKENS-; restore_baseline; }   # first token end to end vs the gateway's own: bench/k6/5b-chat-e2e.js; VU n is user u<n> of tenant t<n>, so its own partial channel
 scn_parsing() {
   note parse_replicas "$(kc -n $NS get deploy $RELEASE-worker-parse -o jsonpath='{.spec.replicas}')"
   k6run text 6-parsing.js PART=text DOCS=$PARSE_TEXT_DOCS PAGES=$PARSE_TEXT_PAGES
