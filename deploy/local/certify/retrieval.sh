@@ -5,7 +5,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../smoke/lib.sh"; guard
 NS=aiplane-shape-a; DB=aiplane_shape_a; PORT="${PORT:-18080}"; OUT="${OUT:-$REPO/certify-reports}"
-CONF="$HERE/certify/retrieval.local.yaml"; PF=""
+CONF=$(mktemp); grep -v "^upgrade:" "$HERE/certify/retrieval.local.yaml" > "$CONF"; PF=""   # the upgrade hook is for upgrade.sh only
 cleanup() { [ -n "$PF" ] && kill "$PF" 2>/dev/null || true; rm -f "${NOCHAOS:-}"
   echo "-- uninstall"; shape_down $NS $DB || true
   echo "-- restoring dependencies"; deps_scale 1 temporal nats centrifugo valkey redis minio; }
@@ -26,5 +26,6 @@ run_job $NS ingest aiplane-retrieval-api:local "$SMOKE/ingest.py" STUB_URL=http:
 for _ in $(seq 60); do curl -fs "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && break; sleep 1; done
 certify() { PYTHONPATH="$REPO/src" "$PY" -m aiplane.certify --component retrieval --url "http://127.0.0.1:$PORT" --out "$OUT" "$@"; }
 echo "== run 1: chaos hook on"; certify --config "$CONF" || echo "exit $?"
+[ -z "${CERTIFY_CHAOS_ONLY:-}" ] || exit 0   # CI: the chaos-on run is the certification; run 2 only demonstrates the "not certified" path
 NOCHAOS=$(mktemp); sed 's/kind: kubectl/kind: none/' "$CONF" > "$NOCHAOS"
 echo "== run 2: chaos hook off (resilience must be reported not certified)"; certify --config "$NOCHAOS" || echo "exit $?"

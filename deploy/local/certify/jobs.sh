@@ -32,7 +32,7 @@ shape_install durable-jobs $NS -f "$SMOKE/hostports-session.yaml"
 fwd() { ( while true; do kc -n "$1" port-forward "svc/$2" "$3:8080" >/dev/null 2>&1 || true; sleep 0.3; done ) & PIDS+=($!); }
 fwd $NS aiplane-job-api "$PORT"; fwd $NS stubhost "$SEEN_PORT"
 for _ in $(seq 60); do curl -fs "http://127.0.0.1:$PORT/readyz" >/dev/null 2>&1 && curl -fs "http://127.0.0.1:$SEEN_PORT/healthz" >/dev/null 2>&1 && break; sleep 1; done
-TMPCONF=$(mktemp); { cat "$CONF"; echo "urls: {seen: \"http://127.0.0.1:$SEEN_PORT\"}"; } > "$TMPCONF"
+TMPCONF=$(mktemp); { grep -v "^upgrade:" "$CONF"; echo "urls: {seen: \"http://127.0.0.1:$SEEN_PORT\"}"; } > "$TMPCONF"
 certify() { PYTHONPATH="$REPO/src" "$PY" -m aiplane.certify --component jobs --url "http://127.0.0.1:$PORT" --out "$OUT" "$@"; }
 echo "== run 1: chaos hook on"; certify --config "$TMPCONF" || echo "exit $?"
 NOCHAOS=$(mktemp); sed 's/kind: kubectl/kind: none/' "$TMPCONF" > "$NOCHAOS"

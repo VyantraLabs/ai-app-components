@@ -24,4 +24,5 @@ chaos:
     centrifugo: {namespace: aiplane-deps, selector: "app=centrifugo"}
   ready_timeout_s: 180
 recovery_s: 90
-# upgrade: not configured here (no local recipe yet), so the upgrade check reports "not certified"
+# Run only by upgrade.sh (it sets AIPLANE_UPGRADE_OUTER; the hooks refuse otherwise); the other scripts here drop this line.
+upgrade: {prepare_old: [deploy/local/certify/upgrade.sh, agents, prepare_old], upgrade: [deploy/local/certify/upgrade.sh, agents, upgrade]}

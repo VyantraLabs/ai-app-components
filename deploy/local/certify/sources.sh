@@ -34,12 +34,14 @@ shape_install document-pipeline $NS
 forward() { ( while true; do kc -n $NS port-forward "svc/$1" "$2:8080" >/dev/null 2>&1 || true; sleep 0.3; done ) & PFS+=($!); }
 forward aiplane-job-api "$JPORT"; forward aiplane-retrieval-api "$RPORT"
 for _ in $(seq 60); do curl -fs "http://127.0.0.1:$JPORT/healthz" >/dev/null 2>&1 && curl -fs "http://127.0.0.1:$RPORT/healthz" >/dev/null 2>&1 && break; sleep 1; done
-CONF=$(mktemp); TMPS+=("$CONF"); sed "s/__RETRIEVAL_PORT__/$RPORT/" "$HERE/certify/sources.local.yaml" > "$CONF"
+CONF=$(mktemp); TMPS+=("$CONF"); sed -e "s/__RETRIEVAL_PORT__/$RPORT/" -e "/^upgrade:/d" "$HERE/certify/sources.local.yaml" > "$CONF"
 certify() { PYTHONPATH="$REPO/src" "$PY" -m aiplane.certify --component sources --url "http://127.0.0.1:$JPORT" --out "$OUT" "$@"; }
 NOCHAOS=$(mktemp); TMPS+=("$NOCHAOS"); sed 's/kind: kubectl/kind: none/' "$CONF" > "$NOCHAOS"
 if [ -z "${ONLY_ROUTES:-}" ]; then
 echo "== run 1: chaos hook on"; certify --config "$CONF" || echo "exit $?"
+if [ -z "${CERTIFY_CHAOS_ONLY:-}" ]; then   # CI sets it: run 1 is the certification
 echo "== run 2: chaos hook off (resilience must be reported not certified)"; certify --config "$NOCHAOS" || echo "exit $?"
+fi
 fi
 if [ -z "${SKIP_ROUTES:-}" ]; then
   # Not shape F as shipped: /v1/sources is mounted only with connector manifests (and the job role's database Secret). Never approved or called.

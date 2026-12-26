@@ -32,6 +32,7 @@ def pytest_configure(config: pytest.Config) -> None:
         config._certify["secrets"] = [t for t in [*loaded.get("tokens", {}).values(), *option_secrets(loaded.get("options", {})), speech.get("no_channel_token"), speech.get("pg_url")] if t]  # type: ignore[attr-defined]
 
 
+@pytest.hookimpl(trylast=True)   # after -k and -m have deselected: only what will run is a check
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     for item in items:
         marker = item.get_closest_marker("certify")

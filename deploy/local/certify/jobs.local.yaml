@@ -19,4 +19,6 @@ chaos:
     cache: {namespace: aiplane-deps, selector: "app=valkey"}
   ready_timeout_s: 180
 recovery_s: 90
-# urls.seen and urls.jobs are set by jobs.sh (port-forwards). upgrade: not configured (no local recipe yet): "not certified"
+# urls.seen and urls.jobs are set by jobs.sh (port-forwards).
+# Run only by upgrade.sh (it sets AIPLANE_UPGRADE_OUTER; the hooks refuse otherwise); the other scripts here drop this line.
+upgrade: {prepare_old: [deploy/local/certify/upgrade.sh, jobs, prepare_old], upgrade: [deploy/local/certify/upgrade.sh, jobs, upgrade]}
