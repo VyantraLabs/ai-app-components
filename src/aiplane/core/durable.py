@@ -154,7 +154,7 @@ class DurableConsumer:
                 if sub is None:
                     sub = await self._bind()
                 msgs = await sub.fetch(10, timeout=5)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
             except (nats.errors.Error, DurableStreamError) as exc:  # a lost connection, stream or consumer: bind again
                 log.warning("durable event fetch failed (%s)", type(exc).__name__)
