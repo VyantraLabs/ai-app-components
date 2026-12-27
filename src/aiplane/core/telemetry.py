@@ -176,6 +176,7 @@ class AuditEmitter:
             try:
                 for sink in self._sinks:
                     try:
+                        # on 3.11 wait_for waits for a sink that swallows CancelledError: such a sink can still stall the drain
                         await asyncio.wait_for(sink.record(event), SINK_TIMEOUT_S)
                     except Exception as exc:  # noqa: BLE001 - a sink is host code; its message may hold a secret
                         name = type(sink).__name__

@@ -28,6 +28,11 @@ def tenant_labelled_ok(line: dict, tenant: str) -> bool:
     return line["tenant_id"] in (None, tenant)
 
 
+def own_tenant_seen(lines: list[dict], tenant: str) -> bool:
+    """Null is allowed before authentication, so some line of the turn must prove the tenant is set at all."""
+    return any(line["tenant_id"] == tenant for line in lines)
+
+
 LOG_KEYS = ("ts", "level", "logger", "msg", "service", "tenant_id", "correlation_id")
 PROTOBUF = "application/x-protobuf"
 
