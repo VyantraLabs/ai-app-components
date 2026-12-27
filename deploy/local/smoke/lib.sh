@@ -105,6 +105,7 @@ shape_install() {
     -f "$REPO/deploy/helm/aiplane/values-onprem.yaml" -f "$SHAPES_DIR/local.yaml" -f "$SHAPES_DIR/$shape.yaml" \
     --set image.tag=local --set-file files.platformConfig="$REPO/config/default.yaml" "$@"
   echo "TIME_TO_READY_S=$(( $(now) - t0 ))"
+  "$HERE/verify-images.sh" "$ns"   # fail closed: never certify a stale image
 }
 
 # helm upgrade of an installed shape with the same files as shape_install; $1 shape file, $2 namespace, rest = extra helm args
@@ -114,6 +115,7 @@ shape_upgrade() {
     -f "$REPO/deploy/helm/aiplane/values-onprem.yaml" -f "$SHAPES_DIR/local.yaml" -f "$SHAPES_DIR/$shape.yaml" \
     --set image.tag=local --set-file files.platformConfig="$REPO/config/default.yaml" "$@" | grep -E "^(STATUS|REVISION)" | tr '\n' ' '
   echo
+  "$HERE/verify-images.sh" "$ns"
 }
 
 # What the shape really has: env variable NAMES (never values), egress ports per policy, who is running.

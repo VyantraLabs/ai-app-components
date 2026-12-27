@@ -67,6 +67,7 @@ port_forward() {   # <ns> <svc> <local> <remote>
 helm_apply() {   # extra helm args after the shared ones; one release, shape G, every value file in order
   hm upgrade --install $RELEASE "$REPO/deploy/helm/aiplane" -n $NS --wait --timeout 10m "${HELM_FILES[@]}" \
     --set image.tag=local --set-file files.platformConfig="$REPO/config/default.yaml" "$@" >/dev/null
+  "$REPO/deploy/local/verify-images.sh" $NS
 }
 ensure_metrics_server() {
   if ! kc -n kube-system get deploy metrics-server >/dev/null 2>&1; then

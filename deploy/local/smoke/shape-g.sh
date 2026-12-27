@@ -15,6 +15,7 @@ stage() {   # stage <name> <components to keep off>...   one helm upgrade --inst
   for c in "$@"; do off+=(--set "components.$c.enabled=false"); done
   local t0; t0=$(now)
   hm upgrade --install aiplane "$REPO/deploy/helm/aiplane" -n $NS --wait --timeout 8m "${HELM_ARGS[@]}" ${off[@]+"${off[@]}"} | grep -E "^(STATUS|REVISION)" | tr '\n' ' '
+  "$HERE/verify-images.sh" $NS
   echo " STAGE $name READY_S=$(( $(now) - t0 ))"
 }
 case "${1:?up|smoke|redis|staging|sandbox|netpol|down}" in

@@ -31,6 +31,7 @@ echo "== $SHAPE: upgrade with components.job-api.database=true"
 hm upgrade aiplane "$REPO/deploy/helm/aiplane" -n $NS --wait --timeout 6m \
   -f "$REPO/deploy/helm/aiplane/values-onprem.yaml" -f "$SHAPES_DIR/local.yaml" -f "$SHAPES_DIR/$SHAPE.yaml" -f "$SMOKE/hostports-session.yaml" \
   --set image.tag=local --set-file files.platformConfig="$REPO/config/default.yaml" --set components.job-api.database=true | grep -E "^(STATUS|REVISION)" | tr '\n' ' '; echo
+"$HERE/verify-images.sh" $NS
 kc -n $NS rollout status deploy/aiplane-job-api --timeout=120s
 show
 "$PY" "$SMOKE/job_db_check.py" $NS on 2>&1 | grep -v '^$'

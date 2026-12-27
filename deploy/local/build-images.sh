@@ -10,7 +10,22 @@ TAG=local
 cd "$REPO"
 
 need() { [ "$(free_gb)" -ge "$1" ] || { echo "refusing: $(free_gb) GB free, need >= $1 before this step" >&2; exit 3; }; }
-load() { kind load docker-image --name "$CLUSTER" --nodes "$CLUSTER-worker" "$@"; }
+NODE="$CLUSTER-worker"
+# Load, then prove the node's image under that name is the one just built (crictl image id = docker config digest). If the node kept an
+# older image under the same tag, remove that one by its exact id (never a prune) and load again.
+load() {
+  for ref in "$@"; do
+    want=$(docker image inspect "$ref" --format '{{.Id}}'); want=${want#sha256:}
+    for attempt in 1 2; do
+      kind load docker-image --name "$CLUSTER" --nodes "$NODE" "$ref"
+      have=$(docker exec "$NODE" crictl images --digests | awk -v r="docker.io/library/${ref%:*}" -v t="${ref##*:}" '$1==r && $2==t {print $4}')
+      case "$want" in "$have"*) continue 2 ;; esac
+      [ "$attempt" = 1 ] || { echo "node $NODE holds $ref as '$have', built $want" >&2; exit 4; }
+      echo "node holds a stale $ref ($have): removing that image id, loading again" >&2
+      docker exec "$NODE" crictl rmi "$have"
+    done
+  done
+}
 
 case "${1:-slim}" in
   slim)
@@ -26,6 +41,7 @@ case "${1:-slim}" in
     [ -f deploy/stubhost/Dockerfile ] || { echo "deploy/stubhost/Dockerfile does not exist yet" >&2; exit 1; }
     need 6   # a 210 MB image
     docker build -f deploy/stubhost/Dockerfile --label com.docker.compose.project=aiplane \
+      --label "org.aiplane.git-sha=$(deploy/docker/git-sha.sh)" \
       -t "aiplane-stubhost:$TAG" deploy/stubhost
     load "aiplane-stubhost:$TAG" ;;
   all) "$0" slim; "$0" parse ;;

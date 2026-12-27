@@ -50,6 +50,7 @@ helm_shape() {   # <install|upgrade> <tree> <tag> <hostports file or ''>
     -f "$root/deploy/helm/aiplane/values-onprem.yaml" -f "$root/deploy/helm/aiplane/shapes/local.yaml" -f "$root/deploy/helm/aiplane/shapes/$SHAPE.yaml" \
     --set image.tag="$3" --set-file files.platformConfig="$root/config/default.yaml" ${args[@]+"${args[@]}"} | grep -E "^(STATUS|REVISION)" | tr '\n' ' '
   echo
+  "$HERE/verify-images.sh" "$NS"   # old tag: digest against the v0.2.0 build; new: digest and git sha against the tree
 }
 # the session_context entry of the host ports file changed after v0.2.0 (static audience -> http adapter): each side gets its own tree's file
 hostports() { [ ${#HP[@]} -gt 0 ] && echo "$1/deploy/local/smoke/${HP[0]}" || true; }

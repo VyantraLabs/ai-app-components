@@ -1,0 +1,107 @@
+"""Image freshness: every image carries the git sha it was built from, and every install is followed by a pod-by-pod digest check."""
+import json
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+LOCAL = ROOT / "deploy/local"
+VERIFY = LOCAL / "verify-images.sh"
+SHA = ROOT / "deploy/docker/git-sha.sh"
+D1, D2 = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+
+
+def test_every_build_path_labels_the_git_sha():
+    assert "org.aiplane.git-sha" in (ROOT / "deploy/docker/build.sh").read_text()
+    stub = (LOCAL / "build-images.sh").read_text().split("stubhost)")[1].split(";;")[0]
+    assert "org.aiplane.git-sha" in stub
+
+
+def test_every_install_path_verifies_images():
+    lib = (LOCAL / "smoke/lib.sh").read_text()
+    for fn in ("shape_install()", "shape_upgrade()"):
+        assert "verify-images.sh" in lib.split(fn)[1].split("\n}")[0], fn
+    assert "verify-images.sh" in (ROOT / "bench/run.sh").read_text().split("helm_apply()")[1].split("\n}")[0]
+    assert "verify-images.sh" in (LOCAL / "certify/upgrade.sh").read_text().split("helm_shape()")[1].split("\n}")[0]
+    assert "verify-images.sh" in (LOCAL / "smoke/job-db.sh").read_text().split("hm upgrade")[1]
+    assert "verify-images.sh" in (LOCAL / "smoke/shape-g.sh").read_text().split("hm upgrade")[1]
+    # nothing else installs a release behind the check's back
+    for path in [*LOCAL.rglob("*.sh"), ROOT / "bench/run.sh"]:
+        if path.name not in {"lib.sh", "run.sh", "upgrade.sh", "job-db.sh", "shape-g.sh"}:
+            assert "hm install" not in path.read_text() and "hm upgrade" not in path.read_text(), path
+
+
+def run_verify(tmp_path, pods, host, env_extra=None):
+    """Runs verify-images.sh against a fake kubectl (canned pod list) and a fake docker (canned host images)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (tmp_path / "pods.json").write_text(json.dumps(pods))
+    (tmp_path / "host.json").write_text(json.dumps(host))
+    kubectl = (
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  *get-contexts*) echo kind-aiplane-local;;\n'
+        '  *current-context*) echo kind-aiplane-local;;\n'
+        f'  *"get ns"*) echo namespace/aiplane-shape-f;;\n'
+        f'  *"get pods"*) cat {tmp_path}/pods.json;;\n'
+        "esac\n"
+    )
+    docker = (
+        "#!/bin/sh\n"
+        f'exec {os.sys.executable} -I -c \'import json,sys; h=json.load(open("{tmp_path}/host.json")).get(sys.argv[3]); '
+        'sys.exit(1) if h is None else print(h[0], h[1])\' "$@"\n'
+    )
+    for name, body in (("kubectl", kubectl), ("docker", docker)):
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "AIPLANE_SKIP_IMAGE_CHECK"}
+    env.update({"PATH": f"{bin_dir}:{os.environ['PATH']}", "PY": os.sys.executable, **(env_extra or {})})
+    return subprocess.run([str(VERIFY), "aiplane-shape-f"], check=False, env=env, capture_output=True, text=True)
+
+
+def pod(name, image, digest):
+    status = {"image": image, "imageID": f"docker.io/library/import-x@{digest}"}
+    return {"metadata": {"name": name}, "status": {"containerStatuses": [status]}}
+
+
+def head_label():
+    return subprocess.run([str(SHA)], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_script_files_are_executable():
+    for path in (VERIFY, SHA):
+        assert path.stat().st_mode & stat.S_IXUSR, path
+
+
+def test_fresh_pods_pass(tmp_path):
+    pods = {"items": [pod("w-1", "docker.io/library/aiplane-worker:local", D1)]}
+    res = run_verify(tmp_path, pods, {"aiplane-worker:local": [D1, head_label()]})
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "w-1" in res.stdout and "OK" in res.stdout and "STALE" not in res.stdout
+
+
+def test_digest_mismatch_is_stale(tmp_path):
+    pods = {"items": [pod("w-1", "aiplane-worker:local", D2)]}
+    res = run_verify(tmp_path, pods, {"aiplane-worker:local": [D1, head_label()]})
+    assert res.returncode != 0 and "STALE" in res.stdout
+
+
+def test_label_from_another_tree_is_stale(tmp_path):
+    pods = {"items": [pod("w-1", "aiplane-worker:local", D1)]}
+    res = run_verify(tmp_path, pods, {"aiplane-worker:local": [D1, "0" * 40 + "-dirty"]})
+    assert res.returncode != 0 and "STALE" in res.stdout
+
+
+def test_image_without_a_host_build_fails(tmp_path):
+    pods = {"items": [pod("w-1", "aiplane-worker:local", D1)]}
+    res = run_verify(tmp_path, pods, {})
+    assert res.returncode != 0 and "no build" in res.stdout
+
+
+def test_other_images_are_ignored_and_escape_hatch_warns(tmp_path):
+    pods = {"items": [pod("pg-0", "docker.io/pgvector/pgvector:pg16", D1)]}
+    assert run_verify(tmp_path, pods, {}).returncode == 0
+    stale = {"items": [pod("w-1", "aiplane-worker:local", D2)]}
+    res = run_verify(tmp_path, stale, {"aiplane-worker:local": [D1, head_label()]}, {"AIPLANE_SKIP_IMAGE_CHECK": "1"})
+    assert res.returncode == 0 and "WARNING" in res.stderr
