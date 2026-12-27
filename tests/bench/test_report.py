@@ -87,9 +87,15 @@ def canned_result(scenario, variants):
 
 def test_skeleton_has_every_section_the_laptop_banner_and_no_invented_numbers():
     text = report.render({})
-    for title in report.TITLES.values():
+    assert list(report.TITLES) == ["retrieval", "jobs", "fairness", "realtime", "chat", "chat-e2e", "stub", "parsing", "scaling"]
+    for scenario, title in report.TITLES.items():
         assert f"## {title}" in text
-    assert text.count("No result yet") == 7 and "bench/run.sh fairness" in text
+        section = text.split(f"## {title}", 1)[1].split("\n## ", 1)[0]
+        if scenario in report.NOT_RUN:  # stated reason (pending decision / disk), never a bare "no result"
+            assert report.NOT_RUN[scenario] in section and "No result yet" not in section
+        else:
+            assert f"No result yet: `bench/run.sh {scenario}`" in section
+    assert set(report.NOT_RUN) == {"realtime", "parsing", "scaling"} and "bench/run.sh fairness" in text
     assert "Laptop scale" in text and "8 GB (the machine this was prepared on" in text
     assert "What was faked" in text and "Hardware and versions" in text and "Results against targets" in text
 
