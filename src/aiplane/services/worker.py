@@ -33,7 +33,7 @@ from ..genflow.worker import build_workers
 from . import compose
 from .compose import Resources
 from .health import serve_health
-from .serve import configure_logging, run_main, stop_on_signal
+from .serve import built_unless_stopped, configure_logging, run_main, stop_on_signal
 from .settings import Settings, SettingsError, load_settings
 
 if TYPE_CHECKING:
@@ -179,7 +179,10 @@ async def _serve(pool: str) -> None:
     settings = load_settings()
     configure_logging(settings, f"worker-{pool}")
     stop = stop_on_signal()
-    workers, res = await build(settings, pool)
+    built = await built_unless_stopped(build(settings, pool), stop)
+    if built is None:
+        return
+    workers, res = built
     running = [asyncio.create_task(w.run()) for w in workers]
     for task in running:
         task.add_done_callback(_log_when_stopped(settings))
