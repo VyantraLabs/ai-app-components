@@ -103,6 +103,11 @@ class Fake(BaseHTTPRequestHandler):
         if self.path == "/v1/embeddings":
             vectors = [{"index": i, "embedding": [1.0] * EMBED_DIM} for i in range(len(body["input"]))]
             return self._reply(200, {"data": vectors})
+        if self.path == "/v1/chat/completions" and body.get("stream"):
+            events = [{"choices": [{"delta": {"content": _answer(body)}}]},
+                      {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 10}}]
+            sse = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+            return self._reply(200, sse.encode(), "text/event-stream")
         if self.path == "/v1/chat/completions":
             return self._reply(200, {
                 "choices": [{"message": {"content": _answer(body)}}],
@@ -330,6 +335,7 @@ def test_health_and_readiness(stack, name):
     body = stack.ready(name)
     assert body == {
         "status": "ready", "checks": dict.fromkeys(CHECKS[name], "ok"), "mode": "production", "in_memory": [],
+        "events_durability": "jetstream",
     }
 
 

@@ -2,7 +2,7 @@ import traceback
 
 import httpx
 import pytest
-from conftest import blob
+from ret_helpers import blob
 
 from aiplane.core.adapters.memory import (
     InMemoryPrincipalResolver,

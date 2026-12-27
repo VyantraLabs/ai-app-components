@@ -82,8 +82,8 @@ def test_service_roles_append_and_read_audit_but_cannot_change_it(database, role
 @pytest.mark.parametrize("role", ROLES)
 def test_data_plane_roles_read_approvals_and_cannot_write_them(database, role):
     with connect_as(database, role, tenant=None) as conn:
-        if role in ("aiplane_retrieval", "aiplane_parse"):
-            assert denied(conn, "SELECT * FROM ai_manifest_approvals")  # they run no connectors
+        if role in ("aiplane_retrieval", "aiplane_parse", "aiplane_bridge"):
+            assert denied(conn, "SELECT * FROM ai_manifest_approvals")  # they run no connectors (tests/services/test_svc_bridge_least_privilege.py)
             return
         assert conn.execute("SELECT name FROM ai_manifest_approvals").fetchall() == [("m",)]
         for write in (

@@ -6,7 +6,7 @@ import zipfile
 from types import SimpleNamespace as NS
 
 import pytest
-from conftest import blob, make_docx, make_pdf, make_pptx, make_xlsx
+from ret_helpers import blob, make_docx, make_pdf, make_pptx, make_xlsx
 
 from aiplane.retrieval.parsing import (
     DoclingParser,

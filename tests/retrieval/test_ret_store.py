@@ -1,5 +1,5 @@
 import pytest
-from conftest import blob
+from ret_helpers import blob
 
 from aiplane.core.llm import FakeLLM
 from aiplane.core.models import SearchScope

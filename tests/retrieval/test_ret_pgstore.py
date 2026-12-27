@@ -63,7 +63,7 @@ def test_vector_roundtrip_and_schema_placeholder():
 @pytest.mark.integration
 async def test_postgres_store_end_to_end(pg_app_conninfo):
     import psycopg
-    from conftest import blob
+    from ret_helpers import blob
 
     from aiplane.core.llm import FakeLLM
     from aiplane.retrieval.chunking import chunk_tree
@@ -133,7 +133,7 @@ async def test_postgres_store_end_to_end(pg_app_conninfo):
 @pytest.mark.integration
 async def test_a_pooled_connection_that_sets_no_tenant_sees_and_writes_nothing(pg_app_conninfo):
     import psycopg
-    from conftest import blob
+    from ret_helpers import blob
 
     from aiplane.core.llm import FakeLLM
     from aiplane.retrieval.chunking import chunk_tree
@@ -178,7 +178,7 @@ async def test_create_schema_uses_the_connection_factory(pg_app_conninfo):
 
 @pytest.mark.integration
 async def test_postgres_audience_search_filters_in_the_query(pg_app_conninfo):
-    from conftest import blob
+    from ret_helpers import blob
 
     from aiplane.core.adapters.memory import InMemoryPrincipalResolver
     from aiplane.core.llm import FakeLLM

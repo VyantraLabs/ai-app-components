@@ -1029,3 +1029,20 @@ def test_job_api_image_has_boto3_for_staged_bytes():
     at start-up, only where connectors give it source routes); its image used to crash-loop without it."""
     result = import_with_only(IMAGE_MODULES["job-api"], build_lines()["job-api"], then="importlib.import_module('boto3')")
     assert result.returncode == 0, result.stderr[-600:]
+
+
+def test_certification_chaos_targets_in_aiplane_deps_name_the_kind_the_manifest_declares():
+    """NATS is a StatefulSet: `scale deployment/nats` exits 1 and the bus-outage check never runs (T119)."""
+    kinds = {}
+    for manifest in (ROOT / "deploy" / "local" / "deps").glob("*.yaml"):
+        for doc in yaml.safe_load_all(manifest.read_text()):
+            if doc and doc.get("kind") in ("Deployment", "StatefulSet"):
+                kinds[doc["metadata"]["name"]] = doc["kind"].lower()
+    checked = 0
+    for config in (ROOT / "deploy" / "local" / "certify").glob("*.local.yaml"):
+        for target in yaml.safe_load(config.read_text().replace("@", "_")).get("chaos", {}).get("targets", {}).values():
+            if target.get("namespace") == "aiplane-deps" and "workload" in target:
+                kind, name = target["workload"].split("/")
+                assert kinds[name] == kind, f"{config.name}: {target['workload']} is a {kinds[name]}"
+                checked += 1
+    assert checked

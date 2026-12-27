@@ -12,7 +12,7 @@ import textwrap
 
 import parse_doubles as doubles
 import pytest
-from conftest import blob, make_pdf
+from ret_helpers import blob, make_pdf
 from support import landlock
 
 from aiplane.retrieval import ParseLimits, ParseSandboxUnavailable, isolated, sandbox

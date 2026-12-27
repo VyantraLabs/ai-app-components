@@ -16,6 +16,6 @@ chaos:
   context: kind-aiplane-local    # the only context this file lets the suite touch
   targets:
     chat: {namespace: aiplane-shape-e, selector: "app.kubernetes.io/instance=aiplane,app.kubernetes.io/component=chat-api"}
-    nats: {namespace: aiplane-deps, selector: "app=nats", workload: deployment/nats}
+    nats: {namespace: aiplane-deps, selector: "app=nats", workload: statefulset/nats}
   ready_timeout_s: 180
 recovery_s: 90

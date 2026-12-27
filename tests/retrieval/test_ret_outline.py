@@ -1,4 +1,4 @@
-from conftest import blob
+from ret_helpers import blob
 
 from aiplane.retrieval.outline import outline
 from aiplane.retrieval.parsing import MarkdownParser
