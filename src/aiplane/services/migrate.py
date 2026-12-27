@@ -68,6 +68,7 @@ STEPS = (
     Step("aiplane.agents.pgstore", "agents", _conversations),
     Step("aiplane.connectors.pgstores", "connectors", _connectors),
     Step("aiplane.speech.pgstore", "speech", _segments),
+    Step("aiplane.services.jobwatch_pg", "genflow", _connectors),  # same shape: a module-level create_schema(url)
 )
 
 

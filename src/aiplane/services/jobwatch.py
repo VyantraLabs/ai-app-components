@@ -37,8 +37,12 @@ def _key(tenant_id: str, job_id: str) -> str:
     return f"aiplane:jobwatch:{{{content_hash(tenant_id, job_id)[:32]}}}:{tenant_id}:{job_id}"
 
 
-def remember(redis: Any) -> Callable[[Identity, str, str | None], Awaitable[None]]:
+def remember(redis: Any, store: Any = None) -> Callable[[Identity, str, str | None], Awaitable[None]]:
+    """`store` (optional, see `jobwatch_pg`) keeps the record durably; the cache alone loses it on a restart."""
+
     async def record(identity: Identity, job_id: str, start: str | None) -> None:
+        if store is not None:  # first: if it fails the request fails and is retried whole
+            await store.put(identity, job_id, start)
         key = _key(identity.tenant_id, job_id)
         # the identity's session is the job's session; "" marks a personal job
         await redis.eval(
@@ -49,7 +53,7 @@ def remember(redis: Any) -> Callable[[Identity, str, str | None], Awaitable[None
     return record
 
 
-def lookup(redis: Any, sessions: SessionAudience | None) -> Callable[[str, str], Awaitable[list[str]]]:
+def lookup(redis: Any, sessions: SessionAudience | None, store: Any = None) -> Callable[[str, str], Awaitable[list[str]]]:
     """Watchers of a job. A session job's watchers are cut to the session's audience now, so a
     member removed since the job began is told nothing; if that cannot be read, nobody is."""
 
@@ -58,6 +62,9 @@ def lookup(redis: Any, sessions: SessionAudience | None) -> Callable[[str, str],
         members = await redis.smembers(key)
         watchers = sorted(m.decode() if isinstance(m, bytes) else m for m in members)
         session = await redis.get(f"{key}:session")
+        if session is None and store is not None:  # the cache lost the record (restart, eviction): ask the store, same tenant
+            found = await store.get(tenant_id, job_id)
+            watchers, session = found if found is not None else ([], None)
         if session is None:  # a job recorded before sessions were: its audience is unknown
             return []
         session = session.decode() if isinstance(session, bytes) else session

@@ -17,6 +17,7 @@ from ..realtime import BusToRealtimeBridge
 from . import compose, jobwatch
 from .compose import Resources
 from .health import serve_health
+from .jobwatch_pg import PostgresJobWatch
 from .serve import configure_logging, run_main, stop_on_signal
 from .settings import Settings, SettingsError, StartupError, load_settings
 
@@ -66,6 +67,8 @@ async def build(settings: Settings) -> tuple[BusToRealtimeBridge, Resources]:
     async with compose.closes_on_error(res):
         ports = await compose.build_host_ports(res, compose.build_secret_store(res))
         redis = compose.open_redis(res)
+        pool = (res.pg_pool or await compose.open_pg_pool(res)) if settings.pg_url is not None else None
+        store = PostgresJobWatch(pool.connection) if pool is not None else None
         bus = await compose.connect_bus(res)
         publisher = compose.build_publisher(res)
         subscribe = bus.subscribe  # type: ignore[attr-defined]
@@ -74,7 +77,7 @@ async def build(settings: Settings) -> tuple[BusToRealtimeBridge, Resources]:
             res.alive.append(lambda: not bus.closed)
         stream = isinstance(bus, NatsBus) and settings.events_durability == "jetstream"
         bridge = BusToRealtimeBridge(
-            subscribe, publisher, jobwatch.lookup(redis, ports.session_context) if redis is not None else _nobody,
+            subscribe, publisher, jobwatch.lookup(redis, ports.session_context, store) if redis is not None else _nobody,
             durable_kinds=durable.DURABLE_JOB_KINDS if stream else (),
         )
         handle = _per_message(bridge)

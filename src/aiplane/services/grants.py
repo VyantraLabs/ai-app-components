@@ -36,10 +36,12 @@ ROLE_GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "ai_connector_audit": _CONNECTOR_TABLES["ai_connector_audit"],
         "ai_connector_calls": _CONNECTOR_TABLES["ai_connector_calls"],
         "ai_manifest_approvals": _READ,
+        "ai_job_watch": _WRITE,  # records who asked (writes, and purges expired rows)
         "ai_segments": _READ,  # the transcript route
         "ai_excluded_spans": _READ,
         "ai_source_tenants": ("INSERT",),  # put_source records the tenant; the table has no RLS, so no SELECT
     },
+    "aiplane_bridge": {"ai_job_watch": _READ},  # the bridge finds who asked after a cache restart
     "aiplane_worker": {
         **{t: _WRITE for t in _CHUNKS},
         "ai_activity_cache": _UPSERT,
