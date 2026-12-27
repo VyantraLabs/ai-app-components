@@ -4,7 +4,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
 SMOKE="$HERE/smoke"
 PY="${PY:-$REPO/.venv/bin/python}"   # a CI runner sets PY=python3 (the smoke scripts use the standard library only)
 SHAPES_DIR="$REPO/deploy/helm/aiplane/shapes"
-ROLES="aiplane_owner aiplane_retrieval aiplane_chat aiplane_job aiplane_worker aiplane_parse"
+ROLES="aiplane_owner aiplane_retrieval aiplane_chat aiplane_job aiplane_worker aiplane_parse aiplane_bridge"
 pw() { echo "$1-dev"; }                                    # role password
 dsn() { echo "postgresql://$1:$(pw "$1")@postgres.aiplane-deps.svc:5432/$2"; }
 now() { date +%s; }

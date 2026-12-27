@@ -406,9 +406,14 @@ components:
     resources:
       requests: {cpu: 100m, memory: 128Mi}
       limits: {memory: 256Mi}
+    # database: true gives the pod AIPLANE_PG_URL (Secret aiplane-bridge-db, role aiplane_bridge) and the postgres egress
+    # rule, so it finds who asked for a job after a cache restart (ai_job_watch). Turn it on together with job-api
+    # database: true (which writes that table); shape C (no PostgreSQL) leaves it off and relies on a persistent cache.
+    database: false
     mounts: [platformConfig, hostPorts]
-    egress: [nats, redis, centrifugo, hostApi]
+    egress: [nats, redis, centrifugo, hostApi, postgres]
     secretEnv:
+      AIPLANE_PG_URL: {name: aiplane-bridge-db, key: url, optional: true}   # injected only with database: true
       AIPLANE_REDIS_URL: {name: aiplane-redis, key: url}
       AIPLANE_NATS_URL: {name: aiplane-nats, key: url}
       AIPLANE_CENTRIFUGO_API_KEY: {name: aiplane-centrifugo, key: api-key}

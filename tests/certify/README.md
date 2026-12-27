@@ -219,6 +219,7 @@ cannot work (channels, ids and expiry vary per check). Needs `websockets`, `nats
 urls: {realtime: "wss://realtime.example.com/connection/websocket"}   # or --url
 options:
   nats_url: "nats://..."          # the NATS the bridge subscribes to
+  pg_url: "postgresql://..."      # optional: the job API's ai_job_watch table (role aiplane_job); with it the suite writes the "who asked" record there too, as the job API does with components.bridge.database
   cache_url: "redis://..."        # the cache the bridge reads job watchers from (and Centrifugo's engine, usually)
   token_secret: "..."             # Centrifugo client.token.hmac_secret_key (a key containing "secret" is redacted from reasons)
 chaos: {kind: kubectl, context: ..., targets: {bridge: ..., centrifugo: ..., nats: ..., cache: ...}}

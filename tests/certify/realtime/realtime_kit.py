@@ -75,6 +75,7 @@ class Wire:
     nats: str
     cache: str
     secret: str
+    pg: str = ""   # options.pg_url: the job API's durable "who asked" table (a deployment with components.bridge.database); empty = cache only
 
     def token(self, secret: str | None = None, **claims) -> str:
         now = int(time.time())
@@ -200,7 +201,21 @@ class Producer:
         with contextlib.suppress(Exception):
             await self.redis.aclose()
 
+    async def _watch_durably(self, tenant: str, job: str, users: tuple[str, ...], session: str) -> None:
+        """The job API's write to ai_job_watch (services/jobwatch_pg.py), as the role the job API uses; the suite does not import aiplane."""
+        import psycopg
+
+        async with await psycopg.AsyncConnection.connect(self.wire.pg) as conn, conn.transaction():
+            await conn.execute("SELECT set_config('aiplane.tenant_id', %s, true)", (tenant,))
+            for user in users:
+                await conn.execute(
+                    "INSERT INTO ai_job_watch (tenant_id, job_id, user_id, session_id) VALUES (%s, %s, %s, %s)"
+                    " ON CONFLICT (tenant_id, job_id, user_id) DO UPDATE SET session_id = EXCLUDED.session_id, updated_at = now()",
+                    (tenant, job, user, session))
+
     async def watch(self, tenant: str, job: str, *users: str, session: str = "") -> None:
+        if self.wire.pg:
+            await self._watch_durably(tenant, job, users, session)
         key = watch_key(tenant, job)
         for attempt in range(30):   # right after a cache restart the first connections may be refused: the job API would retry too
             try:
@@ -223,6 +238,8 @@ class Producer:
         body = {"tenant_id": tenant, "job_id": job, "kind": kind, "percent": percent, "detail": detail or ({"seq": seq} if seq is not None else {})}
         if event_id:
             body["event_id"] = event_id
+        if seq:  # the producer plays the workflow, whose per-job seq starts at 1 (docs/REALTIME.md); 0 means "no seq"
+            body["seq"] = seq
         await self.raw(job_subject(subject_tenant or tenant, job, subject_kind or kind), json.dumps(body).encode(),
                        {"Nats-Msg-Id": event_id} if event_id else None)
 
@@ -244,6 +261,7 @@ class Listener:
     tenant: str
     user: str
     got: list[tuple[int, int]] = field(default_factory=list)
+    wire_seqs: list[int | None] = field(default_factory=list)   # the payload's `seq` of every delivery, in step with `got`
     event_ids: list[str | None] = field(default_factory=list)   # the event_id of every delivery, in step with `got`
     recovered: list[bool] = field(default_factory=list)
     connects: int = 0
@@ -257,6 +275,7 @@ class Listener:
 
     def _take(self, pub: dict) -> None:
         self.got.append((pub["offset"], seq_of(pub)))
+        self.wire_seqs.append(pub["data"]["payload"].get("seq"))
         self.event_ids.append(pub["data"]["payload"].get("event_id"))
         self._offset = max(self._offset, pub["offset"])
 
@@ -288,6 +307,14 @@ class Listener:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
+
+    def applied(self) -> int | None:
+        """The state a client holds after latest-wins: the highest `seq` seen; a delivery with a lower one is dropped."""
+        applied = None
+        for s in self.wire_seqs:
+            if s is not None and (applied is None or s > applied):
+                applied = s
+        return applied
 
     def seqs(self) -> list[int]:
         return [s for _, s in self.got]

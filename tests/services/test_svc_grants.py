@@ -345,3 +345,4 @@ def test_job_may_insert_but_not_update_or_delete_source_tenants(database):
         conn.execute("INSERT INTO ai_source_tenants (tenant_id) VALUES ('t-job') ON CONFLICT DO NOTHING")
         assert denied(conn, "UPDATE ai_source_tenants SET tenant_id = 'x'")
         assert denied(conn, "DELETE FROM ai_source_tenants")
+

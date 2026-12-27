@@ -41,6 +41,7 @@ from . import compose, jobwatch
 from .compose import Resources
 from .correlation import add_correlation
 from .health import add_health_routes
+from .jobwatch_pg import PostgresJobWatch
 from .serve import run_api, run_main
 from .settings import Settings
 
@@ -407,7 +408,9 @@ async def build_app(
         ports = await compose.build_host_ports(res, secrets)
         redis = compose.open_redis(res)
         client = temporal if temporal is not None else await compose.connect_temporal(res)
-        on_created = jobwatch.remember(redis) if redis is not None else None
+        pool = (res.pg_pool or await compose.open_pg_pool(res)) if settings.pg_url is not None else None
+        store = PostgresJobWatch(pool.connection) if pool is not None else None
+        on_created = jobwatch.remember(redis, store) if redis is not None else None
         app = create_app(client, ports.token_verifier, config, ports.session_context, on_job_created=on_created)
         if sources is None and authorizer is None and (made := await _build_sources(res, ports)):
             sources, authorizer = made

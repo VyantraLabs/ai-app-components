@@ -234,6 +234,8 @@ class BusToRealtimeBridge:
             "percent": event.percent,
             "detail": event.detail,
         }
+        if event.seq is not None:
+            body["seq"] = event.seq  # clients keep the highest per job
         event_id = payload.get("event_id")
         if isinstance(event_id, str) and event_id:
             body["event_id"] = event_id  # clients drop a repeat by this

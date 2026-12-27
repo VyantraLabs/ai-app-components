@@ -326,7 +326,7 @@ class SourceSyncWorkflow:
         t = self._t
         event = JobEvent(
             tenant_id=t.tenant_id, job_id=t.job_id, kind="failed" if state == "failed" else "completed",
-            percent=t.percent,
+            percent=t.percent, seq=t.next_seq(),
             detail={"state": state, "error": error, "outcome": outcome.model_dump() if outcome else None},
         )
         try:

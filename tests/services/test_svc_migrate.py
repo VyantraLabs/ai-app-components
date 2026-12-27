@@ -38,7 +38,7 @@ def test_every_component_schema_is_a_step():
     assert {s.module for s in migrate.STEPS} == {
         "aiplane.retrieval.pgstore", "aiplane.retrieval.sources.pgstore", "aiplane.genflow.cache",
         "aiplane.genflow.pgstore", "aiplane.agents.pgstore", "aiplane.connectors.pgstores",
-        "aiplane.speech.pgstore",
+        "aiplane.speech.pgstore", "aiplane.services.jobwatch_pg",
     }
 
 

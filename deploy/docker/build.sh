@@ -15,5 +15,5 @@ build chat-api agents,retrieval,ctxbuild,limiter,realtime,connectors,otel,bus
 build worker genflow,retrieval,ctxbuild,limiter,bus,connectors,otel
 # The pools that parse (parse, ingest): docling, torch and the models, far larger than the rest.
 build worker-parse genflow,retrieval,ctxbuild,limiter,bus,connectors,parsing,otel
-build bridge realtime,bus,limiter,otel
+build bridge realtime,bus,limiter,otel,pg
 build migrate retrieval,genflow,speech,connectors,agents,otel

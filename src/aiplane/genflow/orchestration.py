@@ -80,6 +80,11 @@ class StatusTracker:
         self.result_refs: list[str] = []
         self._items: dict[str, ItemStatus] = {}
         self.cancelled = False
+        self._seq = 0  # workflow state, so it is durable and replay-safe; no cache involved
+
+    def next_seq(self) -> int:
+        self._seq += 1
+        return self._seq
 
     def start(self, job_type: str, tenant_id: str, job_id: str, correlation_id: str | None = None) -> None:
         self.job_type, self.tenant_id, self.job_id = job_type, tenant_id, job_id
