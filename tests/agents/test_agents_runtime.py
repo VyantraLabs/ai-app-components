@@ -103,9 +103,13 @@ async def test_ungrounded_question_makes_no_answer_call(cfg):
     ans = await rt.handle_turn(turn(scope=SearchScope(doc_ids=["d1"])), ALICE)
     assert ans.grounded is False and ans.model_calls == 0 and llm.calls == []
     assert "do not cover" in ans.text
-    rt, llm, _ = make(cfg, retriever=FakeRetriever([passage(1, score=0.05)]))
+
+
+async def test_low_scores_are_not_the_runtime_s_business(cfg):
+    # the threshold lives in retrieval; fused scores (about 0.03) must not refuse an answer
+    rt, llm, _ = make(cfg, retriever=FakeRetriever([passage(1, score=0.03)]))
     ans = await rt.handle_turn(turn(scope=SearchScope(doc_ids=["d1"])), ALICE)
-    assert ans.grounded is False and llm.calls == []
+    assert ans.route == "documents" and llm.calls
 
 
 async def test_invalid_citation_ids_are_dropped_from_citations_and_text(cfg):

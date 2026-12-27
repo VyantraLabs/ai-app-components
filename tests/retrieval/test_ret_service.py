@@ -2,7 +2,10 @@ import httpx
 import pytest
 from conftest import blob
 from fastapi.testclient import TestClient
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
+from aiplane.core import telemetry
 from aiplane.core.access import common_principals
 from aiplane.core.adapters.memory import (
     InMemoryPrincipalResolver,
@@ -47,13 +50,22 @@ class Clock:
         return self.now
 
 
-def make(reranker=None, mapping=None):
+@pytest.fixture
+def reader(monkeypatch):
+    r = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[r])
+    monkeypatch.setattr(telemetry, "meter", lambda: provider.get_meter("aiplane"))
+    monkeypatch.setattr(telemetry, "_instruments", {})
+    return r
+
+
+def make(reranker=None, mapping=None, **extra):
     llm = FakeLLM()
     resolver = CountingResolver(mapping or {("t1", "ann"): {"g:a"}, ("t1", "bob"): set()})
     clock = Clock()
     svc = RetrievalService(
         InMemoryChunkStore(), CachedEmbedder(llm, "embed-1"), resolver,
-        reranker=reranker, principal_ttl_s=60, clock=clock,
+        reranker=reranker, principal_ttl_s=60, clock=clock, **extra,
     )
     return svc, llm, resolver, clock
 
@@ -174,6 +186,26 @@ async def test_reranker_failure_degrades_to_fused_order():
     svc, *_ = make(reranker=bad)
     await svc.ingest(blob(PACK))
     assert await svc.search(SearchRequest(tenant_id="t1", user_id="ann", query="revenue"))
+
+
+async def test_rerank_scores_below_threshold_are_dropped():
+    svc, *_ = make(reranker=_reranker(lambda docs: [0.1] * len(docs)), min_rerank_score=0.2)
+    await svc.ingest(blob(PACK))
+    assert await svc.search(SearchRequest(tenant_id="t1", user_id="ann", query="revenue risk")) == []
+    ok, *_ = make(reranker=_reranker(lambda docs: [0.9] * len(docs)), min_rerank_score=0.2)
+    await ok.ingest(blob(PACK))
+    assert await ok.search(SearchRequest(tenant_id="t1", user_id="ann", query="revenue risk"))
+
+
+async def test_reranker_failure_skips_threshold_and_counts_fallback(reader):
+    bad = HttpReranker("http://rerank", transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    svc, *_ = make(reranker=bad, min_rerank_score=0.2)
+    await svc.ingest(blob(PACK))
+    hits = await svc.search(SearchRequest(tenant_id="t1", user_id="ann", query="revenue"))
+    assert hits and all(p.score < 0.2 for p in hits)  # fused scores, kept
+    pts = [p for rm in reader.get_metrics_data().resource_metrics for sm in rm.scope_metrics
+           for m in sm.metrics if m.name == "aiplane.retrieval.rerank_fallback" for p in m.data.data_points]
+    assert len(pts) == 1 and pts[0].value == 1 and not dict(pts[0].attributes)
 
 
 async def test_reranker_wrong_score_count_and_noop():

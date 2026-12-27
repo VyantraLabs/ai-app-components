@@ -33,7 +33,7 @@ def test_every_env_var_maps_to_its_field():
         "AIPLANE_TEMPORAL_NAMESPACE": "prod", "AIPLANE_TEMPORAL_TLS_CERT_PATH": "/tls/cert",
         "AIPLANE_TEMPORAL_TLS_KEY_PATH": "/tls/key", "AIPLANE_NATS_URL": "nats://d",
         "AIPLANE_GATEWAY_URL": "http://gateway", "AIPLANE_GATEWAY_API_KEY": "gw-key",
-        "AIPLANE_GATEWAY_TIMEOUT_S": "12.5", "AIPLANE_RERANKER_URL": "http://rerank",
+        "AIPLANE_GATEWAY_TIMEOUT_S": "12.5", "AIPLANE_RERANKER_URL": "http://rerank", "AIPLANE_MIN_RERANK_SCORE": "0.4",
         "AIPLANE_CENTRIFUGO_API_URL": "http://centrifugo", "AIPLANE_CENTRIFUGO_API_KEY": "cf-key",
         "AIPLANE_WORKER_MAX_CONCURRENT_ACTIVITIES": "16", "AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INTERACTIVE_S": "60",
         "AIPLANE_WORKER_GRACEFUL_SHUTDOWN_BULK_S": "61", "AIPLANE_WORKER_GRACEFUL_SHUTDOWN_INGEST_S": "62",
@@ -51,7 +51,7 @@ def test_every_env_var_maps_to_its_field():
     assert s.temporal_address == "temporal:7233" and s.temporal_namespace == "prod"
     assert s.temporal_tls_key_path == Path("/tls/key")
     assert (s.gateway_url, s.gateway_timeout_s, s.reranker_url) == ("http://gateway", 12.5, "http://rerank")
-    assert s.worker_max_concurrent_activities == 16
+    assert s.worker_max_concurrent_activities == 16 and s.min_rerank_score == 0.4 and Settings().min_rerank_score == 0.2
     assert (s.worker_graceful_shutdown_interactive_s, s.worker_graceful_shutdown_bulk_s,
             s.worker_graceful_shutdown_ingest_s) == (60, 61, 62)
     assert s.pg_url.get_secret_value() == "postgresql://a"

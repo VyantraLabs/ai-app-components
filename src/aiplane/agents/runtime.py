@@ -87,7 +87,6 @@ class AgentDeps:
     cache: AnswerCache = field(default_factory=AnswerCache)
     budget: SessionBudget | None = None
     publish: Publish | None = None
-    min_evidence_score: float = 0.2
     recent_token_threshold: int = 1500
     keep_recent_turns: int = 4
     answer_max_tokens: int = 1024
@@ -266,7 +265,7 @@ class AgentRuntime:
     ) -> ChatAnswer:
         profile = persona.retrieval_profile if persona else {}
         passages = await (search or self._search(turn, identity, persona))
-        if not passages or max(p.score for p in passages) < self.deps.min_evidence_score:
+        if not passages:
             return ChatAnswer(text=NOT_COVERED, route="documents", grounded=False)
         return await self._answer(turn, identity, persona, state, passages, "documents", profile)
 

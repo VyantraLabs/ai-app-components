@@ -317,7 +317,7 @@ async def test_reranker_is_built_only_when_configured(dev_settings):
     res = Resources(dev_settings(reranker_url="http://rerank.invalid/score"))
     ports = await compose.build_host_ports(res, compose.build_secret_store(res))
     service = compose.build_retrieval(res, compose.load_platform_config(res), compose.build_llm(res), None, ports)
-    assert type(service._reranker).__name__ == "HttpReranker"
+    assert type(service._reranker).__name__ == "HttpReranker" and service._min_rerank_score == 0.2
     await res.aclose()
 
 

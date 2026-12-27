@@ -59,11 +59,13 @@ class RetrievalService:
         max_chars: int = 1200,
         overlap_blocks: int = 0,
         parse_limits: ParseLimits = DEFAULT_LIMITS,
+        min_rerank_score: float = 0.0,
     ):
         self._store = store
         self._embedder = embedder
         self._resolver = principal_resolver
         self._reranker = reranker
+        self._min_rerank_score = min_rerank_score
         self._candidates = candidate_limit
         self._ttl = principal_ttl_s
         self._clock = clock
@@ -147,10 +149,13 @@ class RetrievalService:
         if self._reranker is None:
             return hits[:k]
         try:
-            return await self._reranker.rerank(query, hits, k)
+            ranked = await self._reranker.rerank(query, hits, k)
         except Exception:
+            # fail open: fused scores are rank-based, so the threshold applies to reranker scores only
             log.warning("reranker failed, using fused order", exc_info=True)
+            telemetry.counter("aiplane.retrieval.rerank_fallback").add(1)
             return hits[:k]
+        return ranked if ranked and ranked[0].score >= self._min_rerank_score else []
 
     async def get_outline(self, tenant_id: str, user_id: str, doc_id: str) -> list[dict] | None:
         principals = await self._principals_for(tenant_id, user_id)

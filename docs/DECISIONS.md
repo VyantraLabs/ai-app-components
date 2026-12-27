@@ -978,3 +978,13 @@ Context: the job-watch record (who asked for a job, so its notifications reach t
 Decision: the record is also written to table `ai_job_watch`, with row-level security on `tenant_id`. Roles: `aiplane_job` reads and writes, `aiplane_bridge` reads only; a migration step creates the table and grants. The chart switch `components.bridge.database` (default off) gives the bridge its PostgreSQL URL and egress; certify shape C turns it on. The bridge reads the cache first and uses the store when the cache has no record; a cache that raises is not replaced by the store.
 
 Consequences: when the switch is on, PostgreSQL is required and the bridge image carries the `pg` extra. With the switch off, behaviour is unchanged. Cluster run pending; not yet run against a pgvector database (`apply_grants` and `migrate`).
+
+## 2026-12-27 Reranker failure fails open; the score threshold lives only in retrieval (T48)
+
+Context: a failing reranker returns fused RRF scores (about 0.03). The agents runtime compared the best score to `min_evidence_score` (0.2), so every document answer was refused as not covered.
+
+Decision: `RetrievalService` applies `min_rerank_score` (`AIPLANE_MIN_RERANK_SCORE`, default 0.2) only to reranker scores: if the best reranked score is below it, the search returns nothing. If the reranker raises, the fused top-k is returned with no threshold and the counter `aiplane.retrieval.rerank_fallback` is incremented (no attributes). The runtime no longer compares scores (`AgentDeps.min_evidence_score` removed); it refuses only on an empty result. With no reranker configured nothing is thresholded.
+
+Why: score scales differ by source, so only the component that knows the scorer can judge them. Access rules are applied inside the search query, so failing open exposes nothing the caller could not already see; the cost is that an off-topic question can reach the model while the reranker is down, with the evidence still cited and verified.
+
+Rejected: fail-closed (an outage of an optional ranker would refuse every answer).

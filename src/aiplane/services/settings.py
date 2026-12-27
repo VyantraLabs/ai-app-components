@@ -99,6 +99,7 @@ class Settings(BaseModel):
     gateway_api_key: SecretStr | None = None
     gateway_timeout_s: float = 60.0
     reranker_url: str | None = None
+    min_rerank_score: float = 0.2  # best reranker score below this means no passages; fused scores are never thresholded
     chat_partial_interval_s: float = 0.05  # chat interim text: at most one publish per interval; 0 sends every delta
     centrifugo_api_url: str | None = None
     centrifugo_api_key: SecretStr | None = None
@@ -186,6 +187,7 @@ _TABLE: tuple[tuple[str, str, Callable[[str], Any], str], ...] = (
     ("gateway_api_key", "AIPLANE_GATEWAY_API_KEY", SecretStr, "text"),
     ("gateway_timeout_s", "AIPLANE_GATEWAY_TIMEOUT_S", float, "a number"),
     ("reranker_url", "AIPLANE_RERANKER_URL", str, "text"),
+    ("min_rerank_score", "AIPLANE_MIN_RERANK_SCORE", float, "a number"),
     ("chat_partial_interval_s", "AIPLANE_CHAT_PARTIAL_INTERVAL_S", float, "a number"),
     ("centrifugo_api_url", "AIPLANE_CENTRIFUGO_API_URL", str, "text"),
     ("centrifugo_api_key", "AIPLANE_CENTRIFUGO_API_KEY", SecretStr, "text"),
