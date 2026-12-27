@@ -955,3 +955,16 @@ Design (full reference in `docs/OBSERVABILITY.md`):
 - Sinks: `log` (default), `bus` (through `audit_subject`, with `event_id` so NATS sets `Nats-Msg-Id`), `plugin` (`module:Class`, `secret_ref` options resolved like the other host ports). A tenant's rejected token is a metric only (`aiplane.auth.rejected`), never an audit event: it has no trusted tenant.
 - Tracing uses the OTel API only (the SDK is optional). Verified against the installed packages: without the SDK, extract and inject of W3C `traceparent` work and the ids reach audit events and log lines. Only `traceparent` is propagated (no baggage). It rides NATS headers and the httpx request hook of the gateway client and the host adapters.
 - Metric attributes come from closed sets only, never a tenant, user or other id.
+
+## 2026-12-27 Per-job sequence on job events (approved contract change); sharded bridge deferred
+
+Status: accepted by the user 2026-12-27 (fixed contract change approved, option 2). Not built yet.
+
+Context: the certification check for a NATS restart (T82) saw per-job progress out of order, because 2 bridge replicas share one queue group: arrivals `[2, 1, 3, 101, 100, 102, 200, 201]`. Nothing was lost or duplicated.
+
+Decision: keep the bridge Deployment with its queue group. Add an additive, OPTIONAL, monotonically increasing per-job sequence field `seq` (int >= 1, assigned per job id by the publisher of the job event) to the job event payload (`core/events.py` / `core/models.py`, both fixed contracts). Old consumers ignore it. Clients apply latest-wins by `seq`: an event with a lower `seq` than one already applied for that job is dropped. `docs/REALTIME.md` will document the field and replace the text 'order across replicas not guaranteed' (lines on queue-group replicas) when the change is built.
+
+Rejected or deferred:
+- Sharded StatefulSet bridge (shard = hash of tenant and job id modulo replicas): at-most-once progress is lost while a replica is down, about N times the bus fan-out, no HPA. Deferred to `docs/BACKLOG.md` T105.
+- Progress through JetStream: rejected (progress stays on core NATS, see 2026-12-26).
+- Best-effort documentation only: rejected.
