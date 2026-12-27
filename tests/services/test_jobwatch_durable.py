@@ -58,3 +58,11 @@ async def test_without_a_store_behaviour_is_unchanged():
     await jobwatch.remember(cache)(Identity(tenant_id="t1", user_id="u1"), "j1", None)
     await cache.flushall()
     assert await jobwatch.lookup(cache, None)("t1", "j1") == []
+
+
+async def test_watchers_the_cache_lost_are_merged_with_the_new_ones_from_the_store():
+    cache, store = fakeredis.FakeAsyncRedis(), MemoryStore()
+    await jobwatch.remember(cache, store)(Identity(tenant_id="t1", user_id="u1"), "j1", None)
+    await cache.flushall()  # restart: the cache forgot u1
+    await jobwatch.remember(cache, store)(Identity(tenant_id="t1", user_id="u2"), "j1", None)  # u2 submits the same key
+    assert await jobwatch.lookup(cache, None, store)("t1", "j1") == ["u1", "u2"]

@@ -49,6 +49,8 @@ class PostgresJobWatch:
         tenant = identity.tenant_id
         async with self._connection() as conn, conn.transaction():
             await conn.execute("SELECT set_config('aiplane.tenant_id', %s, true)", (tenant,))
+            # one writer per job at a time: the start-token delete and the insert must not interleave
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"{tenant}/{job_id}",))
             await conn.execute(f"DELETE FROM ai_job_watch WHERE tenant_id = %s AND NOT ({_FRESH})", (tenant,))
             if start:  # a new token is a new run of a reused job id: the earlier run's watchers go
                 await conn.execute(
@@ -60,9 +62,9 @@ class PostgresJobWatch:
                 " session_id = EXCLUDED.session_id, start_token = EXCLUDED.start_token, updated_at = now()",
                 (tenant, job_id, identity.user_id, identity.session_id or "", start or None, tenant, job_id),
             )
-            # the watchers share one session, the newest writer's (as the cache record does)
+            # the watchers share one session, the newest writer's (as the cache record does); every watcher's row stays fresh while the job is written
             await conn.execute(
-                "UPDATE ai_job_watch SET session_id = %s WHERE tenant_id = %s AND job_id = %s",
+                "UPDATE ai_job_watch SET session_id = %s, updated_at = now() WHERE tenant_id = %s AND job_id = %s",
                 (identity.session_id or "", tenant, job_id),
             )
 

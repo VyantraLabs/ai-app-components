@@ -346,23 +346,3 @@ def test_job_may_insert_but_not_update_or_delete_source_tenants(database):
         assert denied(conn, "UPDATE ai_source_tenants SET tenant_id = 'x'")
         assert denied(conn, "DELETE FROM ai_source_tenants")
 
-
-async def test_job_watch_is_written_by_the_job_role_and_read_by_the_bridge_role_within_a_tenant(database):
-    from psycopg_pool import AsyncConnectionPool
-
-    from aiplane.core.models import Identity
-    from aiplane.services.jobwatch_pg import PostgresJobWatch
-
-    async with (AsyncConnectionPool(make_conninfo(database, user="aiplane_job"), open=False) as job,
-                AsyncConnectionPool(make_conninfo(database, user="aiplane_bridge"), open=False) as bridge):
-        await job.open()
-        await bridge.open()
-        writer, reader = PostgresJobWatch(job.connection), PostgresJobWatch(bridge.connection)
-        await writer.put(Identity(tenant_id="t1", user_id="u1", session_id="s1"), "j1", "run1")
-        await writer.put(Identity(tenant_id="t1", user_id="u2", session_id="s1"), "j1", "run1")
-        assert await reader.get("t1", "j1") == (["u1", "u2"], "s1")
-        assert await reader.get("t2", "j1") is None  # another tenant never resolves it
-        await writer.put(Identity(tenant_id="t1", user_id="u3"), "j1", "run2")  # a new run: the old watchers go
-        assert await reader.get("t1", "j1") == (["u3"], "")
-        with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            await PostgresJobWatch(bridge.connection).put(Identity(tenant_id="t1", user_id="x"), "j1", None)

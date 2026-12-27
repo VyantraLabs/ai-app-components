@@ -62,9 +62,11 @@ def lookup(redis: Any, sessions: SessionAudience | None, store: Any = None) -> C
         members = await redis.smembers(key)
         watchers = sorted(m.decode() if isinstance(m, bytes) else m for m in members)
         session = await redis.get(f"{key}:session")
-        if session is None and store is not None:  # the cache lost the record (restart, eviction): ask the store, same tenant
+        if store is not None:  # the cache may have lost part of the record (restart, eviction): merge the store's, same tenant
             found = await store.get(tenant_id, job_id)
-            watchers, session = found if found is not None else ([], None)
+            if found is not None:
+                watchers = sorted({*watchers, *found[0]})
+                session = found[1] if session is None else session
         if session is None:  # a job recorded before sessions were: its audience is unknown
             return []
         session = session.decode() if isinstance(session, bytes) else session
