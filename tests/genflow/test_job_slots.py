@@ -460,7 +460,10 @@ async def test_map_reduce_releases_while_idle_and_takes_a_slot_again_to_retry(mo
     job = asyncio.create_task(wf.run(inp))
     await until(lambda: "release_job_slot" in names)
     assert names.count("acquire_job_slot") == 1 and wf.status().state == "failed"
-    assert await stack.deps.slots.acquire(TENANT, "other", 1)  # the idle job holds nothing
+    # `names` gets the release when it starts, not when it has run: wait until the slot is really free
+    async with asyncio.timeout(5):
+        while not await stack.deps.slots.acquire(TENANT, "other", 1):  # the idle job holds nothing
+            await asyncio.sleep(0.005)
     wf.retry_item("risk:1")
     await until(lambda: wf.status().state == "queued")
     await stack.deps.slots.release(TENANT, "other")

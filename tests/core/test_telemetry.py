@@ -320,3 +320,23 @@ async def test_a_bus_sink_over_a_disconnected_bus_fails_instead_of_buffering(cou
     await asyncio.wait_for(emitter._queue.join(), 2)
     assert counted("aiplane.audit.sink_failures") == 1
     await emitter.aclose()
+
+
+async def test_cancelling_the_drain_as_a_sink_finishes_still_stops_it():
+    # wait_for on 3.11 returns the result and swallows the cancel when the sink finished first: the drain then waited forever
+    gate = asyncio.Event()
+
+    class Gated:
+        async def record(self, event):
+            await gate.wait()
+
+    emitter = AuditEmitter([Gated()])
+    emitter.emit(ev())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)  # the drain is inside the sink call
+    gate.set()
+    await asyncio.sleep(0)  # the sink has finished; wait_for has not yet noticed
+    task = emitter._task
+    task.cancel()
+    await asyncio.wait({task}, timeout=1)
+    assert task.done()

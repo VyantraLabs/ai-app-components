@@ -176,8 +176,9 @@ class AuditEmitter:
             try:
                 for sink in self._sinks:
                     try:
-                        # on 3.11 wait_for waits for a sink that swallows CancelledError: such a sink can still stall the drain
-                        await asyncio.wait_for(sink.record(event), SINK_TIMEOUT_S)
+                        # not wait_for: on 3.11 it swallows a cancel that arrives as the sink finishes, and the drain never stops
+                        async with asyncio.timeout(SINK_TIMEOUT_S):
+                            await sink.record(event)
                     except Exception as exc:  # noqa: BLE001 - a sink is host code; its message may hold a secret
                         name = type(sink).__name__
                         counter("aiplane.audit.sink_failures").add(1, {"sink": name})
