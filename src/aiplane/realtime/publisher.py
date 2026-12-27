@@ -121,6 +121,10 @@ class RealtimePublisher(_Helpers):
         """Drop the channel's stored history so late joiners no longer get it."""
         await self._post("history_remove", {"channel": channel})
 
+    async def unsubscribe(self, channel: str, user_id: str) -> None:
+        """Server-side unsubscribe of one user from one channel (all of the user's connections)."""
+        await self._post("unsubscribe", {"channel": channel, "user": user_id})
+
     async def _post(self, name: str, body: dict[str, Any]) -> None:
         last = "no attempt made"
         for attempt in range(self._attempts):
@@ -154,6 +158,7 @@ class InMemoryPublisher(_Helpers):
         self._clock = clock
         self.messages: list[Envelope] = []
         self.history_removed: list[str] = []
+        self.unsubscribed: list[tuple[str, str]] = []  # (channel, user_id)
         self.keys: list[str | None] = []  # idempotency key of each message, in step with `messages`
 
     async def publish(
@@ -164,6 +169,9 @@ class InMemoryPublisher(_Helpers):
 
     async def history_remove(self, channel: str) -> None:
         self.history_removed.append(channel)
+
+    async def unsubscribe(self, channel: str, user_id: str) -> None:
+        self.unsubscribed.append((channel, user_id))
 
     def on_channel(self, channel_name: str) -> list[Envelope]:
         return [m for m in self.messages if m.channel == channel_name]

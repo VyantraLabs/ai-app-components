@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from typing import Any
 
 import jwt
 from pydantic import BaseModel, Field
@@ -83,6 +84,24 @@ class RealtimeTokenIssuer:
         if identity.user_id:  # the member's own interim chat text; the suffix is hashed, so no policy suffix can equal it
             out.append(channel(EPHEMERAL_NS, identity.tenant_id, session_id, f"chat.{identity.user_id}"))
         return out + self._own_channels(identity)
+
+    async def revoke_member(self, publisher: Any, tenant_id: str, session_id: str, user_id: str) -> None:
+        """Host calls this after removing a member: unsubscribe them from every session channel any role
+        could have granted (their own notification channel stays). Every channel is tried; the first
+        failure is raised afterwards, so the host retries rather than assuming the user is cut off."""
+        suffixes = {s for ss in self.policy.role_suffixes.values() for s in ss}
+        names = [channel(self.policy.namespace_for(s), tenant_id, session_id, s) for s in sorted(suffixes)]
+        names.append(channel(EPHEMERAL_NS, tenant_id, session_id, f"chat.{user_id}"))
+        failure: Exception | None = None
+        for name in names:
+            try:
+                await publisher.unsubscribe(name, user_id)
+            except Exception as exc:  # noqa: BLE001 - keep going, then surface
+                failure = failure or exc
+        telemetry.audit("realtime.member_revoked", tenant_id=tenant_id, user_id=user_id,
+                        outcome="error" if failure else "success", target={"session_id": session_id})
+        if failure:
+            raise failure
 
     def _own_channels(self, identity: Identity) -> list[str]:
         try:

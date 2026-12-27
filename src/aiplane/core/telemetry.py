@@ -42,7 +42,7 @@ ACTIONS = (
     "artifact.stored", "artifact.refused", "transcript.read",
     "source.registered", "source.sync_requested", "source.synced", "source.frozen", "source.removed",
     "connector.call", "connector.authorized", "connector.approved", "connector.revoked", "connector.blocked",
-    "realtime.token_issued", "speech.span_excluded", "speech.segments_retracted", "parse.rejected",
+    "realtime.token_issued", "realtime.member_revoked", "speech.span_excluded", "speech.segments_retracted", "parse.rejected",
     "usage.model",
 )  # closed: tests/core/test_telemetry.py checks every audit(...) literal in src against it
 

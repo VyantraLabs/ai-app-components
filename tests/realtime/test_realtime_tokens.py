@@ -191,3 +191,64 @@ async def test_a_refused_subscription_is_not_a_token_event(telem):
     with pytest.raises(PermissionError):
         await issuer().subscription_token(ident(["member"]), "durable:t1.session.s1.insights")
     assert await telem.events() == [] and telem.points("aiplane.realtime.tokens_issued") == []
+
+
+class _Audience:
+    def __init__(self, members):
+        self.members = members
+
+    async def audience(self, tenant_id, session_id):
+        return self.members
+
+
+async def test_refresh_after_removal_is_refused_and_an_audience_outage_fails_closed():
+    ch = "durable:t1.session.s1.transcript"
+    aud = _Audience(["u1"])
+    i = issuer(sessions=aud)
+    await i.subscription_token(ident(["member"]), ch)
+    aud.members = []  # u1 removed
+    with pytest.raises(PermissionError):
+        await i.subscription_token(ident(["member"]), ch)
+
+    class Down:
+        async def audience(self, t, s):
+            raise ConnectionError("down")
+
+    with pytest.raises(ConnectionError):  # no token is signed while membership is unknown
+        await issuer(sessions=Down()).subscription_token(ident(["member"]), ch)
+
+
+async def test_revoke_member_unsubscribes_exactly_that_user_from_the_session_channels():
+    from aiplane.realtime import InMemoryPublisher
+
+    pub = InMemoryPublisher()
+    i = issuer()
+    await i.revoke_member(pub, "t1", "s1", "u1")
+    expected = {
+        channel(i.policy.namespace_for(s), "t1", "s1", s) for s in i.policy.suffixes_for(list(PACK_ROLES))
+    } | {channel("ephemeral", "t1", "s1", "chat.u1")}
+    assert {c for c, _ in pub.unsubscribed} == expected and {u for _, u in pub.unsubscribed} == {"u1"}
+    assert all(":t1.session.s1" in c or c.startswith("ephemeral:t1.") for c, _ in pub.unsubscribed)
+    assert user_channel("t1", "u1") not in {c for c, _ in pub.unsubscribed}  # own notification channel stays
+    other = InMemoryPublisher()
+    await i.revoke_member(other, "t2", "s1", "u1")  # same ids in another tenant: other channels only
+    assert not ({c for c, _ in other.unsubscribed} & expected)
+
+
+async def test_revoke_member_tries_every_channel_then_surfaces_a_failure():
+    from aiplane.realtime import PublishError
+
+    class Flaky:
+        def __init__(self):
+            self.tried = []
+
+        async def unsubscribe(self, channel, user_id):
+            self.tried.append(channel)
+            if len(self.tried) == 1:
+                raise PublishError("boom")
+
+    pub = Flaky()
+    i = issuer()
+    with pytest.raises(PublishError):
+        await i.revoke_member(pub, "t1", "s1", "u1")
+    assert len(pub.tried) == len(set(pub.tried)) > 1  # the rest were still attempted

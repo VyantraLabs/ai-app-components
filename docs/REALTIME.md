@@ -54,6 +54,21 @@ replaces what was shown. `done` is sent when the model stream ends, before the e
   `ai.{tenant}.job.{id}.{kind}` into `job.{kind}` messages on each user's channel. genflow only publishes to the bus.
 - `InMemoryPublisher`: records `Envelope`s in `.messages` for tests.
 
+## Removing a member: how long they keep a channel
+
+The host owns membership. When it removes a member it calls `await issuer.revoke_member(publisher, tenant_id, session_id, user_id)`:
+Centrifugo's server `unsubscribe` is sent for that user on every session channel any role in the policy can grant, plus the
+user's `chat.<user_id>` channel (their own `durable:{tenant}.user.{user}` channel stays). Each call retries like a publish; every
+channel is tried, then the first failure is raised, so the host must retry the revoke (it is idempotent) and not treat a raise as
+done. Audit event `realtime.member_revoked`.
+
+- Before: a removed member kept receiving events until their subscription token expired (`ttl_s`, 900 s) or the connection dropped.
+- After: a stock client is unsubscribed at once (the API sends code 2000, which the Centrifugo SDKs do not resubscribe from). A client
+  that resubscribes by hand with the token it already holds can do so until that token expires: **bound `ttl_s` (900 s default)**;
+  lower `ttl_s` to shrink it. Token refresh re-checks membership and fails closed (`PermissionError` when not a member; an audience
+  outage raises and no token is signed), so no new token is issued after removal. If `revoke_member` fails and is never retried, the
+  bound is the same `ttl_s` as before. Revoking an in-flight token needs Centrifugo PRO (`invalidate_user_tokens`); not used.
+
 ## Client rules
 
 1. Connect with the connection JWT; refresh before `exp` (the SDK's `getToken` callback). Subscribe with a subscription
