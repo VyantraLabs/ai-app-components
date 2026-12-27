@@ -1,4 +1,4 @@
-from retrieval.conftest import blob, make_pptx
+from retrieval.ret_helpers import blob, make_pptx
 
 from aiplane.retrieval.parsing import MarkdownParser, PptxParser
 from aiplane_packs.meetings.agenda import detect_agenda

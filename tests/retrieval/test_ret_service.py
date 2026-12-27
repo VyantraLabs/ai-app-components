@@ -1,9 +1,9 @@
 import httpx
 import pytest
-from conftest import blob
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from ret_helpers import blob
 
 from aiplane.core import telemetry
 from aiplane.core.access import common_principals

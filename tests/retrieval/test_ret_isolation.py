@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import parse_doubles as doubles
 import pytest
-from conftest import blob, make_docx, make_pptx, make_xlsx
+from ret_helpers import blob, make_docx, make_pptx, make_xlsx
 
 from aiplane.core.adapters.memory import InMemoryPrincipalResolver
 from aiplane.core.llm import FakeLLM

@@ -1,4 +1,4 @@
-from conftest import blob
+from ret_helpers import blob
 
 from aiplane.retrieval.chunking import chunk_tree
 from aiplane.retrieval.parsing import MarkdownParser
