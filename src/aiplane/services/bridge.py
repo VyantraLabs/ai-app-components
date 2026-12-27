@@ -18,7 +18,7 @@ from . import compose, jobwatch
 from .compose import Resources
 from .health import serve_health
 from .jobwatch_pg import PostgresJobWatch
-from .serve import configure_logging, run_main, stop_on_signal
+from .serve import built_unless_stopped, configure_logging, run_main, stop_on_signal
 from .settings import Settings, SettingsError, StartupError, load_settings
 
 log = logging.getLogger(__name__)
@@ -100,7 +100,10 @@ async def _serve() -> None:
     settings = load_settings()
     configure_logging(settings, "bridge")
     stop = stop_on_signal()
-    _, res = await build(settings)
+    built = await built_unless_stopped(build(settings), stop)
+    if built is None:
+        return
+    _, res = built
     try:
         await serve_health(res, settings.health_port, stop)
     finally:

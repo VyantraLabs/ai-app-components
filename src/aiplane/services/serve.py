@@ -37,6 +37,20 @@ def stop_on_signal() -> asyncio.Event:
     return stop
 
 
+async def built_unless_stopped(build: Awaitable[Any], stop: asyncio.Event) -> Any:
+    """Result of `build`, or None if a stop signal came first: an unreachable dependency must not outlast SIGTERM."""
+    building = asyncio.ensure_future(build)
+    stopping = asyncio.create_task(stop.wait())
+    try:
+        await asyncio.wait({building, stopping}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        stopping.cancel()
+        if not building.done():
+            building.cancel()
+            await asyncio.gather(building, return_exceptions=True)  # lets the build close what it opened
+    return building.result() if not building.cancelled() else None
+
+
 async def serve_app(app: FastAPI, port: int, stop: asyncio.Event) -> None:
     import uvicorn
 

@@ -172,23 +172,32 @@ class AgentRuntime:
             _STATS.get()["cache_hit"] = True
             return await self._finish(turn, identity, hit, on_token)
 
-        decision = await self.router.route(turn, identity)
-        # callers without an id would share one history, so none is read or kept for them
-        state = (
-            await d.conversations.load(identity.tenant_id, identity.user_id, turn.conversation_id)
-            if identity.user_id else ConversationState()
-        )
-        calls = decision.model_calls
-        route_documents = False
-        if decision.route == "session_context":
-            answer = await self._session_context(turn, identity)
-        elif decision.route == "long_task":
-            answer = self._long_task(turn, identity, state)
-        elif decision.route == "external":
-            answer = await self._external(turn, identity, persona, state)
-        else:
-            route_documents = True
-            answer = await self._documents(turn, identity, persona, state, principals)
+        # When only the model can tell the route, the query is searched meanwhile: the route
+        # is usually "documents", and the search would otherwise add its own delay before the answer.
+        decision = self.router.by_rules(turn, identity.tenant_id)
+        search = asyncio.create_task(self._search(turn, identity, persona)) if decision is None else None
+        try:
+            decision = decision or await self.router.route(turn, identity)
+            # callers without an id would share one history, so none is read or kept for them
+            state = (
+                await d.conversations.load(identity.tenant_id, identity.user_id, turn.conversation_id)
+                if identity.user_id else ConversationState()
+            )
+            calls = decision.model_calls
+            route_documents = False
+            if decision.route == "session_context":
+                answer = await self._session_context(turn, identity)
+            elif decision.route == "long_task":
+                answer = self._long_task(turn, identity, state)
+            elif decision.route == "external":
+                answer = await self._external(turn, identity, persona, state)
+            else:
+                route_documents = True
+                answer = await self._documents(turn, identity, persona, state, search)
+        finally:
+            if search is not None:
+                search.cancel()
+                await asyncio.gather(search, return_exceptions=True)  # an unused search may fail unnoticed
         answer = answer.model_copy(update={"model_calls": answer.model_calls + calls})
         await self._admit(turn, identity)  # removed during the model call: nothing goes out
         if route_documents and answer.grounded and cacheable:
@@ -253,10 +262,17 @@ class AgentRuntime:
         identity: Identity,
         persona: Persona | None,
         state: ConversationState,
-        principals: set[str],
+        search: asyncio.Task[list[Passage]] | None,
     ) -> ChatAnswer:
         profile = persona.retrieval_profile if persona else {}
-        passages = await self.deps.retriever.search(
+        passages = await (search or self._search(turn, identity, persona))
+        if not passages or max(p.score for p in passages) < self.deps.min_evidence_score:
+            return ChatAnswer(text=NOT_COVERED, route="documents", grounded=False)
+        return await self._answer(turn, identity, persona, state, passages, "documents", profile)
+
+    async def _search(self, turn: ChatTurn, identity: Identity, persona: Persona | None) -> list[Passage]:
+        profile = persona.retrieval_profile if persona else {}
+        return await self.deps.retriever.search(
             SearchRequest(
                 tenant_id=identity.tenant_id,
                 user_id=identity.user_id,
@@ -265,9 +281,6 @@ class AgentRuntime:
                 k=int(profile.get("k", 8)),
             )
         )
-        if not passages or max(p.score for p in passages) < self.deps.min_evidence_score:
-            return ChatAnswer(text=NOT_COVERED, route="documents", grounded=False)
-        return await self._answer(turn, identity, persona, state, passages, "documents", profile)
 
     async def _external(
         self, turn: ChatTurn, identity: Identity, persona: Persona | None, state: ConversationState
