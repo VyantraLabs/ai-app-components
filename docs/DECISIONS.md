@@ -960,7 +960,7 @@ Design (full reference in `docs/OBSERVABILITY.md`):
 
 ## 2026-12-27 Per-job sequence on job events (approved contract change); sharded bridge deferred
 
-Status: accepted by the user 2026-12-27 (fixed contract change approved, option 2). Not built yet.
+Status: accepted by the user 2026-12-27 (fixed contract change approved, option 2). Built offline (T110: JobEvent.seq, counted in workflow state; certify check seq-based); cluster run pending.
 
 Context: the certification check for a NATS restart (T82) saw per-job progress out of order, because 2 bridge replicas share one queue group: arrivals `[2, 1, 3, 101, 100, 102, 200, 201]`. Nothing was lost or duplicated.
 
