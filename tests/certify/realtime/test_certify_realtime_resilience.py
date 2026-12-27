@@ -283,8 +283,10 @@ def test_restarting_nats_resumes_delivery_without_duplicates(wire, ids, chaos, c
             await listener.stop()
         got = listener.seqs()
         ensure(not dups(listener), "an event was delivered twice")
-        ensure(got[:3] == PRE, f"the events before the restart were lost or reordered: arrived {got[:8]}")
-        ensure(got == sorted(got), "events arrived out of order")
+        ensure(set(PRE) <= set(got), f"events before the restart were lost: arrived {got[:8]}")
+        # Arrival order is not guaranteed; clients apply latest-wins by the payload's `seq` (docs/REALTIME.md).
+        ensure(None not in listener.wire_seqs, "an event reached the client without its seq")
+        ensure(listener.applied() == 204, f"the final state is seq {listener.applied()}, the last published is 204")
         return resumed
     record_property("note", f"delivery resumed {run(go()):.0f}s after NATS was ready")
 

@@ -56,7 +56,7 @@ async def _emit(t: StatusTracker, kind: str, **detail: Any) -> None:
     """Best-effort progress event: a lost event must never fail the job."""
     event = JobEvent(
         tenant_id=t.tenant_id, job_id=t.job_id, kind=kind, percent=t.percent, detail=detail,  # type: ignore[arg-type]
-        correlation_id=t.correlation_id,
+        correlation_id=t.correlation_id, seq=t.next_seq(),
     )
     try:
         await _act(A.publish_progress, [event], notify_opts())

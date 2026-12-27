@@ -205,6 +205,7 @@ class JobEvent(BaseModel):
     percent: int = 0
     detail: dict[str, Any] = Field(default_factory=dict)
     correlation_id: str | None = None
+    seq: int | None = Field(default=None, ge=1)  # per job, strictly increasing; clients keep the highest (docs/REALTIME.md)
 
 
 # ---------------------------------------------------------------- speech
