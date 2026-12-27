@@ -156,7 +156,7 @@ def test_every_audit_literal_is_in_the_closed_actions_tuple():
             if isinstance(n, ast.Call) and name == "audit" and n.args and isinstance(n.args[0], ast.Constant):
                 used.add(n.args[0].value)
     assert "access.denied" in used and used <= set(telemetry.ACTIONS)
-    assert len(set(telemetry.ACTIONS)) == len(telemetry.ACTIONS) == 26
+    assert len(set(telemetry.ACTIONS)) == len(telemetry.ACTIONS) == 27
 
 
 def test_deterministic_event_id_is_stable_and_action_sensitive():

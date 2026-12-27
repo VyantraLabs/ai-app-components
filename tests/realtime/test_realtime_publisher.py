@@ -231,3 +231,24 @@ async def test_bridge_only_reads_the_fixed_type_segment_and_matching_tenant(capl
     assert "S3CR3T" not in "\n".join(r.getMessage() for r in caplog.records)
     await bridge.handle(job_subject("t.1", "j1", "progress"), {**ev, "tenant_id": "t.1"})  # dotted tenant matches encoded form
     assert len(pub.messages) == 1
+
+
+async def test_unsubscribe_body_retries_and_surfaces_failure(caplog):
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return httpx.Response(503 if len(calls) < 2 else 200, json={})
+
+    pub, sleeps = make(handler)
+    await pub.unsubscribe("durable:t1.session.s1.transcript", "u1")
+    assert calls[-1].url.path == "/api/unsubscribe" and calls[-1].headers["X-API-Key"] == "key"
+    assert json.loads(calls[-1].content) == {"channel": "durable:t1.session.s1.transcript", "user": "u1"}
+    assert len(calls) == 2 and sleeps == [0.2]
+    pub, _ = make(lambda r: httpx.Response(500))
+    with pytest.raises(PublishError) as exc:
+        await pub.unsubscribe("c", "u-secret-id")
+    assert "u-secret-id" not in str(exc.value)
+    fake = InMemoryPublisher()
+    await fake.unsubscribe("c", "u1")
+    assert fake.unsubscribed == [("c", "u1")] and fake.messages == []
