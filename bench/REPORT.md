@@ -1,3 +1,7 @@
+> **NOTICE (2026-12-27): THE JOBS SCENARIO RESULTS ARE INVALID. DO NOT USE THEM.**
+> The doc200, bulk20, worker-kill recovery and fairness results ran on a stale `aiplane-worker-parse:local` image from 2026-12-24, older than the telemetry changes (T79, T80, T86). The numbers stay below, marked INVALID (stale image), and must not be quoted. Benchmarks are deferred (user decision 2026-12-27; BACKLOG T98 to T103).
+> Still valid laptop-scale numbers (Docker VM 8 GB): retrieval, job submit, chat and the stub.
+
 # aiplane benchmark report
 
 **Run of 2026-12-26/27 (UTC), `BENCH_SCALE=laptop`, one shape (G, production-like values plus `values-laptop.yaml`) on kind `aiplane-local`. Six of seven scenarios ran; the real-time scenario is pending a user decision, scaling stopped on disk, and parsing was not run (disk). The stub-only run (`bench/k6/8-stub.js`) and the chat end-to-end first token (5b) ran besides.**
@@ -27,8 +31,8 @@
 | scenario | verdict |
 | --- | --- |
 | 1 retrieval, target p95 < 500 ms | MET at 5 VUs on 10k, 20k and 40k chunks (p95 165, 97, 137 ms) and at 20 VUs on 10k (241 ms). MISSED at 20 VUs on 20k (507) and 40k (632), and at 40 VUs on every size (936 to 951). No errors. |
-| 2 jobs, target submit p95 < 300 ms | Submit MET (p95 106 ms at 10/s, p99 361 ms). **FAILED:** the 200-page document and the 20-document upload both ended `failed` (`ParseLimitExceeded`, more than 1 GiB). Worker-kill recovery completed, but 378 s after the kill. |
-| 3 fairness | Measured; the on/off comparison is not conclusive (see its section). |
+| 2 jobs, target submit p95 < 300 ms | Submit MET (valid). **The rest of this row is INVALID (stale parse image, 2026-12-24):**  (p95 106 ms at 10/s, p99 361 ms). Was reported as FAILED: the 200-page document and the 20-document upload both ended `failed` (`ParseLimitExceeded`, more than 1 GiB). Worker-kill recovery completed, but 378 s after the kill. |
+| 3 fairness | **INVALID (stale image).** Measured; the on/off comparison is not conclusive (see its section). |
 | 4 real-time, target zero durable messages lost | **PENDING DECISION.** Not run. Runner ready. |
 | 5 chat | Measured: first token at the gateway 1.0 s; a turn 3.1 to 3.4 s. |
 | 5b chat first token end to end, 3 VUs | e2e first token p50 2.25 s against 1.00 s at the gateway (2.2x the model delay; T84, unfixed). 75 turns, 0 errors. |
@@ -39,8 +43,8 @@
 ## Bottleneck per scenario (a reading of the tables below)
 
 - Retrieval: the VM's CPUs. At 40 VUs PostgreSQL peaked at 2.4 cores and the HPA put 3 retrieval pods at about 1 core each, plus k6 and the stub, on 8 shared cores; latency grows with VUs while throughput falls (139 requests/s at 20 VUs on 10k, 65 to 68 on 20k and 40k). The stub itself needs 105 ms p95 at 40 VUs alone (scenario 8): of a search's 936 to 951 ms that is a small part, but not zero, and part of the stub's cost comes from sharing the CPUs with k6.
-- Jobs: submit is cheap (job-api, Temporal). The ingest path is limited by worker-parse (1.1 cores, 936 MiB peak against the 1 GiB limit of `parseMemoryMib`), which is also why those jobs failed.
-- Fairness: Temporal and the per-tenant cap (flood of 40 jobs: 278 s with fairness on). One worker pod, one Temporal.
+- Jobs (the parse part is INVALID, stale image): submit is cheap (job-api, Temporal). The ingest path is limited by worker-parse (1.1 cores, 936 MiB peak against the 1 GiB limit of `parseMemoryMib`), which is also why those jobs failed.
+- Fairness (INVALID, stale image): Temporal and the per-tenant cap (flood of 40 jobs: 278 s with fairness on). One worker pod, one Temporal.
 - Chat: the stub's model delay (1 s) plus aiplane's own calls: a turn costs 3.1 s against a 1 s model (T84). chat-api CPU peaked at 0.45 core: not CPU bound at 10 VUs.
 - Chat e2e: the router call before the answer call (T84).
 - Stub alone: k6 itself (2.6 cores average) and the single stub process (1.1 cores peak).
@@ -83,7 +87,7 @@ Failures above are reported as found and were not tuned. Open lines are in `docs
 | --- | --- | --- |
 | retrieval | p95 < 500 ms | MISSED in c10000-vu40, c20000-vu20, c20000-vu40, c40000-vu20, c40000-vu40 |
 | jobs | submit p95 < 300 ms | met in every variant |
-| fairness | - | measured, no target stated |
+| fairness | - | measured, no target stated (INVALID, stale image) |
 | realtime | 0 durable messages lost | pending decision |
 | chat | - | measured, no target stated |
 | chat-e2e | - | measured, no target stated |
@@ -135,13 +139,15 @@ Cannot be concluded from a laptop: Absolute latency on another CPU, a real netwo
 
 ## 2. Jobs: submit latency, one 200-page document, a 20-document upload, worker-kill recovery
 
+**INVALID (stale parse image of 2026-12-24) for `bulk20`, `doc200` and `recovery`; `submit` is valid. Numbers kept for the record only.**
+
 Scale `laptop`, run 2026-12-26T21:28:59Z to 2026-12-26T21:44:20Z. Target: submit p95 < 300 ms.
 
 | variant | p50 ms | p95 ms | p99 ms | ops/s | errors | details | target |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| bulk20 | 348076 | 348076 | 348076 | 0.00 | 1 | - | - |
-| doc200 | 28235 | 28235 | 28235 | 0.04 | 1 | - | - |
-| recovery | 402901 | 402901 | 402901 | 0.00 | 0 | worker kill recovery s 377.8 | - |
+| bulk20 (INVALID, stale image) | 348076 | 348076 | 348076 | 0.00 | 1 | - | - |
+| doc200 (INVALID, stale image) | 28235 | 28235 | 28235 | 0.04 | 1 | - | - |
+| recovery (INVALID, stale image) | 402901 | 402901 | 402901 | 0.00 | 0 | worker kill recovery s 377.8 | - |
 | submit | 21 | 106 | 361 | 8.64 | 0 | - | met |
 
 CPU and memory per workload over the whole scenario (`kubectl top`, every 5 s; the highest value of any pod of the workload, the average column is the highest per-pod average; k6 pod excluded from the bottleneck line):
@@ -168,6 +174,8 @@ FAILED variants: `doc200` and `bulk20` ended in job state `failed`: every item (
 Cannot be concluded from a laptop: Throughput of real model calls (the stub answers at once or after a fixed delay), a real object store, cross-node Temporal behaviour. Recovery time here is the heartbeat timeout plus rescheduling on one node.
 
 ## 3. Fairness: one tenant floods the bulk queue, another submits
+
+**INVALID (stale parse image of 2026-12-24); numbers kept for the record only.**
 
 Scale `laptop`, run 2026-12-26T21:46:36Z to 2026-12-26T21:55:45Z. Target: none stated (measured only).
 
