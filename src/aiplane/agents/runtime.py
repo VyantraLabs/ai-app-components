@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..core import correlation
+from ..core import correlation, telemetry
 from ..core.access import NotSessionMember, require_member
 from ..core.config import FactAnswer, PlatformConfig
 from ..core.events import DURABLE_NS, EPHEMERAL_NS
@@ -199,7 +199,7 @@ class AgentRuntime:
                 await asyncio.gather(search, return_exceptions=True)  # an unused search may fail unnoticed
         answer = answer.model_copy(update={"model_calls": answer.model_calls + calls})
         await self._admit(turn, identity)  # removed during the model call: nothing goes out
-        if route_documents and answer.grounded and cacheable:
+        if route_documents and answer.grounded and cacheable and not answer.degraded:
             d.cache.put(key, answer)
         answer = await self._finish(turn, identity, answer, on_token)
         extra = await self._maybe_summarise(turn, identity)
@@ -267,7 +267,11 @@ class AgentRuntime:
         passages = await (search or self._search(turn, identity, persona))
         if not passages:
             return ChatAnswer(text=NOT_COVERED, route="documents", grounded=False)
-        return await self._answer(turn, identity, persona, state, passages, "documents", profile)
+        answer = await self._answer(turn, identity, persona, state, passages, "documents", profile)
+        if getattr(passages, "degraded", False):
+            telemetry.counter("aiplane.agents.degraded_answers").add(1)
+            answer = answer.model_copy(update={"degraded": True})
+        return answer
 
     async def _search(self, turn: ChatTurn, identity: Identity, persona: Persona | None) -> list[Passage]:
         profile = persona.retrieval_profile if persona else {}

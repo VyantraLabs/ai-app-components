@@ -121,3 +121,33 @@ async def test_a_failing_partial_publisher_is_counted_once_without_ids(cfg, sink
     assert (p.value, dict(p.attributes)) == (1, {})
     (e,) = await events(sink)
     assert e.attributes["partial_count"] == 0
+
+
+class Degraded(list):
+    degraded = True
+
+
+async def test_a_reranker_fallback_marks_the_answer_degraded_and_counts_it(cfg, reader):
+    from conftest import FakeRetriever, passage
+
+    class R(FakeRetriever):
+        async def search(self, request):
+            return Degraded(await super().search(request))
+
+    rt, _, _ = make(cfg, llm=FakeLLM(responder(answer=ANSWER)), retriever=R([passage(1)]))
+    ans = await rt.handle_turn(turn(persona_id="risk"), ALICE)
+    assert ans.degraded is True and ans.grounded
+    (p,) = points(reader, "aiplane.agents.degraded_answers")
+    assert (p.value, dict(p.attributes)) == (1, {})
+    # a degraded answer is not cached, so the next turn re-searches once the reranker is back
+    await rt.handle_turn(turn(persona_id="risk"), ALICE)
+    assert points(reader, "aiplane.agents.degraded_answers")[0].value == 2
+
+
+async def test_a_normal_answer_is_not_degraded_and_old_clients_can_ignore_the_field(cfg, reader):
+    rt, _, _ = make(cfg, llm=FakeLLM(responder(answer=ANSWER)))
+    ans = await rt.handle_turn(turn(persona_id="risk"), ALICE)
+    assert ans.degraded is False and not points(reader, "aiplane.agents.degraded_answers")
+    from aiplane.agents.models import ChatAnswer
+
+    assert ChatAnswer.model_validate({"text": "x", "route": "documents"}).degraded is False

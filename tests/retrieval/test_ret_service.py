@@ -206,6 +206,16 @@ async def test_reranker_failure_skips_threshold_and_counts_fallback(reader):
     pts = [p for rm in reader.get_metrics_data().resource_metrics for sm in rm.scope_metrics
            for m in sm.metrics if m.name == "aiplane.retrieval.rerank_fallback" for p in m.data.data_points]
     assert len(pts) == 1 and pts[0].value == 1 and not dict(pts[0].attributes)
+    assert hits.degraded is True
+
+
+async def test_normal_and_unranked_searches_are_not_degraded():
+    svc, *_ = make(reranker=_reranker(lambda docs: [0.9] * len(docs)))
+    await svc.ingest(blob(PACK))
+    assert (await svc.search(SearchRequest(tenant_id="t1", user_id="ann", query="revenue"))).degraded is False
+    plain, *_ = make()
+    await plain.ingest(blob(PACK))
+    assert (await plain.search(SearchRequest(tenant_id="t1", user_id="ann", query="revenue"))).degraded is False
 
 
 async def test_reranker_wrong_score_count_and_noop():

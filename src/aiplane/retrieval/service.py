@@ -44,6 +44,17 @@ class IngestResult(BaseModel):
     n_reused: int
 
 
+class Passages(list):
+    """The search result. A plain list for every caller; `degraded` is True when the reranker failed and
+    the order is the fused one. Consumers read it with getattr, so no component imports another."""
+
+    degraded = False
+
+    def __init__(self, items=(), degraded: bool = False):
+        super().__init__(items)
+        self.degraded = degraded
+
+
 class RetrievalService:
     """A custom `Parser` passed to ingestion must be picklable and importable in the parse child."""
 
@@ -119,7 +130,7 @@ class RetrievalService:
 
     async def _search(self, request: SearchRequest) -> list[Passage]:
         if not request.query.strip():
-            return []
+            return Passages()
         principals, vector = await asyncio.gather(
             self._search_principals(request),
             self._embedder.embed_query(request.query, request.tenant_id),
@@ -140,10 +151,11 @@ class RetrievalService:
                     ),
                 )
         texts = {k: await t for k, t in sections.items()}
-        return [
-            p.model_copy(update={"parent_text": texts.get((p.citation.doc_id, p.citation.section_id or ""))})
-            for p in hits
-        ]
+        return Passages(
+            (p.model_copy(update={"parent_text": texts.get((p.citation.doc_id, p.citation.section_id or ""))})
+             for p in hits),
+            degraded=getattr(hits, "degraded", False),
+        )
 
     async def _rank(self, query: str, hits: list[Passage], k: int) -> list[Passage]:
         if self._reranker is None:
@@ -154,7 +166,7 @@ class RetrievalService:
             # fail open: fused scores are rank-based, so the threshold applies to reranker scores only
             log.warning("reranker failed, using fused order", exc_info=True)
             telemetry.counter("aiplane.retrieval.rerank_fallback").add(1)
-            return hits[:k]
+            return Passages(hits[:k], degraded=True)
         return ranked if ranked and ranked[0].score >= self._min_rerank_score else []
 
     async def get_outline(self, tenant_id: str, user_id: str, doc_id: str) -> list[dict] | None:
