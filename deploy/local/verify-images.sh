@@ -22,6 +22,7 @@ for ns in $nss; do
     name=${image##*/}; built=""; id=""; result=OK; note=""
     if out=$(docker image inspect "$name" --format '{{.Id}} {{index .Config.Labels "org.aiplane.git-sha"}}' 2>/dev/null); then
       read -r id built <<<"$out" || true
+      [ "$built" = "<no value>" ] && built=""
     else result=STALE; note=" (no build of $name on this host)"; fi
     if [ "$result" = OK ] && [ "$id" != "$digest" ]; then result=STALE; note=" (pod runs a different image than the host build)"; fi
     if [ "$result" = OK ] && [ "${name##*:}" = local ]; then   # a pinned old tag (v0.2.0) has no label by design
