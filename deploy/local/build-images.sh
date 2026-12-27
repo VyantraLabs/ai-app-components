@@ -11,16 +11,31 @@ cd "$REPO"
 
 need() { [ "$(free_gb)" -ge "$1" ] || { echo "refusing: $(free_gb) GB free, need >= $1 before this step" >&2; exit 3; }; }
 NODE="$CLUSTER-worker"
-# Load, then prove the node's image under that name is the one just built (crictl image id = docker config digest). If the node kept an
-# older image under the same tag, remove that one by its exact id (never a prune) and load again.
+# Load, then prove the node's image under that name is the one just built. The node reports an image id that is the config digest or the
+# manifest digest depending on how it imported the image, and the host's .Id is likewise one or the other; so the built image counts as
+# loaded when any of its digests (.Id, containerd manifest .Descriptor.digest) is the node's id or one of its repoDigests (the same node
+# image list verify-images.sh resolves pods against). If the node kept an older image under the same tag, remove that one by its exact id
+# (never a prune) and load again.
+PY="${PY:-$REPO/.venv/bin/python}"
+node_has() {   # node_has <ref> prints the node's id for <ref>; exit 0 when that image is the one built on this host
+  NODE_IMAGES=$(docker exec "$NODE" crictl images -o json) HOST_IMAGE=$(docker image inspect "$1") "$PY" -I -c '
+import json, os, sys
+ref = "docker.io/library/" + sys.argv[1]
+host = json.loads(os.environ["HOST_IMAGE"])[0]
+built = {host["Id"], (host.get("Descriptor") or {}).get("digest")}
+for i in json.loads(os.environ["NODE_IMAGES"])["images"]:
+    if ref in i.get("repoTags", []):
+        print(i["id"])
+        sys.exit(0 if built & {i["id"], *(r.rsplit("@", 1)[-1] for r in i.get("repoDigests", []))} else 1)
+sys.exit(1)' "$1"
+}
 load() {
   for ref in "$@"; do
-    want=$(docker image inspect "$ref" --format '{{.Id}}'); want=${want#sha256:}
     for attempt in 1 2; do
       kind load docker-image --name "$CLUSTER" --nodes "$NODE" "$ref"
-      have=$(docker exec "$NODE" crictl images --digests | awk -v r="docker.io/library/${ref%:*}" -v t="${ref##*:}" '$1==r && $2==t {print $4}')
-      case "$want" in "$have"*) continue 2 ;; esac
-      [ "$attempt" = 1 ] || { echo "node $NODE holds $ref as '$have', built $want" >&2; exit 4; }
+      if have=$(node_has "$ref"); then continue 2; fi
+      [ "$attempt" = 1 ] || { echo "node $NODE holds $ref as '$have', which is not the image built on this host" >&2; exit 4; }
+      [ -n "$have" ] || { echo "node $NODE does not list $ref after loading it" >&2; exit 4; }
       echo "node holds a stale $ref ($have): removing that image id, loading again" >&2
       docker exec "$NODE" crictl rmi "$have"
     done

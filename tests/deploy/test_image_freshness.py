@@ -116,3 +116,54 @@ def test_other_images_are_ignored_and_escape_hatch_warns(tmp_path):
     stale = {"items": [pod("w-1", "aiplane-worker:local", D2)]}
     res = run_verify(tmp_path, stale, {"aiplane-worker:local": [D1, head_label()]}, {"AIPLANE_SKIP_IMAGE_CHECK": "1"})
     assert res.returncode == 0 and "WARNING" in res.stderr
+
+
+def run_load(tmp_path, host, nodes):
+    """Runs build-images.sh's load() with a fake docker/kind/kubectl; `nodes` is the node image list before and after a crictl rmi."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (tmp_path / "host.json").write_text(json.dumps([host]))
+    for n, images in enumerate(nodes):
+        (tmp_path / f"node{n}.json").write_text(json.dumps({"images": images}))
+    (tmp_path / "state").write_text("0")
+    docker = (
+        "#!/bin/sh\n"
+        f'case "$1" in image) cat {tmp_path}/host.json;;\n'
+        f'exec) case "$*" in *rmi*) echo "$*" >> {tmp_path}/rmi.log; echo 1 > {tmp_path}/state;; '
+        f'*) cat {tmp_path}/node$(cat {tmp_path}/state).json;; esac;; esac\n'
+    )
+    kubectl = '#!/bin/sh\ncase "$*" in *get-contexts*|*current-context*) echo kind-aiplane-local;; esac\n'
+    for name, body in (("docker", docker), ("kubectl", kubectl), ("kind", "#!/bin/sh\nexit 0\n")):
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    text = (LOCAL / "build-images.sh").read_text()
+    funcs = text[text.index("PY="): text.index('case "${1:-slim}"')]
+    script = f'source "{LOCAL}/lib.sh"; guard; NODE=n; {funcs}\nload aiplane-worker:local'
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "PY": os.sys.executable}
+    return subprocess.run(["bash", "-c", script], check=False, env=env, capture_output=True, text=True)
+
+
+def node_image(image_id, *repo_digests):
+    return {"id": image_id, "repoTags": ["docker.io/library/aiplane-worker:local"], "repoDigests": [f"x@{d}" for d in repo_digests]}
+
+
+def test_load_accepts_the_node_id_as_config_or_manifest_digest(tmp_path):
+    host = {"Id": D1, "Descriptor": {"digest": D2}}
+    assert run_load(tmp_path, host, [[node_image(D1)]]).returncode == 0
+    res = run_load(tmp_path, host, [[node_image(D2)]])   # CI: the node's id is the manifest digest
+    assert res.returncode == 0, res.stderr
+    assert not (tmp_path / "rmi.log").exists()
+
+
+def test_load_removes_a_stale_image_by_id_and_reloads(tmp_path):
+    host = {"Id": D1}
+    stale, fresh = "sha256:" + "c" * 64, node_image(D1)
+    res = run_load(tmp_path, host, [[node_image(stale)], [fresh]])
+    assert res.returncode == 0, res.stderr
+    assert "crictl rmi " + stale in (tmp_path / "rmi.log").read_text()
+
+
+def test_load_exits_4_when_still_stale_after_reload(tmp_path):
+    stale = node_image("sha256:" + "c" * 64)
+    res = run_load(tmp_path, {"Id": D1}, [[stale], [stale]])
+    assert res.returncode == 4 and "not the image built" in res.stderr
