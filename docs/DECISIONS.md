@@ -245,12 +245,14 @@ Retrieval stays in-process in the chat API and the workers. They need PostgreSQL
 | bulk worker | same | `python -m aiplane.services.worker bulk` | same | 8081 | KEDA, `aiplane-bulk` backlog |
 | ingest worker | same | `python -m aiplane.services.worker ingest` | same | 8081 | KEDA, `aiplane-ingest` backlog |
 | parse worker | same | `python -m aiplane.services.worker parse` | same | 8081 | KEDA, `aiplane-parse` backlog |
-| bus-to-realtime bridge | `aiplane.services.bridge` | `python -m aiplane.services.bridge` | realtime, bus, limiter, otel | 8081 | fixed 2 replicas |
+| bus-to-realtime bridge | `aiplane.services.bridge` | `python -m aiplane.services.bridge` | realtime, bus, limiter, otel, pg | 8081 | fixed 2 replicas |
 | schema migration | `aiplane.services.migrate` | `python -m aiplane.services.migrate` | retrieval, genflow, speech, connectors, agents, otel | none | Helm pre-install/pre-upgrade Job |
 
 2026-12-19: job API gains connector access for source routes; database role aiplane_job; Secret aiplane-job-db.
 
 2026-12-26: every image gains the `otel` extra (approved with telemetry); the retrieval and chat API images also gain `bus` (the audit bus sink needs nats-py). The first cluster run of the observability certification found the build had omitted them.
+
+2026-12-27: the bridge image also gains the `pg` extra (psycopg and psycopg-pool, for the durable job-watch store; used only when `components.bridge.database` is on).
 
 2026-12-24: job API image gains the `staging` extra (boto3): with connectors and `config.stagingS3Bucket` the job API opens the staging bucket at start-up and crash-looped on the first local-cluster run without it.
 
@@ -968,3 +970,11 @@ Rejected or deferred:
 - Sharded StatefulSet bridge (shard = hash of tenant and job id modulo replicas): at-most-once progress is lost while a replica is down, about N times the bus fan-out, no HPA. Deferred to `docs/BACKLOG.md` T105.
 - Progress through JetStream: rejected (progress stays on core NATS, see 2026-12-26).
 - Best-effort documentation only: rejected.
+
+## 2026-12-27 Job-watch record durable in PostgreSQL (opt-in)
+
+Context: the job-watch record (who asked for a job, so its notifications reach that user) lived only in Redis. A cache restart lost it, and a job started before the restart stopped notifying its user (T82, T109).
+
+Decision: the record is also written to table `ai_job_watch`, with row-level security on `tenant_id`. Roles: `aiplane_job` reads and writes, `aiplane_bridge` reads only; a migration step creates the table and grants. The chart switch `components.bridge.database` (default off) gives the bridge its PostgreSQL URL and egress; certify shape C turns it on. The bridge reads the cache first and uses the store when the cache has no record; a cache that raises is not replaced by the store.
+
+Consequences: when the switch is on, PostgreSQL is required and the bridge image carries the `pg` extra. With the switch off, behaviour is unchanged. Cluster run pending; not yet run against a pgvector database (`apply_grants` and `migrate`).
