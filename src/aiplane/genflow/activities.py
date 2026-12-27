@@ -349,6 +349,10 @@ class GenflowActivities:
 
     @activity.defn
     async def fetch_and_parse(self, tenant_id: str, doc_id: str) -> ParsedRef:
+        # the host fetch counts too: a slow one must not look like a lost worker
+        return await _heartbeating(self._fetch_and_parse(tenant_id, doc_id), doc_id)
+
+    async def _fetch_and_parse(self, tenant_id: str, doc_id: str) -> ParsedRef:
         blob = await self.deps.documents.fetch(tenant_id, doc_id)
         if blob.tenant_id != tenant_id:
             raise _non_retryable("document belongs to another tenant", "TenantMismatch")
@@ -384,6 +388,9 @@ class GenflowActivities:
     async def parse_sync_item(self, tenant_id: str, source_id: str, item_key: str) -> None:
         """Parse the bytes a source-sync run staged and store the tree in the same row. A file over a
         parse limit is recorded for the commit step to reject, not raised: retrying cannot help."""
+        await _heartbeating(self._parse_sync_item(tenant_id, source_id, item_key), source_id)
+
+    async def _parse_sync_item(self, tenant_id: str, source_id: str, item_key: str) -> None:
         staging = self.deps.staging
         if staging is None:
             raise _non_retryable("source sync staging is not configured on this worker", "NonRetryable")
@@ -406,9 +413,12 @@ class GenflowActivities:
 
     @activity.defn
     async def index_document(self, tenant_id: str, doc_id: str) -> dict:
+        return await _heartbeating(self._index_document(tenant_id, doc_id), doc_id)
+
+    async def _index_document(self, tenant_id: str, doc_id: str) -> dict:
         blob = await self.deps.documents.fetch(tenant_id, doc_id)
         tree = await self._tree(tenant_id, doc_id)
-        return await _heartbeating(self.deps.ingestor.index_tree(blob, tree), doc_id)
+        return await self.deps.ingestor.index_tree(blob, tree)
 
     @activity.defn
     async def extract_structure(

@@ -35,6 +35,8 @@ BACKOFF = 2.0
 HEARTBEAT_INTERVAL_S = 5.0
 # A killed worker is noticed after this long, instead of at the start-to-close timeout (a five-minute limit).
 MODEL_HEARTBEAT_TIMEOUT = timedelta(seconds=15)
+# Parse and index heartbeat from their first line (the host fetch included), so a lost worker is noticed in this long.
+LONG_HEARTBEAT_TIMEOUT = timedelta(seconds=20)
 
 
 def event_job_id(workflow_id: str) -> str:
@@ -86,7 +88,7 @@ def parse_opts() -> dict[str, Any]:
     return {
         "task_queue": PARSE_QUEUE,
         "start_to_close_timeout": timedelta(minutes=60),
-        "heartbeat_timeout": timedelta(seconds=60),
+        "heartbeat_timeout": LONG_HEARTBEAT_TIMEOUT,
         "retry_policy": _retry(5),
     }
 
@@ -95,7 +97,7 @@ def index_opts() -> dict[str, Any]:
     """Indexing is long: bound it by heartbeats, not by a tight timeout."""
     return {
         "start_to_close_timeout": timedelta(minutes=45),
-        "heartbeat_timeout": timedelta(seconds=60),
+        "heartbeat_timeout": LONG_HEARTBEAT_TIMEOUT,
         "retry_policy": _retry(4, initial_s=5.0, max_interval_s=120.0),
     }
 

@@ -227,7 +227,7 @@ scn_jobs() {
   stub_env STUBHOST_GATEWAY_DELAY_S=0
   k6run doc200 2-jobs.js JOBS_PART=doc200
   k6run bulk20 2-jobs.js JOBS_PART=bulk20
-  stub_env STUBHOST_GATEWAY_DELAY_S=60   # the model call lasts a minute, so the worker is mid-call when it is killed
+  stub_env STUBHOST_GATEWAY_DELAY_S=40   # mid-call at the kill (25 s in); keep it under gateway_timeout_s (60), or every retry times out too (T99)
   k6start 2-jobs.js NAME=recovery JOBS_PART=recovery
   sleep 25
   local victim; victim=$(kc -n $NS get pods -o name | grep "$RELEASE-worker-bulk" | head -1)

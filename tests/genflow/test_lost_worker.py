@@ -20,9 +20,18 @@ from temporalio.worker import Worker
 
 from aiplane.core.models import Artifact
 from aiplane.genflow.activities import GenflowActivities
-from aiplane.genflow.policies import INTERACTIVE_QUEUE, sandbox_runner
-from aiplane.genflow.types import TranslateInput
-from aiplane.genflow.workflows import ALL_WORKFLOWS, TranslateWorkflow
+from aiplane.genflow.policies import (
+    BULK_QUEUE,
+    INTERACTIVE_QUEUE,
+    PARSE_QUEUE,
+    sandbox_runner,
+)
+from aiplane.genflow.types import PackIngestInput, TranslateInput
+from aiplane.genflow.workflows import (
+    ALL_WORKFLOWS,
+    PackIngestWorkflow,
+    TranslateWorkflow,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -78,5 +87,48 @@ async def test_a_job_resumes_within_seconds_of_its_worker_being_killed(env, tmp_
         with contextlib.suppress(ProcessLookupError):
             victim.kill()
     print(f"\nresume after kill: {resumed:.1f} s")
+    assert result.state == "completed"
+    assert resumed < RESUME_LIMIT_S
+
+
+async def test_an_ingest_resumes_within_seconds_of_its_worker_dying_in_the_host_fetch(env, tmp_path):
+    """T55 and T99: the fetch before a parse heartbeats too, so a worker killed in it is noticed at the
+    heartbeat timeout, not later."""
+    import lost_worker_main as main
+
+    marker = tmp_path / "hung"
+    address = env.client.service_client.config.target_host
+    here = Path(__file__).parent
+    victim = await asyncio.create_subprocess_exec(
+        sys.executable, str(here / "lost_worker_main.py"), address, str(marker), "fetch",
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), str(here), str(ROOT / "tests")])},
+    )
+    try:
+        handle = await env.client.start_workflow(
+            PackIngestWorkflow.run, PackIngestInput(tenant_id=TENANT, doc_ids=["docA"]),
+            id=f"{TENANT}:pack_ingest:lost-fetch", task_queue=BULK_QUEUE,
+        )
+        async with asyncio.timeout(60):
+            while not marker.exists():  # the victim is inside the fetch
+                await asyncio.sleep(0.1)
+        victim.kill()
+        await victim.wait()
+        killed = time.monotonic()
+
+        deps = main.build_deps(main.FakeLLM(responder=main.default_responder))
+        activities = GenflowActivities(deps).all()
+        async with (
+            Worker(env.client, task_queue=BULK_QUEUE, workflows=ALL_WORKFLOWS, activities=activities,
+                   workflow_runner=sandbox_runner()),
+            Worker(env.client, task_queue=PARSE_QUEUE, activities=activities),
+        ):
+            async with asyncio.timeout(GIVE_UP_S):
+                result = await handle.result()
+        resumed = time.monotonic() - killed
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            victim.kill()
+    print(f"\nresume after kill in the fetch: {resumed:.1f} s")
     assert result.state == "completed"
     assert resumed < RESUME_LIMIT_S
