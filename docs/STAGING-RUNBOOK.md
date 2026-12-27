@@ -118,7 +118,7 @@ Variables used later (export them; the secret ones from your password manager):
 | `ACR_LOGIN_SERVER` | `<acr>.azurecr.io` (section 1 sets it) |
 | `IMAGE_TAG` | a unique tag, never reused (section 1 sets it) |
 | `PG_HOST`, `PG_ADMIN_URL` | PostgreSQL host; an admin DSN able to create roles, a database and `vector` |
-| `PW_OWNER`, `PW_RETRIEVAL`, `PW_CHAT`, `PW_JOB`, `PW_WORKER`, `PW_PARSE` | passwords for the six roles of section 5 |
+| `PW_OWNER`, `PW_RETRIEVAL`, `PW_CHAT`, `PW_JOB`, `PW_WORKER`, `PW_PARSE`, `PW_BRIDGE` | passwords for the seven roles of section 5 (`PW_BRIDGE` only with `components.bridge.database`) |
 | `REDIS_URL`, `NATS_URL` | full URLs, credentials inside |
 | `GATEWAY_API_KEY` | model gateway key (optional) |
 | `CENTRIFUGO_API_KEY`, `CENTRIFUGO_TOKEN_SECRET` | Centrifugo `http_api.key` and `client.token.hmac_secret_key` |
@@ -212,6 +212,7 @@ The chart reads only references; create these in `$NS` **before** `helm install`
 | `aiplane-worker-db` | `url` | worker-interactive, -bulk, -ingest | yes |
 | `aiplane-parse-db` | `url` | worker-parse only (role `aiplane_parse`, not optional) | yes, before the upgrade that brings T53; a missing Secret leaves the pod in `CreateContainerConfigError` |
 | `aiplane-job-db` | `url` | job-api (`optional`) | **only with connector manifests or `components.job-api.database=true`.** Without either the chart neither injects the DSN nor renders the job API's postgres egress rule, so the Secret is ignored. Do not create it for the first staging install. |
+| `aiplane-bridge-db` | `url` | bridge (`optional`, role `aiplane_bridge`, read on `ai_job_watch` only) | **only with `components.bridge.database=true`** (together with `components.job-api.database=true`, which writes the table): without them a cache restart that loses the "who asked" record drops the job's notifications. Without the switch the chart neither injects the DSN nor renders the bridge's postgres egress rule. |
 | `aiplane-redis` | `url` | job-api, chat-api, workers, bridge | yes |
 | `aiplane-nats` | `url` | workers, bridge | yes |
 | `aiplane-gateway` | `api-key` | retrieval-api, chat-api, interactive/bulk/ingest workers (all `optional`) | if the gateway wants a key |
@@ -232,6 +233,7 @@ export OWNER_DB_URL="postgresql://aiplane_owner:${PW_OWNER}@${PG_HOST}:5432/aipl
 export RETRIEVAL_DB_URL="postgresql://aiplane_retrieval:${PW_RETRIEVAL}@${PG_HOST}:5432/aiplane?sslmode=require"
 export CHAT_DB_URL="postgresql://aiplane_chat:${PW_CHAT}@${PG_HOST}:5432/aiplane?sslmode=require"
 export WORKER_DB_URL="postgresql://aiplane_worker:${PW_WORKER}@${PG_HOST}:5432/aiplane?sslmode=require"
+export BRIDGE_DB_URL="postgresql://aiplane_bridge:${PW_BRIDGE}@${PG_HOST}:5432/aiplane?sslmode=require"   # only with components.bridge.database=true
 export PARSE_DB_URL="postgresql://aiplane_parse:${PW_PARSE}@${PG_HOST}:5432/aiplane?sslmode=require"
 
 mk_secret aiplane-owner-db     url OWNER_DB_URL
@@ -239,6 +241,8 @@ mk_secret aiplane-retrieval-db url RETRIEVAL_DB_URL
 mk_secret aiplane-chat-db      url CHAT_DB_URL
 mk_secret aiplane-worker-db    url WORKER_DB_URL
 mk_secret aiplane-parse-db     url PARSE_DB_URL
+# only with components.bridge.database=true:
+mk_secret aiplane-bridge-db    url BRIDGE_DB_URL
 mk_secret aiplane-redis        url REDIS_URL
 mk_secret aiplane-nats         url NATS_URL
 mk_secret aiplane-gateway      api-key GATEWAY_API_KEY          # skip if the gateway needs none
@@ -358,19 +362,20 @@ Connectors (optional, needed for section 6): add `--set-file 'files.connectorMan
 
 **Mechanism:** a Helm hook. `templates/migrate.yaml` renders a ServiceAccount, a NetworkPolicy (egress: DNS and PostgreSQL only) and a Job `aiplane-migrate` as `pre-install,pre-upgrade` hooks. The Job runs `python -m aiplane.services.migrate` from the `aiplane-migrate` image with `AIPLANE_PG_MIGRATE_URL` (secret `aiplane-owner-db`), `AIPLANE_EMBEDDING_DIM` (`migrate.embeddingDim`) and `AIPLANE_PACKS`. The command (`services/migrate.py`) loads the packs, checks that every component's extra is importable, then applies in this order: `retrieval.pgstore` (chunks, with the vector dimension), `retrieval.sources.pgstore`, `genflow.cache`, `genflow.pgstore` (`ai_document_trees`, `ai_job_slots`), `agents.pgstore`, `connectors.pgstores`, `speech.pgstore`, then `apply_grants` (`services/grants.py`). It is idempotent. The schema files (`retrieval/schema.sql`, `genflow/schema.sql`, ...) are applied by those steps; there is no separate `psql -f`. The hook Job is deleted on success (`hook-succeeded`) and kept on failure, so follow its logs while the install runs, or read them from the failed Job. Success logs `schema is up to date`.
 
-**Before the first install, a DBA creates the database and roles.** `apply_grants` only grants to roles that exist; for a missing role it logs `role <name> does not exist; skipped its grants` and the services then get "permission denied". The roles must not be superusers or have `BYPASSRLS` (row-level security would not bind them; `retrieval/schema.sql`). The role names are fixed in `grants.py`: `aiplane_retrieval`, `aiplane_chat`, `aiplane_job`, `aiplane_worker`, `aiplane_parse`. The owner role name is yours (`aiplane_owner` below). `psql` is **[external]**; the SQL is plain PostgreSQL.
+**Before the first install, a DBA creates the database and roles.** `apply_grants` only grants to roles that exist; for a missing role it logs `role <name> does not exist; skipped its grants` and the services then get "permission denied". The roles must not be superusers or have `BYPASSRLS` (row-level security would not bind them; `retrieval/schema.sql`). The role names are fixed in `grants.py`: `aiplane_retrieval`, `aiplane_chat`, `aiplane_job`, `aiplane_worker`, `aiplane_parse`, `aiplane_bridge`. The owner role name is yours (`aiplane_owner` below). `psql` is **[external]**; the SQL is plain PostgreSQL.
 
 ```bash
 set -euo pipefail; source "$WORK/staging-env.sh"
 # PG_ADMIN_URL: an administrator DSN for the staging server only. Check the host before running it.
 psql "$PG_ADMIN_URL" -v ON_ERROR_STOP=1 \
-  -v pw_owner="$PW_OWNER" -v pw_retrieval="$PW_RETRIEVAL" -v pw_chat="$PW_CHAT" -v pw_job="$PW_JOB" -v pw_worker="$PW_WORKER" -v pw_parse="$PW_PARSE" <<'SQL'
+  -v pw_owner="$PW_OWNER" -v pw_retrieval="$PW_RETRIEVAL" -v pw_chat="$PW_CHAT" -v pw_job="$PW_JOB" -v pw_worker="$PW_WORKER" -v pw_parse="$PW_PARSE" -v pw_bridge="$PW_BRIDGE" <<'SQL'
 CREATE ROLE aiplane_owner     LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'pw_owner';
 CREATE ROLE aiplane_retrieval LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'pw_retrieval';
 CREATE ROLE aiplane_chat      LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'pw_chat';
 CREATE ROLE aiplane_job       LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'pw_job';
 CREATE ROLE aiplane_worker    LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'pw_worker';
 CREATE ROLE aiplane_parse     LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'pw_parse';
+CREATE ROLE aiplane_bridge    LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'pw_bridge';
 CREATE DATABASE aiplane OWNER aiplane_owner;
 SQL
 psql "${PG_ADMIN_URL%/*}/aiplane" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vector'   # assumes PG_ADMIN_URL ends in /<db> and has no ?options

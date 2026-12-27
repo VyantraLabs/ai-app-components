@@ -75,6 +75,7 @@ class Wire:
     nats: str
     cache: str
     secret: str
+    pg: str = ""   # options.pg_url: the job API's durable "who asked" table (a deployment with components.bridge.database); empty = cache only
 
     def token(self, secret: str | None = None, **claims) -> str:
         now = int(time.time())
@@ -200,7 +201,21 @@ class Producer:
         with contextlib.suppress(Exception):
             await self.redis.aclose()
 
+    async def _watch_durably(self, tenant: str, job: str, users: tuple[str, ...], session: str) -> None:
+        """The job API's write to ai_job_watch (services/jobwatch_pg.py), as the role the job API uses; the suite does not import aiplane."""
+        import psycopg
+
+        async with await psycopg.AsyncConnection.connect(self.wire.pg) as conn, conn.transaction():
+            await conn.execute("SELECT set_config('aiplane.tenant_id', %s, true)", (tenant,))
+            for user in users:
+                await conn.execute(
+                    "INSERT INTO ai_job_watch (tenant_id, job_id, user_id, session_id) VALUES (%s, %s, %s, %s)"
+                    " ON CONFLICT (tenant_id, job_id, user_id) DO UPDATE SET session_id = EXCLUDED.session_id, updated_at = now()",
+                    (tenant, job, user, session))
+
     async def watch(self, tenant: str, job: str, *users: str, session: str = "") -> None:
+        if self.wire.pg:
+            await self._watch_durably(tenant, job, users, session)
         key = watch_key(tenant, job)
         for attempt in range(30):   # right after a cache restart the first connections may be refused: the job API would retry too
             try:

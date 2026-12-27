@@ -14,7 +14,7 @@ def wire(cfg) -> Wire:
     for key in ("nats_url", "cache_url", "token_secret"):
         if not cfg.options.get(key):
             raise NotCertifiable(f"no options.{key} configured: shape C has no public token or event endpoint, the suite plays the host")
-    return Wire(cfg.urls["realtime"], cfg.options["nats_url"], cfg.options["cache_url"], cfg.options["token_secret"])
+    return Wire(cfg.urls["realtime"], cfg.options["nats_url"], cfg.options["cache_url"], cfg.options["token_secret"], cfg.options.get("pg_url", ""))
 
 
 @pytest.fixture(autouse=True, scope="session")

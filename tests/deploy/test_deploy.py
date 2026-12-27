@@ -66,7 +66,7 @@ def test_image_extras_match_the_decision_table():
         # "Parse worker pool" decision: only the parsing pools' image carries the parsing extra
         "worker": by_process["interactive worker"] - {"parsing"},
         "worker-parse": by_process["interactive worker"],  # ingest and parse
-        "bridge": by_process["bus-to-realtime bridge"],
+        "bridge": by_process["bus-to-realtime bridge"] | {"pg"},  # + the job-watch store client; DECISIONS table pending the coordinator
         "migrate": by_process["schema migration"],
     }
     assert build_lines() == expected

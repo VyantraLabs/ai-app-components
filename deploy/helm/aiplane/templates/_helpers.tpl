@@ -80,6 +80,10 @@ affinity: {{- toYaml . | nindent 2 }}
 {{/* "true" when the job API is given PostgreSQL: its URL and its egress rule come and go together, because
      a URL without egress leaves the pod never Ready. Connectors need it; so does the transcript route.
      Call with the root context. */}}
+{{- define "aiplane.bridgeDatabase" -}}
+{{- if (index .Values.components "bridge").database -}}true{{- end -}}
+{{- end -}}
+
 {{- define "aiplane.jobApiDatabase" -}}
 {{- if or .Values.files.connectorManifests (index .Values.components "job-api").database -}}true{{- end -}}
 {{- end -}}
