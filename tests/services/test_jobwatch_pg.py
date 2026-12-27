@@ -74,6 +74,5 @@ async def test_the_bridge_role_sees_no_rows_of_another_tenant_or_without_a_tenan
 
 
 async def test_a_write_for_another_tenant_fails_the_policys_check(database):
-    with connect_as(database, "aiplane_job", "t1") as conn:
-        with pytest.raises(psycopg.errors.InsufficientPrivilege):  # "new row violates row-level security policy"
-            conn.execute("INSERT INTO ai_job_watch (tenant_id, job_id, user_id) VALUES ('t2', 'j', 'u')")
+    with connect_as(database, "aiplane_job", "t1") as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):  # new row violates row-level security policy
+        conn.execute("INSERT INTO ai_job_watch (tenant_id, job_id, user_id) VALUES ('t2', 'j', 'u')")
