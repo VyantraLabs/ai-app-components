@@ -1017,7 +1017,7 @@ def test_the_parse_worker_needs_hostPorts_because_fetch_and_parse_calls_the_host
     from aiplane.genflow import activities, policies
 
     assert policies.parse_opts()["task_queue"] == policies.PARSE_QUEUE
-    body = inspect.getsource(activities.GenflowActivities.fetch_and_parse)
+    body = inspect.getsource(activities.GenflowActivities._fetch_and_parse)
     assert "self.deps.documents.fetch(" in body
     from aiplane.services import worker
 
