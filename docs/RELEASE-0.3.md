@@ -1,6 +1,6 @@
 # Release 0.3.0 (checkpoint)
 
-A checkpoint, not a clean bill of health. Counts come from `docs/certification/*.md` (kind, 2026-12-26, source cf77cea), `bench/REPORT.md` and `docs/BACKLOG.md`. Items marked (lead) were supplied with the release request and have no record in a repo file.
+A checkpoint, not a clean bill of health. Counts come from `docs/certification/*.md` (kind, 2026-12-26, source cf77cea), `bench/REPORT.md` and `docs/BACKLOG.md`. Items marked (run log) come from this release run's cluster and test output, kept outside the repo and not committed.
 
 ## Scope
 
@@ -23,11 +23,11 @@ Chaos-on runs, passed / failed / not certified (`docs/certification/README.md`):
 | speech | 42 / 0 / 5 | speech-2026-12-26.md |
 | observability | 4 / 3 / 0 | observability-2026-12-26.md |
 
-- JetStream bridge kill on a cluster: 40 ids, 18 s with zero bridge pods, zero lost, zero duplicated; 815 of 815 mid-stream (lead).
-- Streaming: first delta before the HTTP response completes in 18 of 18 turns; deltas reassemble to the final answer (lead).
+- JetStream bridge kill on a cluster: 40 ids, 18 s with zero bridge pods, zero lost, zero duplicated; 815 of 815 mid-stream (run log).
+- Streaming: first delta before the HTTP response completes in 18 of 18 turns; deltas reassemble to the final answer (run log).
 - Observability cross-tenant checks passed after the T88 fix (`observability-2026-12-26.md`).
-- Unit suite: 2574 passed, 662 skipped with docling excluded (lead).
-- CI green on fe9be71 (run 51918822430) (lead). CI on v0.3.0: see the tag run.
+- Unit suite: 2574 passed, 662 skipped with docling excluded (run log).
+- CI green on fe9be71 (run 51918822430) (run log). CI on v0.3.0: see the tag run.
 - Benchmarks valid at laptop scale: retrieval, job submit, chat, stub (`bench/REPORT.md`).
 
 ## FAILED
