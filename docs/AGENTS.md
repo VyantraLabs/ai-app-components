@@ -29,6 +29,8 @@ Extra: one summary call, only when the unsummarised conversation exceeds `recent
   No passages -> fixed "The documents do not cover this.", no model call,
   `grounded=False`. Only grounded answers are cached.
   The score threshold lives only in retrieval (`AIPLANE_MIN_RERANK_SCORE`, reranker scores only; a failing reranker is not thresholded).
+  When the evidence came from a reranker fallback the answer has `degraded=true` (default false; also in the streamed
+  `chat.message` answer), `aiplane.agents.degraded_answers` is counted, and the answer is not cached.
 - external: tools from `ToolProvider.tools(identity)`, filtered by persona `allowed_tools` (no persona: all tools the
   provider returns), run in parallel, each under `asyncio.wait_for(tool.timeout_s)`. Failures are listed in
   `tool_errors`; results become evidence with `external_source` set.

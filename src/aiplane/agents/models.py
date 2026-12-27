@@ -27,6 +27,7 @@ class ChatAnswer(BaseModel):
     grounded: bool = False
     model_calls: int = 0
     tool_errors: list[str] = Field(default_factory=list)
+    degraded: bool = False  # evidence came from a reranker fallback (fused order)
     job_request: JobRequest | None = None
     cached: bool = False
 
