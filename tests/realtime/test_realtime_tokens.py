@@ -218,7 +218,7 @@ async def test_refresh_after_removal_is_refused_and_an_audience_outage_fails_clo
         await issuer(sessions=Down()).subscription_token(ident(["member"]), ch)
 
 
-async def test_revoke_member_unsubscribes_exactly_that_user_from_the_session_channels():
+async def test_revoke_member_unsubscribes_exactly_that_user_from_the_session_channels(telem):
     from aiplane.realtime import InMemoryPublisher
 
     pub = InMemoryPublisher()
@@ -233,9 +233,12 @@ async def test_revoke_member_unsubscribes_exactly_that_user_from_the_session_cha
     other = InMemoryPublisher()
     await i.revoke_member(other, "t2", "s1", "u1")  # same ids in another tenant: other channels only
     assert not ({c for c, _ in other.unsubscribed} & expected)
+    ours = await telem.events("realtime.member_revoked")
+    assert len(ours) == 2 and ours[0].outcome == "success" and ours[0].user_id == "u1"
+    assert ours[0].tenant_id == "t1" and ours[0].target == {"session_id": "s1"}
 
 
-async def test_revoke_member_tries_every_channel_then_surfaces_a_failure():
+async def test_revoke_member_tries_every_channel_then_surfaces_a_failure(telem):
     from aiplane.realtime import PublishError
 
     class Flaky:
@@ -251,4 +254,18 @@ async def test_revoke_member_tries_every_channel_then_surfaces_a_failure():
     i = issuer()
     with pytest.raises(PublishError):
         await i.revoke_member(pub, "t1", "s1", "u1")
-    assert len(pub.tried) == len(set(pub.tried)) > 1  # the rest were still attempted
+    expected = {
+        channel(i.policy.namespace_for(s), "t1", "s1", s) for s in i.policy.suffixes_for(list(PACK_ROLES))
+    } | {channel("ephemeral", "t1", "s1", "chat.u1")}
+    assert len(pub.tried) == len(expected) and set(pub.tried) == expected  # the rest were still attempted
+    (e,) = await telem.events("realtime.member_revoked")
+    assert e.outcome == "error" and e.user_id == "u1"
+
+
+async def test_revoke_member_refuses_an_empty_user_id():
+    from aiplane.realtime import InMemoryPublisher
+
+    pub = InMemoryPublisher()
+    with pytest.raises(ValueError):
+        await issuer().revoke_member(pub, "t1", "s1", "")
+    assert pub.unsubscribed == []

@@ -89,6 +89,8 @@ class RealtimeTokenIssuer:
         """Host calls this after removing a member: unsubscribe them from every session channel any role
         could have granted (their own notification channel stays). Every channel is tried; the first
         failure is raised afterwards, so the host retries rather than assuming the user is cut off."""
+        if not user_id:  # an empty user would unsubscribe nobody, or everybody on a channel
+            raise ValueError("revoke_member needs a user id")
         suffixes = {s for ss in self.policy.role_suffixes.values() for s in ss}
         names = [channel(self.policy.namespace_for(s), tenant_id, session_id, s) for s in sorted(suffixes)]
         names.append(channel(EPHEMERAL_NS, tenant_id, session_id, f"chat.{user_id}"))
