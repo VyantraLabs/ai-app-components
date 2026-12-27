@@ -32,12 +32,13 @@ def test_every_install_path_verifies_images():
             assert "hm install" not in path.read_text() and "hm upgrade" not in path.read_text(), path
 
 
-def run_verify(tmp_path, pods, host, env_extra=None):
+def run_verify(tmp_path, pods, host, env_extra=None, node=None):
     """Runs verify-images.sh against a fake kubectl (canned pod list) and a fake docker (canned host images)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     (tmp_path / "pods.json").write_text(json.dumps(pods))
     (tmp_path / "host.json").write_text(json.dumps(host))
+    (tmp_path / "node.json").write_text(json.dumps({"images": node or []}))
     kubectl = (
         "#!/bin/sh\n"
         'case "$*" in\n'
@@ -49,8 +50,9 @@ def run_verify(tmp_path, pods, host, env_extra=None):
     )
     docker = (
         "#!/bin/sh\n"
+        'case "$1" in exec) cat ' + f'{tmp_path}/node.json' + ';; *)\n'
         f'exec {os.sys.executable} -I -c \'import json,sys; h=json.load(open("{tmp_path}/host.json")).get(sys.argv[3]); '
-        'sys.exit(1) if h is None else print(h[0], h[1])\' "$@"\n'
+        'sys.exit(1) if h is None else print(h[0], h[1])\' "$@";; esac\n'
     )
     for name, body in (("kubectl", kubectl), ("docker", docker)):
         (bin_dir / name).write_text(body)
@@ -79,6 +81,15 @@ def test_fresh_pods_pass(tmp_path):
     res = run_verify(tmp_path, pods, {"aiplane-worker:local": [D1, head_label()]})
     assert res.returncode == 0, res.stdout + res.stderr
     assert "w-1" in res.stdout and "OK" in res.stdout and "STALE" not in res.stdout
+
+
+def test_manifest_digest_in_the_pod_resolves_through_the_node(tmp_path):
+    pods = {"items": [pod("w-1", "aiplane-worker:local", D2)]}
+    node = [{"id": D1, "repoDigests": [f"docker.io/library/import-x@{D2}"]}]
+    res = run_verify(tmp_path, pods, {"aiplane-worker:local": [D1, head_label()]}, node=node)
+    assert res.returncode == 0, res.stdout + res.stderr
+    stale = [{"id": "sha256:" + "c" * 64, "repoDigests": [f"docker.io/library/import-x@{D2}"]}]
+    assert run_verify(tmp_path, pods, {"aiplane-worker:local": [D1, head_label()]}, node=stale).returncode != 0
 
 
 def test_digest_mismatch_is_stale(tmp_path):
