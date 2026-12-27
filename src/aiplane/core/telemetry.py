@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 audit_log = logging.getLogger("aiplane.audit")
 
 DRAIN_TIMEOUT_S = 5.0
+SINK_TIMEOUT_S = 5.0  # one event, one sink: a hung sink is a counted failure, not a stalled drain
 _WARN_EVERY_S = 60.0
 
 ACTIONS = (
@@ -121,6 +122,9 @@ class BusSink:
         self._bus = bus
 
     async def record(self, event: AuditEvent) -> None:
+        # nats-py buffers a publish while it reconnects and reports success: fail fast so an outage is counted, not hidden
+        if getattr(self._bus, "connected", True) is False:
+            raise ConnectionError("event bus not connected")
         # the payload carries event_id, so NatsBus sets Nats-Msg-Id and JetStream drops a repeat
         await self._bus.publish(audit_subject(event.tenant_id, event.action.split(".")[0]), event.model_dump())
 
@@ -172,7 +176,8 @@ class AuditEmitter:
             try:
                 for sink in self._sinks:
                     try:
-                        await sink.record(event)
+                        # on 3.11 wait_for waits for a sink that swallows CancelledError: such a sink can still stall the drain
+                        await asyncio.wait_for(sink.record(event), SINK_TIMEOUT_S)
                     except Exception as exc:  # noqa: BLE001 - a sink is host code; its message may hold a secret
                         name = type(sink).__name__
                         counter("aiplane.audit.sink_failures").add(1, {"sink": name})

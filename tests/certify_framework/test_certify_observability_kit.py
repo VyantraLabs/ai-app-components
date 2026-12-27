@@ -139,3 +139,15 @@ def test_the_suite_is_not_certified_without_its_options():
             fixture.__wrapped__(cfg)
     with pytest.raises(NotCertifiable):
         next(conftest.otlp.__wrapped__(cfg))
+
+
+def test_a_log_line_before_authentication_may_lack_a_tenant_but_never_carry_another():
+    assert kit.tenant_labelled_ok({"tenant_id": None}, "a")
+    assert kit.tenant_labelled_ok({"tenant_id": "a"}, "a")
+    assert not kit.tenant_labelled_ok({"tenant_id": "b"}, "a")
+
+
+def test_the_turns_log_lines_must_include_one_with_the_own_tenant():
+    assert not kit.own_tenant_seen([{"tenant_id": None}, {"tenant_id": None}], "a")
+    assert not kit.own_tenant_seen([{"tenant_id": "b"}], "a")
+    assert kit.own_tenant_seen([{"tenant_id": None}, {"tenant_id": "a"}], "a")

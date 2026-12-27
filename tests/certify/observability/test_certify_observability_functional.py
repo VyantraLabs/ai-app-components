@@ -10,8 +10,10 @@ from obs_kit import (
     json_lines,
     new_ids,
     no_content,
+    own_tenant_seen,
     parse_event,
     tenant_audit,
+    tenant_labelled_ok,
     watch,
 )
 
@@ -74,5 +76,6 @@ def test_pod_logs_are_json_lines_with_tenant_and_correlation_id(hooked, cfg, api
     for o in objects:
         missing = [k for k in LOG_KEYS if k not in o]
         ensure(not missing, f"a JSON log line lacks {missing}")
-        ensure(o["correlation_id"] == cid and o["tenant_id"] == cfg.chat.tenant, "a log line carries another correlation id or tenant")
+        ensure(o["correlation_id"] == cid and tenant_labelled_ok(o, cfg.chat.tenant), "a log line carries another correlation id or another tenant's id")
+    ensure(own_tenant_seen(objects, cfg.chat.tenant), "no log line of the turn carries its tenant")
     ensure(QUESTION not in logs, "the request's text appears in the pod logs")

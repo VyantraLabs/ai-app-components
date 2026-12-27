@@ -270,3 +270,53 @@ async def test_bus_message_and_log_line_carry_the_events_trace_not_the_requests(
     assert "traceparent" not in got["a"] and "traceparent" not in got["b"]
     assert got["c"]["traceparent"].split("-")[1:3] == [tid, sid]
     assert lines == ["-", "-", tid]
+
+
+class Hangs:
+    async def record(self, event):
+        await asyncio.sleep(3600)
+
+
+class Disconnected:
+    """What NatsBus looks like while nats-py reconnects: publish would buffer and return."""
+    connected = False
+
+    async def publish(self, subject, payload):
+        pass  # nats-py would buffer and return
+
+
+@pytest.fixture
+def counted(monkeypatch):
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    monkeypatch.setattr(telemetry, "meter", lambda: provider.get_meter("aiplane"))
+    monkeypatch.setattr(telemetry, "_instruments", {})
+
+    def total(name):
+        data = reader.get_metrics_data()
+        return sum(p.value for rm in data.resource_metrics for sm in rm.scope_metrics for m in sm.metrics if m.name == name for p in m.data.data_points)
+
+    return total
+
+
+async def test_a_sink_that_hangs_is_counted_as_a_failure_and_does_not_stop_the_drain(counted, monkeypatch):
+    monkeypatch.setattr(telemetry, "SINK_TIMEOUT_S", 0.05)
+    sink = Collect()
+    emitter = AuditEmitter([Hangs(), sink])
+    telemetry.install(emitter)
+    for i in range(3):
+        telemetry.audit("chat.turn", tenant_id="t1", event_id=f"e{i}")
+    await asyncio.wait_for(emitter._queue.join(), 2)
+    assert counted("aiplane.audit.sink_failures") == 3 and len(sink.got) == 3
+    await emitter.aclose()
+
+
+async def test_a_bus_sink_over_a_disconnected_bus_fails_instead_of_buffering(counted):
+    emitter = AuditEmitter([BusSink(Disconnected())])
+    emitter.emit(ev())
+    await asyncio.wait_for(emitter._queue.join(), 2)
+    assert counted("aiplane.audit.sink_failures") == 1
+    await emitter.aclose()

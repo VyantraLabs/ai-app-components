@@ -21,6 +21,18 @@ from aiplane.core.events import audit_subject
 TRACE_ID = re.compile(r"00-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}")
 EVENT_KEYS = ("v", "event_id", "tenant_id", "service", "action", "outcome", "reason", "correlation_id", "trace_id")
 METRIC_ATTRIBUTES = {"http.request.method", "http.route", "http.response.status_code", "service"}   # docs/OBSERVABILITY.md: the closed set
+
+
+def tenant_labelled_ok(line: dict, tenant: str) -> bool:
+    """A line logged before the principal resolves has no tenant yet; one with another tenant is a leak."""
+    return line["tenant_id"] in (None, tenant)
+
+
+def own_tenant_seen(lines: list[dict], tenant: str) -> bool:
+    """Null is allowed before authentication, so some line of the turn must prove the tenant is set at all."""
+    return any(line["tenant_id"] == tenant for line in lines)
+
+
 LOG_KEYS = ("ts", "level", "logger", "msg", "service", "tenant_id", "correlation_id")
 PROTOBUF = "application/x-protobuf"
 
