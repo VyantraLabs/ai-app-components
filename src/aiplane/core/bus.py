@@ -94,6 +94,10 @@ class NatsBus:
         await self._nc.flush(timeout=timeout_s)
 
     @property
+    def connected(self) -> bool:
+        return bool(self._nc.is_connected)
+
+    @property
     def closed(self) -> bool:
         return bool(self._nc.is_closed)
 

@@ -71,9 +71,11 @@ class CorrelationMiddleware:
             await JSONResponse(detail, status_code=422)(scope, receive, send)
             return
         token = correlation.current.set(values[0] if values else None)
+        tenant_token = correlation.tenant.set(None)  # known only once the token verifies; never the previous request's
         try:
             await self.app(scope, receive, send)
         finally:
+            correlation.tenant.reset(tenant_token)
             correlation.current.reset(token)
 
 

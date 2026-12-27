@@ -14,6 +14,13 @@ from .settings import Settings, SettingsError
 
 log = logging.getLogger("aiplane.services.telemetry")
 
+# Closed attribute set of the request metric (docs/OBSERVABILITY.md): nothing else may reach the exporter, whoever records it.
+def metric_views() -> list:
+    from opentelemetry.sdk.metrics.view import View  # the SDK is an optional extra
+
+    return [View(instrument_name="http.server.request.duration",
+                 attribute_keys={"http.request.method", "http.route", "http.response.status_code", "service"})]
+
 
 def _headers(raw: str) -> dict[str, str]:
     pairs = (item.partition("=") for item in raw.split(",") if "=" in item)
@@ -59,7 +66,7 @@ def configure_telemetry(service: str, settings: Settings) -> Callable[[], None] 
     resource = Resource.create(named)
     tracer_provider = TracerProvider(resource=resource)
     tracer_provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
-    meter_provider = MeterProvider(resource=resource, metric_readers=[PeriodicExportingMetricReader(OTLPMetricExporter())])
+    meter_provider = MeterProvider(resource=resource, views=metric_views(), metric_readers=[PeriodicExportingMetricReader(OTLPMetricExporter())])
     trace.set_tracer_provider(tracer_provider)
     metrics.set_meter_provider(meter_provider)
     _temporal_metrics(settings)

@@ -374,3 +374,52 @@ async def test_each_message_runs_under_its_own_correlation_and_tenant(dev_settin
     await res.aclose()
     assert seen == [("req-1", "t1"), (None, "t1"), (None, "t1")]
     assert correlation.current.get() is None and correlation.tenant.get() is None
+
+
+async def test_the_nats_bus_reports_whether_the_client_is_connected():
+    class Client:
+        is_connected = False
+
+    assert NatsBus(Client()).connected is False
+
+
+def test_the_request_duration_metric_keeps_only_the_closed_attribute_set():
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader], views=sdk.metric_views())
+    provider.get_meter("x").create_histogram("http.server.request.duration").record(
+        1, {"http.request.method": "GET", "http.route": "/a", "http.response.status_code": 200, "service": "s",
+            "network.protocol.version": "1.1", "url.scheme": "http"})
+    (point,) = points(reader, "http.server.request.duration")
+    assert set(point.attributes) == {"http.request.method", "http.route", "http.response.status_code", "service"}
+
+
+def test_the_sdk_setup_installs_the_views(monkeypatch):
+    captured_providers(monkeypatch)
+    monkeypatch.setattr(sdk, "metric_views", lambda: ["marker"])
+    seen = {}
+    real = MeterProvider
+    monkeypatch.setattr("opentelemetry.sdk.metrics.MeterProvider", lambda **kw: seen.update(kw) or real(**{**kw, "views": []}))
+    sdk.configure_telemetry("job-api", Settings(mode="dev", otlp_endpoint="http://127.0.0.1:1"))
+    assert seen["views"] == ["marker"]
+
+
+async def test_a_pre_auth_log_line_never_carries_the_previous_requests_tenant():
+    app = FastAPI()
+    lines = []
+
+    @app.get("/auth")
+    async def auth() -> dict:
+        correlation.tenant.set("tenant-a")  # what authenticate() does
+        return {}
+
+    @app.get("/pre")
+    async def pre() -> dict:
+        lines.append(correlation.tenant.get())
+        return {}
+
+    middleware.add_correlation(app, service="svc")
+    correlation.tenant.set("leaked-from-before")
+    async with client(app) as http:
+        await http.get("/auth")
+        await http.get("/pre")
+    assert lines == [None] and correlation.tenant.get() == "leaked-from-before"
