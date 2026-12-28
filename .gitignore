@@ -11,3 +11,9 @@ aiplane-latest.zip
 *.env
 !.env.example
 certify-reports/
+.DS_Store
+.venv/
+*.zip
+.claude/final*-run*.txt
+dist/
+build/
