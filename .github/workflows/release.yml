@@ -1,0 +1,157 @@
+name: release
+
+# Runs only on a version tag. It publishes: images and chart to ghcr.io, a GitHub Release with the wheel and sdist. No PyPI.
+# It re-runs no tests: ci.yml and certify.yml already run on the same tag and are the gate; check them before relying on a release.
+# The package version comes from the tag (hatch-vcs / setuptools-scm), hence fetch-depth: 0.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  OWNER: vyantralabs   # lower-case ghcr namespace: images ghcr.io/vyantralabs/aiplane-<name>, chart oci://ghcr.io/vyantralabs/charts/aiplane
+
+jobs:
+  # One matrix entry per image (the set of deploy/docker/build.sh plus the stub host of deploy/local/build-images.sh), so one failure
+  # does not cancel or repeat the others. QEMU emulates arm64 on the amd64 runner; the images are installs of wheels, no compilation.
+  # worker-parse is linux/amd64 ONLY: its arm64 build (docling and CPU torch install, model download, all under QEMU, on a runner with
+  # about 14 GB of disk for a 2.4 GB image) was never tried, and a guess that it fits would fail a release at its slowest step. Moving it to
+  # a native arm64 runner (ubuntu-24.04-arm, free for public repositories only) and adding linux/arm64 here is the way to publish it.
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: retrieval-api, extras: "retrieval,otel,bus", platforms: "linux/amd64,linux/arm64"}
+          - {name: job-api, extras: "genflow,limiter,connectors,staging,otel", platforms: "linux/amd64,linux/arm64"}
+          - {name: chat-api, extras: "agents,retrieval,ctxbuild,limiter,realtime,connectors,otel,bus", platforms: "linux/amd64,linux/arm64"}
+          - {name: worker, extras: "genflow,retrieval,ctxbuild,limiter,bus,connectors,otel", platforms: "linux/amd64,linux/arm64"}
+          - {name: worker-parse, extras: "genflow,retrieval,ctxbuild,limiter,bus,connectors,parsing,otel", platforms: "linux/amd64"}
+          - {name: bridge, extras: "realtime,bus,limiter,otel,pg", platforms: "linux/amd64,linux/arm64"}
+          - {name: migrate, extras: "retrieval,genflow,speech,connectors,agents,otel", platforms: "linux/amd64,linux/arm64"}
+          - {name: stubhost, extras: "", platforms: "linux/amd64,linux/arm64"}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Tags: <version>, <major>.<minor> and latest, the last two only for a final release (the action skips them for a prerelease tag).
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ env.OWNER }}/aiplane-${{ matrix.name }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          labels: |
+            org.aiplane.git-sha=${{ github.sha }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.name == 'stubhost' && 'deploy/stubhost' || '.' }}
+          file: ${{ matrix.name == 'stubhost' && 'deploy/stubhost/Dockerfile' || 'deploy/docker/Dockerfile' }}
+          build-args: ${{ matrix.extras != '' && format('EXTRAS={0}', matrix.extras) || '' }}
+          platforms: ${{ matrix.platforms }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # GitHub's cache is 10 GB per repository: the 2.4 GB parse image is left out of it.
+          cache-from: ${{ matrix.name != 'worker-parse' && format('type=gha,scope={0}', matrix.name) || '' }}
+          cache-to: ${{ matrix.name != 'worker-parse' && format('type=gha,mode=min,scope={0}', matrix.name) || '' }}
+
+  chart:
+    needs: images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+      - name: Package and push
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          helm package deploy/helm/aiplane --version "$version" --app-version "$version"
+          printf '%s' "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          helm push "aiplane-${version}.tgz" "oci://ghcr.io/${OWNER}/charts"
+
+  release:
+    needs: images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # creates the release; publishes nothing to a registry
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Build wheel and sdist
+        run: |
+          python -m pip install build
+          python -m build
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          notes="docs/RELEASE-${version}.md"
+          if [ -f "$notes" ]; then src=(--notes-file "$notes"); else src=(--generate-notes); fi
+          case "$version" in *-*) pre=(--prerelease) ;; *) pre=() ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --verify-tag "${src[@]}" "${pre[@]}"
+
+  verify:
+    needs: [images, chart, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - uses: azure/setup-helm@v5
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          printf '%s' "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+      - name: Every image tag exists with its platforms
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          tags=("$version")
+          case "$version" in *-*) ;; *) tags+=("${version%.*}" latest) ;; esac
+          bad=0
+          for name in retrieval-api job-api chat-api worker worker-parse bridge migrate stubhost; do
+            want="linux/amd64 linux/arm64"
+            [ "$name" = worker-parse ] && want="linux/amd64"   # see the images job
+            for tag in "${tags[@]}"; do
+              ref="ghcr.io/${OWNER}/aiplane-${name}:${tag}"
+              got=$(docker buildx imagetools inspect "$ref" --raw | jq -r '[.manifests[]?.platform | select(.os != "unknown") | "\(.os)/\(.architecture)"] | sort | join(" ")') || got=""
+              if [ "$got" != "$want" ]; then echo "FAIL $ref: platforms '$got', expected '$want'"; bad=1; else echo "ok   $ref ($got)"; fi
+            done
+          done
+          exit $bad
+      - name: The chart can be pulled
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          helm pull "oci://ghcr.io/${OWNER}/charts/aiplane" --version "$version"
