@@ -150,3 +150,22 @@ async def test_a_normal_answer_is_not_degraded_and_old_clients_can_ignore_the_fi
     from aiplane.agents.models import ChatAnswer
 
     assert ChatAnswer.model_validate({"text": "x", "route": "documents"}).degraded is False
+
+
+async def test_a_client_backed_retriever_carries_degraded_to_the_answer(cfg):
+    import httpx
+
+    from aiplane.retrieval.client import HttpRetriever
+
+    body = [passage(1).model_dump(mode="json")]
+
+    async def tokens(tenant_id, user_id):
+        return "tok"
+
+    def handler(request):
+        return httpx.Response(200, json=body, headers={"X-Aiplane-Degraded": "true"})
+
+    client = HttpRetriever("http://r", tokens, transport=httpx.MockTransport(handler))
+    rt, _, _ = make(cfg, llm=FakeLLM(responder(answer=ANSWER)), retriever=client)
+    ans = await rt.handle_turn(turn(persona_id="risk"), ALICE)
+    assert ans.degraded is True and ans.grounded
