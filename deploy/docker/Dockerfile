@@ -6,6 +6,9 @@
 FROM python:3.11-slim-bookworm AS build
 ARG EXTRAS
 ARG UV_VERSION=0.11.32
+# The build context has no .git, so the version comes from here (build.sh passes the git tag).
+ARG AIPLANE_VERSION=0.0.0+unknown
+ENV SETUPTOOLS_SCM_PRETEND_VERSION=${AIPLANE_VERSION}
 # Must list every `tokenizer:` in config/default.yaml (a test checks this). tiktoken fetches an
 # encoding on first use with no timeout, which stalls start-up when egress is restricted.
 ARG ENCODINGS=o200k_base

@@ -1,0 +1,7 @@
+aiplane
+Copyright 2026 Vyantra Labs
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+No third-party source code is vendored in this repository. Dependencies are
+installed from their own distributions and keep their own licenses.

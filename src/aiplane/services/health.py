@@ -10,9 +10,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any
 
+from .. import __version__ as VERSION
 from .compose import Resources
 
 if TYPE_CHECKING:
@@ -20,10 +20,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("aiplane.services.health")
 
-try:
-    VERSION = version("aiplane")
-except PackageNotFoundError:  # run from a source tree that was never installed
-    VERSION = "unknown"
 READY_TIMEOUT_S = 2.0
 _REASONS = {200: "OK", 404: "Not Found", 503: "Service Unavailable"}
 
