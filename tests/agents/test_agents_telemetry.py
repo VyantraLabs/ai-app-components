@@ -1,5 +1,6 @@
 """One `chat.turn` audit event per turn, ids and counts only; failed partials are counted without ids."""
 import pytest
+from conftest import FakeRetriever, passage
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from test_agents_runtime import ALICE, BOB, make, responder, sessions, turn
@@ -128,8 +129,6 @@ class Degraded(list):
 
 
 async def test_a_reranker_fallback_marks_the_answer_degraded_and_counts_it(cfg, reader):
-    from conftest import FakeRetriever, passage
-
     class R(FakeRetriever):
         async def search(self, request):
             return Degraded(await super().search(request))

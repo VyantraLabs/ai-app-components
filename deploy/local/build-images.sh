@@ -20,14 +20,25 @@ PY="${PY:-$REPO/.venv/bin/python}"
 node_has() {   # node_has <ref> prints the node's id for <ref>; exit 0 when that image is the one built on this host
   NODE_IMAGES=$(docker exec "$NODE" crictl images -o json) HOST_IMAGE=$(docker image inspect "$1") "$PY" -I -c '
 import json, os, sys
-ref = "docker.io/library/" + sys.argv[1]
+ref = sys.argv[1]
 host = json.loads(os.environ["HOST_IMAGE"])[0]
 built = {host["Id"], (host.get("Descriptor") or {}).get("digest")}
-for i in json.loads(os.environ["NODE_IMAGES"])["images"]:
-    if ref in i.get("repoTags", []):
-        print(i["id"])
-        sys.exit(0 if built & {i["id"], *(r.rsplit("@", 1)[-1] for r in i.get("repoDigests", []))} else 1)
-sys.exit(1)' "$1"
+images = json.loads(os.environ["NODE_IMAGES"])["images"]
+ids = lambda i: {i["id"], *(r.rsplit("@", 1)[-1] for r in i.get("repoDigests", []))}
+# containerd names a loaded image <ref>, docker.io/library/<ref> or localhost/<ref> depending on version and image store.
+tagged = [i for i in images if any(t == ref or t.endswith("/" + ref) for t in i.get("repoTags", []))]
+# some imports keep no tag at all: then the built image counts as loaded when its digest is on the node
+found = tagged or [i for i in images if built & ids(i)]
+if not found:
+    name = ref.split(":")[0].rsplit("/", 1)[-1]
+    print("node image list has no entry for " + ref + "; entries naming " + name + ":", file=sys.stderr)
+    for i in images:
+        if name in json.dumps(i):
+            print(json.dumps({k: i.get(k) for k in ("id", "repoTags", "repoDigests")}), file=sys.stderr)
+    sys.exit(1)
+pick = next((i for i in found if built & ids(i)), found[0])
+print(pick["id"])
+sys.exit(0 if built & ids(pick) else 1)' "$1"
 }
 load() {
   for ref in "$@"; do

@@ -143,8 +143,8 @@ def run_load(tmp_path, host, nodes):
     return subprocess.run(["bash", "-c", script], check=False, env=env, capture_output=True, text=True)
 
 
-def node_image(image_id, *repo_digests):
-    return {"id": image_id, "repoTags": ["docker.io/library/aiplane-worker:local"], "repoDigests": [f"x@{d}" for d in repo_digests]}
+def node_image(image_id, *repo_digests, tag="docker.io/library/aiplane-worker:local"):
+    return {"id": image_id, "repoTags": [tag] if tag else [], "repoDigests": [f"x@{d}" for d in repo_digests]}
 
 
 def test_load_accepts_the_node_id_as_config_or_manifest_digest(tmp_path):
@@ -167,3 +167,25 @@ def test_load_exits_4_when_still_stale_after_reload(tmp_path):
     stale = node_image("sha256:" + "c" * 64)
     res = run_load(tmp_path, {"Id": D1}, [[stale], [stale]])
     assert res.returncode == 4 and "not the image built" in res.stderr
+
+
+def test_load_accepts_every_way_the_node_may_name_the_image(tmp_path):
+    for tag in ("aiplane-worker:local", "localhost/aiplane-worker:local", "docker.io/library/aiplane-worker:local"):
+        res = run_load(tmp_path, {"Id": D1}, [[node_image(D1, tag=tag)]])
+        assert res.returncode == 0, (tag, res.stderr)
+    res = run_load(tmp_path, {"Id": D1}, [[node_image(D1, D2, tag=None)]])   # imported without a tag: found by digest
+    assert res.returncode == 0, res.stderr
+
+
+def test_load_removes_a_stale_image_whatever_its_name(tmp_path):
+    stale = "sha256:" + "c" * 64
+    res = run_load(tmp_path, {"Id": D1}, [[node_image(stale, tag="localhost/aiplane-worker:local")], [node_image(D1)]])
+    assert res.returncode == 0, res.stderr
+    assert "crictl rmi " + stale in (tmp_path / "rmi.log").read_text()
+
+
+def test_load_exits_4_and_shows_the_node_entries_when_the_image_is_not_listed(tmp_path):
+    other = {"id": D2, "repoTags": ["docker.io/library/aiplane-workerx:local"], "repoDigests": []}
+    res = run_load(tmp_path, {"Id": D1}, [[other]])
+    assert res.returncode == 4 and "does not list" in res.stderr
+    assert "no entry for aiplane-worker:local" in res.stderr and "aiplane-workerx" in res.stderr
