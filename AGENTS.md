@@ -35,7 +35,7 @@ One extra per component (`retrieval`, `ctxbuild`, `genflow`, `agents`, `realtime
 - Plan multi-file work first. Smallest change that meets the request; no speculative options.
 - Write the failing test first, then the code. Tests run offline against the in-memory adapters (`InMemoryChunkStore`, `InMemoryPrincipalResolver`, `FakeLLM`, `InMemoryTokenLimiter`, ...). A test that needs PostgreSQL, Temporal, Redis or a network is marked `integration` and skips when the service is absent.
 - Inspect the installed package (`python -c "import aiplane.x; help(...)"`) instead of guessing an API.
-- Do not commit, push, tag or delete unless the user asked. With Docker and compose, always pass the project name (`docker compose -p <name> ...`); never prune; touch only your own containers.
+- Do not commit, push, tag or delete unless the user asked. With Docker and compose, always pass an explicit project name (`docker compose -p aiplane ...` for this stack); never prune; touch only your own containers.
 
 ## How to verify
 
