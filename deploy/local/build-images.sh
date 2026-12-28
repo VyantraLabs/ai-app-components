@@ -14,7 +14,9 @@ NODE="$CLUSTER-worker"
 # Load, then prove the node's image under that name is the one just built. The node reports an image id that is the config digest or the
 # manifest digest depending on how it imported the image, and the host's .Id is likewise one or the other; so the built image counts as
 # loaded when any of its digests (.Id, containerd manifest .Descriptor.digest) is the node's id or one of its repoDigests (the same node
-# image list verify-images.sh resolves pods against). If the node kept an older image under the same tag, remove that one by its exact id
+# image list verify-images.sh resolves pods against). With the containerd image store (CI) the host's ids are index digests that never equal
+# the node's, so the image also counts as loaded when the node image's org.aiplane.git-sha label (crictl inspecti) equals the host image's.
+# If the node kept an older image under the same tag, remove that one by its exact id
 # (never a prune) and load again.
 PY="${PY:-$REPO/.venv/bin/python}"
 node_has() {   # node_has <ref> prints the node's id for <ref>; exit 0 when that image is the one built on this host
@@ -38,7 +40,20 @@ if not found:
     sys.exit(1)
 pick = next((i for i in found if built & ids(i)), found[0])
 print(pick["id"])
-sys.exit(0 if built & ids(pick) else 1)' "$1"
+if built & ids(pick):
+    sys.exit(0)
+import subprocess
+L = "org.aiplane.git-sha"
+hl = ((host.get("Config") or {}).get("Labels") or {}).get(L)
+try:
+    spec = json.loads(subprocess.run(["docker", "exec", sys.argv[2], "crictl", "inspecti", pick["id"]], capture_output=True, text=True, check=True).stdout)
+    nl = (((spec.get("info") or {}).get("imageSpec") or {}).get("config") or {}).get("Labels", {}).get(L)
+except Exception:
+    nl = None
+if hl and nl and hl == nl:
+    sys.exit(0)
+print("host image " + host["Id"] + " label " + str(hl) + "; node image " + pick["id"] + " label " + str(nl), file=sys.stderr)
+sys.exit(1)' "$1" "$NODE"
 }
 load() {
   for ref in "$@"; do

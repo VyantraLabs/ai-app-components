@@ -4,6 +4,8 @@
 # label that matches the tree (HEAD, or an older commit with no change under src/ pyproject.toml deploy/docker deploy/stubhost: what goes into an image; "-dirty" only while dirty).
 # The pod's imageID is the manifest digest or the config digest depending on how the node imported the image: the node's own image list
 # (crictl) resolves either to the config digest, which is what `docker image inspect` calls .Id.
+# With the containerd image store (CI) the host .Id is an index digest that never equals the node's: then the pod's node image counts as the
+# built one when its org.aiplane.git-sha label (crictl inspecti) equals the host image's label. Digest equality stays an accepting path.
 # Prints pod | image | built sha | imageID digest | OK/STALE. Escape hatch: AIPLANE_SKIP_IMAGE_CHECK=1 (loud warning).
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -24,6 +26,13 @@ for ns in $nss; do
       read -r id built <<<"$out" || true
       [ "$built" = "<no value>" ] && built=""
     else result=STALE; note=" (no build of $name on this host)"; fi
+    if [ "$result" = OK ] && [ "$id" != "$digest" ] && [ -n "$built" ] \
+       && [ "$built" = "$(docker exec "$CLUSTER-worker" crictl inspecti "$digest" 2>/dev/null | "$PY" -I -c '
+import json, sys
+try:
+    print(json.load(sys.stdin)["info"]["imageSpec"]["config"]["Labels"].get("org.aiplane.git-sha", ""))
+except Exception:
+    pass')" ]; then id=$digest; fi
     if [ "$result" = OK ] && [ "$id" != "$digest" ]; then result=STALE; note=" (pod runs a different image than the host build)"; fi
     if [ "$result" = OK ] && [ "${name##*:}" = local ]; then   # a pinned old tag (v0.2.0) has no label by design
       base=${built%-dirty}; dirty=""; [ "$base" != "$built" ] && dirty=1

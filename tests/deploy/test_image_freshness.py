@@ -32,13 +32,18 @@ def test_every_install_path_verifies_images():
             assert "hm install" not in path.read_text() and "hm upgrade" not in path.read_text(), path
 
 
-def run_verify(tmp_path, pods, host, env_extra=None, node=None):
+def inspecti(label):
+    return {"info": {"imageSpec": {"config": {"Labels": {"org.aiplane.git-sha": label} if label else {}}}}}
+
+
+def run_verify(tmp_path, pods, host, env_extra=None, node=None, node_label=None):
     """Runs verify-images.sh against a fake kubectl (canned pod list) and a fake docker (canned host images)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     (tmp_path / "pods.json").write_text(json.dumps(pods))
     (tmp_path / "host.json").write_text(json.dumps(host))
     (tmp_path / "node.json").write_text(json.dumps({"images": node or []}))
+    (tmp_path / "inspecti.json").write_text(json.dumps(inspecti(node_label)))
     kubectl = (
         "#!/bin/sh\n"
         'case "$*" in\n'
@@ -50,7 +55,7 @@ def run_verify(tmp_path, pods, host, env_extra=None, node=None):
     )
     docker = (
         "#!/bin/sh\n"
-        'case "$1" in exec) cat ' + f'{tmp_path}/node.json' + ';; *)\n'
+        'case "$1" in exec) case "$*" in *inspecti*) cat ' + f'{tmp_path}/inspecti.json' + ';; *) cat ' + f'{tmp_path}/node.json' + ';; esac;; *)\n'
         f'exec {os.sys.executable} -I -c \'import json,sys; h=json.load(open("{tmp_path}/host.json")).get(sys.argv[3]); '
         'sys.exit(1) if h is None else print(h[0], h[1])\' "$@";; esac\n'
     )
@@ -92,6 +97,15 @@ def test_manifest_digest_in_the_pod_resolves_through_the_node(tmp_path):
     assert run_verify(tmp_path, pods, {"aiplane-worker:local": [D1, head_label()]}, node=stale).returncode != 0
 
 
+def test_containerd_store_label_match_passes_and_label_mismatch_is_stale(tmp_path):
+    pods = {"items": [pod("w-1", "aiplane-worker:local", D2)]}   # host id is an index digest, node id differs
+    host = {"aiplane-worker:local": [D1, head_label()]}
+    res = run_verify(tmp_path, pods, host, node_label=head_label())
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert run_verify(tmp_path, pods, host, node_label="0" * 40).returncode != 0
+    assert run_verify(tmp_path, pods, host, node_label=None).returncode != 0
+
+
 def test_digest_mismatch_is_stale(tmp_path):
     pods = {"items": [pod("w-1", "aiplane-worker:local", D2)]}
     res = run_verify(tmp_path, pods, {"aiplane-worker:local": [D1, head_label()]})
@@ -118,18 +132,20 @@ def test_other_images_are_ignored_and_escape_hatch_warns(tmp_path):
     assert res.returncode == 0 and "WARNING" in res.stderr
 
 
-def run_load(tmp_path, host, nodes):
+def run_load(tmp_path, host, nodes, labels=None):
     """Runs build-images.sh's load() with a fake docker/kind/kubectl; `nodes` is the node image list before and after a crictl rmi."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     (tmp_path / "host.json").write_text(json.dumps([host]))
     for n, images in enumerate(nodes):
         (tmp_path / f"node{n}.json").write_text(json.dumps({"images": images}))
+    for n, label in enumerate(labels or []):
+        (tmp_path / f"inspecti{n}.json").write_text(json.dumps(inspecti(label)))
     (tmp_path / "state").write_text("0")
     docker = (
         "#!/bin/sh\n"
         f'case "$1" in image) cat {tmp_path}/host.json;;\n'
-        f'exec) case "$*" in *rmi*) echo "$*" >> {tmp_path}/rmi.log; echo 1 > {tmp_path}/state;; '
+        f'exec) case "$*" in *inspecti*) cat {tmp_path}/inspecti$(cat {tmp_path}/state).json;; *rmi*) echo "$*" >> {tmp_path}/rmi.log; echo 1 > {tmp_path}/state;; '
         f'*) cat {tmp_path}/node$(cat {tmp_path}/state).json;; esac;; esac\n'
     )
     kubectl = '#!/bin/sh\ncase "$*" in *get-contexts*|*current-context*) echo kind-aiplane-local;; esac\n'
@@ -189,3 +205,31 @@ def test_load_exits_4_and_shows_the_node_entries_when_the_image_is_not_listed(tm
     res = run_load(tmp_path, {"Id": D1}, [[other]])
     assert res.returncode == 4 and "does not list" in res.stderr
     assert "no entry for aiplane-worker:local" in res.stderr and "aiplane-workerx" in res.stderr
+
+
+def label_host(label):
+    return {"Id": D1, "Descriptor": {"digest": D1}, "Config": {"Labels": {"org.aiplane.git-sha": label}}}
+
+
+def test_load_accepts_equal_labels_when_the_ids_differ_containerd_store(tmp_path):
+    res = run_load(tmp_path, label_host("abc"), [[node_image("sha256:" + "c" * 64)]], ["abc"])
+    assert res.returncode == 0, res.stderr
+    assert not (tmp_path / "rmi.log").exists()
+    res = run_load(tmp_path, label_host("abc-dirty"), [[node_image("sha256:" + "c" * 64)]], ["abc-dirty"])
+    assert res.returncode == 0, res.stderr
+
+
+def test_load_removes_and_reloads_when_labels_differ_then_accepts_equal_labels(tmp_path):
+    stale = "sha256:" + "c" * 64
+    res = run_load(tmp_path, label_host("new"), [[node_image(stale)], [node_image("sha256:" + "d" * 64)]], ["old", "new"])
+    assert res.returncode == 0, res.stderr
+    assert "crictl rmi " + stale in (tmp_path / "rmi.log").read_text()
+
+
+def test_load_exits_4_with_label_diagnostics_when_still_stale(tmp_path):
+    stale = "sha256:" + "c" * 64
+    res = run_load(tmp_path, label_host("new"), [[node_image(stale)], [node_image(stale)]], ["old", "old"])
+    assert res.returncode == 4
+    assert "label new" in res.stderr and "label old" in res.stderr and stale in res.stderr
+    # no label on the node side: only the digest path can accept
+    assert run_load(tmp_path, label_host("new"), [[node_image(stale)], [node_image(stale)]], [None, None]).returncode == 4
