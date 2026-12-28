@@ -8,7 +8,7 @@ This is a best-effort project. There is no service-level agreement for acknowled
 
 ## Supported versions
 
-Only the latest minor release line receives security fixes (for example, 0.5.x once 0.5.0 is out). Upgrade to it before reporting, if you can.
+Only the latest minor release line receives security fixes (for example, 0.5.x once 0.5.1 is out). Upgrade to it before reporting, if you can.
 
 ## In scope
 

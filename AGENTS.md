@@ -13,7 +13,7 @@ For a coding agent that adds the Python package `aiplane` (or its Helm chart) to
 
 ## Install
 
-One extra per component (`retrieval`, `ctxbuild`, `genflow`, `agents`, `realtime`, `speech`, `connectors`); the table is in `docs/INTEGRATE.md`. `pip install -e ".[retrieval]"` from a checkout; `@v0.5.0` and `@main` git forms exist in INTEGRATE.md. The tag `v0.5.0` does not exist until release. There is no PyPI package.
+One extra per component (`retrieval`, `ctxbuild`, `genflow`, `agents`, `realtime`, `speech`, `connectors`); the table is in `docs/INTEGRATE.md`. `pip install -e ".[retrieval]"` from a checkout; `@v0.5.1` and `@main` git forms exist in INTEGRATE.md. The tag `v0.5.1` does not exist until release. There is no PyPI package.
 
 ## Fixed contracts: never change them
 

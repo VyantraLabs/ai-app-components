@@ -27,7 +27,7 @@ degraded (library): True
 degraded (HTTP): 200 true ['handbook']
 ```
 
-Next: [docs/INTEGRATE.md](docs/INTEGRATE.md) has one runnable snippet per component, a Helm install of one deployment shape, and the ports your application implements. Not yet published: the `v0.5.0` tag, its images and chart; until then install from a checkout or `main` (INTEGRATE.md, "Before v0.5.0 exists").
+Next: [docs/INTEGRATE.md](docs/INTEGRATE.md) has one runnable snippet per component, a Helm install of one deployment shape, and the ports your application implements. Not yet published: the `v0.5.1` tag, its images and chart; until then install from a checkout or `main` (INTEGRATE.md, "Before v0.5.1 exists").
 
 ## Status
 
@@ -38,7 +38,7 @@ Read this before relying on any component.
 - **Parsing certification has not run.** It needs a kernel with Landlock; the local Docker Desktop kernel has none. The Landlock layer was shown on an amd64 GitHub runner in the chart's parse pod (BACKLOG T63), and the seccomp layer on kind; the certification suite for parsing itself did not run (T112).
 - **Not run against anything real:** real models or gateways, identity providers, Microsoft 365, Google Workspace, S3, secret vaults, LiveKit, WhisperX, or any cloud cluster. Fakes and stubs stood in for each.
 - **Benchmarks: laptop scale only** (8 GB Docker VM, scaled-down corpora and connection counts). The jobs scenario results are invalid (stale image) and must not be quoted; the real-time scenario did not run; full-scale runs are deferred. See `bench/REPORT.md`. The numbers describe that setup, not product capacity.
-- **Releases:** the `v0.5.0` tag does not exist yet. Releasing publishes images and the chart to ghcr.io and a wheel and sdist to GitHub Releases (`.github/workflows/release.yml`); there is no PyPI package.
+- **Releases:** the `v0.5.1` tag does not exist yet. Releasing publishes images and the chart to ghcr.io and a wheel and sdist to GitHub Releases (`.github/workflows/release.yml`); there is no PyPI package.
 
 The item-by-item list is under "Verification status" at the end.
 

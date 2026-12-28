@@ -4,16 +4,16 @@ For an adopter who has not seen this repository. Four sections: (a) use componen
 
 Start with (d) if you want one working thing in ten minutes. Everything marked "ran" below was run offline, with in-memory adapters and a stub model (`FakeLLM`): no network, no real model, no real identity provider. The code is in `examples/integrate/` and is pasted here unchanged.
 
-## Before v0.5.0 exists
+## Before v0.5.1 exists
 
-The release workflow publishes on a `v*.*.*` tag. Until `v0.5.0` is tagged, none of the `@v0.5.0` commands, the `ghcr.io` images or the `oci://` chart below exist, and they have never been run. Use one of these instead; every other command in this file works with them:
+The release workflow publishes on a `v*.*.*` tag. Until `v0.5.1` is tagged, none of the `@v0.5.1` commands, the `ghcr.io` images or the `oci://` chart below exist, and they have never been run. Use one of these instead; every other command in this file works with them:
 
 | You have | Install form |
 | --- | --- |
 | a checkout | `pip install -e ".[retrieval]"` from the repository root (this is what the examples were run with) |
 | a path, no checkout of your own | `pip install "aiplane[retrieval] @ file:///absolute/path/to/checkout"` |
 | the main branch on GitHub | `pip install "aiplane[retrieval] @ git+https://github.com/VyantraLabs/ai-app-components@main"` (not run: needs network and access to the repository) |
-| v0.5.0 (after release) | `pip install "aiplane[retrieval] @ git+https://github.com/VyantraLabs/ai-app-components@v0.5.0"` or the wheel on the GitHub Release (not run) |
+| v0.5.1 (after release) | `pip install "aiplane[retrieval] @ git+https://github.com/VyantraLabs/ai-app-components@v0.5.1"` or the wheel on the GitHub Release (not run) |
 
 There is no PyPI package. For images and the chart, build locally (`deploy/local/build-images.sh`, `deploy/helm/aiplane`) until the tag exists; see (b).
 
@@ -384,7 +384,7 @@ The chart installs only the components a "shape" names (`docs/SHAPES.md`). This 
 
 ### What is verified
 
-- Verified: the chart, with this values file, renders and lints (`helm lint`, `helm template`) from a package built from the repository (`helm package --version 0.5.0`). The render holds one Deployment (`aiplane-retrieval-api`), one migrate Job, one Service, one HorizontalPodAutoscaler and three NetworkPolicies, and no other component. Images resolve to `ghcr.io/vyantralabs/aiplane-<name>:<tag>`, where the tag is the chart `appVersion`: `0.5.0` in the packaged chart, but `0.1.0` when you render the `deploy/helm/aiplane` directory (the `appVersion` in its `Chart.yaml`). Neither tag is published before the release, so pass `--set image.tag=` as shown below.
+- Verified: the chart, with this values file, renders and lints (`helm lint`, `helm template`) from a package built from the repository (`helm package --version 0.5.1`). The render holds one Deployment (`aiplane-retrieval-api`), one migrate Job, one Service, one HorizontalPodAutoscaler and three NetworkPolicies, and no other component. Images resolve to `ghcr.io/vyantralabs/aiplane-<name>:<tag>`, where the tag is the chart `appVersion`: `0.5.1` in the packaged chart, but `0.1.0` when you render the `deploy/helm/aiplane` directory (the `appVersion` in its `Chart.yaml`). Neither tag is published before the release, so pass `--set image.tag=` as shown below.
 - Verified on a local kind cluster (arm64, Calico), with a stub host, stub model and stub identity, by the maintainers: all seven shapes installed from the repository chart with local images and passed their smoke scripts (`docs/SHAPES.md`, `deploy/local/README.md`). Reports: `docs/certification/`.
 - Not verified: `helm pull` or `helm install` from `oci://ghcr.io/vyantralabs/charts` (not published until the tag exists), the published images, any cloud cluster, a real model gateway, a real host.
 
@@ -446,8 +446,8 @@ network:                                       # default-deny; say who may call 
 The platform config (model names, tiers, artifact types) is required and is not inside the chart. Take it from the same tag and edit the model names:
 
 ```bash
-curl -fsSLo platform.yaml https://raw.githubusercontent.com/VyantraLabs/ai-app-components/v0.5.0/config/default.yaml
-helm install aiplane oci://ghcr.io/vyantralabs/charts/aiplane --version 0.5.0 \
+curl -fsSLo platform.yaml https://raw.githubusercontent.com/VyantraLabs/ai-app-components/v0.5.1/config/default.yaml
+helm install aiplane oci://ghcr.io/vyantralabs/charts/aiplane --version 0.5.1 \
   -n aiplane --create-namespace \
   -f examples/integrate/values-shape-a.yaml \
   --set-file files.platformConfig=platform.yaml --wait
@@ -458,10 +458,10 @@ Neither command has been run: the tag and the OCI chart do not exist yet (the `c
 ```bash
 helm template aiplane deploy/helm/aiplane -n aiplane \
   -f examples/integrate/values-shape-a.yaml \
-  --set-file files.platformConfig=config/default.yaml --set image.tag=0.5.0
+  --set-file files.platformConfig=config/default.yaml --set image.tag=0.5.1
 ```
 
-`--set image.tag=0.5.0` only makes the render match the release; for a real install use the tag of your own build (`local` for `deploy/local/build-images.sh`). Replace `template` by `install ... --create-namespace --wait` for a real install; the images then come from `image.repository` (default `ghcr.io/vyantralabs`) or your own build and `--set image.tag=...`.
+`--set image.tag=0.5.1` only makes the render match the release; for a real install use the tag of your own build (`local` for `deploy/local/build-images.sh`). Replace `template` by `install ... --create-namespace --wait` for a real install; the images then come from `image.repository` (default `ghcr.io/vyantralabs`) or your own build and `--set image.tag=...`.
 
 Published artifacts (from `.github/workflows/release.yml`): eight images `ghcr.io/vyantralabs/aiplane-{retrieval-api,job-api,chat-api,worker,worker-parse,bridge,migrate,stubhost}` (`worker-parse` is amd64 only), the chart `oci://ghcr.io/vyantralabs/charts/aiplane`, and a wheel and sdist on the GitHub Release. `stubhost` is a stand-in host for dev clusters, never for production.
 

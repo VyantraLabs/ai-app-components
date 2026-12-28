@@ -4,7 +4,11 @@ All notable changes are listed here, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-28
+## [0.5.1] - 2026-12-28
+
+- Fix: the image build copies `README.md`, `LICENSE` and `NOTICE`, which `pyproject.toml` names. The v0.5.0 tag built only the stubhost image; its release workflow failed. v0.5.0 has no images, chart or release: use 0.5.1.
+
+## [0.5.0] - 2026-12-28 (tag exists, release failed)
 
 - License (Apache-2.0), `NOTICE`, `SECURITY.md`.
 - Version from the git tag (`aiplane --version`, `version` in `/healthz`).

@@ -15,7 +15,7 @@ ARG ENCODINGS=o200k_base
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
 WORKDIR /src
 RUN pip install "uv==${UV_VERSION}" && uv venv /opt/venv
-COPY pyproject.toml ./
+COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src ./src
 # Non-editable install: the final stage gets site-packages only, not the source tree.
 # CPU torch: docling (parsing) pulls torch, whose PyPI Linux wheel adds gigabytes of CUDA

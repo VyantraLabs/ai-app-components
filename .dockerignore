@@ -1,6 +1,9 @@
-# The build context needs only pyproject.toml and src/.
+# The build context needs pyproject.toml, src/ and the files pyproject.toml names (readme, license).
 *
 !pyproject.toml
+!README.md
+!LICENSE
+!NOTICE
 !src/
 **/__pycache__
 **/*.pyc
