@@ -65,7 +65,9 @@ jobs:
         with:
           context: ${{ matrix.name == 'stubhost' && 'deploy/stubhost' || '.' }}
           file: ${{ matrix.name == 'stubhost' && 'deploy/stubhost/Dockerfile' || 'deploy/docker/Dockerfile' }}
-          build-args: ${{ matrix.extras != '' && format('EXTRAS={0}', matrix.extras) || '' }}
+          build-args: |
+            AIPLANE_VERSION=${{ steps.meta.outputs.version }}
+            ${{ matrix.extras != '' && format('EXTRAS={0}', matrix.extras) || '' }}
           platforms: ${{ matrix.platforms }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
