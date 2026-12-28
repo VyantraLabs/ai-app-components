@@ -384,7 +384,7 @@ The chart installs only the components a "shape" names (`docs/SHAPES.md`). This 
 
 ### What is verified
 
-- Verified: the chart, with this values file, renders and lints (`helm lint`, `helm template`) from a package built from the repository (`helm package --version 0.5.0`). The render holds one Deployment (`aiplane-retrieval-api`), one migrate Job, one Service, one HorizontalPodAutoscaler and three NetworkPolicies, and no other component. Images resolve to `ghcr.io/vyantralabs/aiplane-<name>:0.5.0` (the tag is the chart `appVersion`).
+- Verified: the chart, with this values file, renders and lints (`helm lint`, `helm template`) from a package built from the repository (`helm package --version 0.5.0`). The render holds one Deployment (`aiplane-retrieval-api`), one migrate Job, one Service, one HorizontalPodAutoscaler and three NetworkPolicies, and no other component. Images resolve to `ghcr.io/vyantralabs/aiplane-<name>:<tag>`, where the tag is the chart `appVersion`: `0.5.0` in the packaged chart, but `0.1.0` when you render the `deploy/helm/aiplane` directory (the `appVersion` in its `Chart.yaml`). Neither tag is published before the release, so pass `--set image.tag=` as shown below.
 - Verified on a local kind cluster (arm64, Calico), with a stub host, stub model and stub identity, by the maintainers: all seven shapes installed from the repository chart with local images and passed their smoke scripts (`docs/SHAPES.md`, `deploy/local/README.md`). Reports: `docs/certification/`.
 - Not verified: `helm pull` or `helm install` from `oci://ghcr.io/vyantralabs/charts` (not published until the tag exists), the published images, any cloud cluster, a real model gateway, a real host.
 
@@ -458,10 +458,10 @@ Neither command has been run: the tag and the OCI chart do not exist yet (the `c
 ```bash
 helm template aiplane deploy/helm/aiplane -n aiplane \
   -f examples/integrate/values-shape-a.yaml \
-  --set-file files.platformConfig=config/default.yaml
+  --set-file files.platformConfig=config/default.yaml --set image.tag=0.5.0
 ```
 
-Replace `template` by `install ... --create-namespace --wait` for a real install; the images then come from `image.repository` (default `ghcr.io/vyantralabs`) or your own build and `--set image.tag=...`.
+`--set image.tag=0.5.0` only makes the render match the release; for a real install use the tag of your own build (`local` for `deploy/local/build-images.sh`). Replace `template` by `install ... --create-namespace --wait` for a real install; the images then come from `image.repository` (default `ghcr.io/vyantralabs`) or your own build and `--set image.tag=...`.
 
 Published artifacts (from `.github/workflows/release.yml`): eight images `ghcr.io/vyantralabs/aiplane-{retrieval-api,job-api,chat-api,worker,worker-parse,bridge,migrate,stubhost}` (`worker-parse` is amd64 only), the chart `oci://ghcr.io/vyantralabs/charts/aiplane`, and a wheel and sdist on the GitHub Release. `stubhost` is a stand-in host for dev clusters, never for production.
 
@@ -726,6 +726,6 @@ degraded (library): True
 degraded (HTTP): 200 true ['handbook']
 ```
 
-Reading the output: alice holds `group:finance` and sees the handbook and the salaries document; bob sees the handbook; gil is in another tenant and sees only his own; the `__nobody__` document reaches no one; a failing reranker gives `degraded` true in the library and the header over HTTP. The log lines "reranker failed, using fused order" go to stderr and are expected there.
+Reading the output: alice holds `group:finance` and sees the handbook and the salaries document; bob sees the handbook; gil is in another tenant and sees only his own; the `__nobody__` document reaches no one; a failing reranker gives `degraded` true in the library and the header over HTTP. The log line "reranker failed, using fused order" and a traceback of the deliberate `RuntimeError` go to stderr and are expected there; on macOS a "parsing runs without a sandbox" notice also appears.
 
 Next steps, in order: swap `InMemoryChunkStore` for `PostgresChunkStore` (needs PostgreSQL with pgvector; not run for this document); put the API in front with `create_app(service, token_verifier)` or deploy shape A (section (b)); implement the HTTP ports against your application; ingest real documents through your own parse path or through shape F. What is and is not proven: `README.md`, "Status".
