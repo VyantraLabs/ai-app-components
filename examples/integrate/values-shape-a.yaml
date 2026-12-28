@@ -1,0 +1,29 @@
+# Shape A (retrieval only) for a real cluster, as one values file for the published chart.
+# Replace every peer and URL below with your own. Nothing here is a credential: Secrets are created by hand.
+migrate: {enabled: true, embeddingDim: 1536}   # embeddingDim must match the embedding model behind your gateway
+config:
+  gatewayUrl: http://gateway.ai.svc:8080       # OpenAI-compatible: /v1/embeddings (and /v1/chat/completions for chat)
+components:                                    # a shape turns on only what it needs
+  retrieval-api: {enabled: true, replicas: 2}
+  job-api: {enabled: false}
+  chat-api: {enabled: false}
+  worker-interactive: {enabled: false}
+  worker-bulk: {enabled: false}
+  worker-ingest: {enabled: false}
+  worker-parse: {enabled: false}
+  bridge: {enabled: false}
+files:
+  hostPorts: |
+    token_verifier:     {adapter: http, base_url: "http://host-api.host.svc:8080/ai/auth",
+                         auth_header: ["Authorization", {secret_ref: host-api/token}]}
+    principal_resolver: {adapter: http, base_url: "http://host-api.host.svc:8080/ai"}
+    document_source:    {adapter: http, base_url: "http://host-api.host.svc:8080/ai"}
+    result_sink:        {adapter: http, base_url: "http://host-api.host.svc:8080/ai"}
+    notification_sink:  {adapter: http, base_url: "http://host-api.host.svc:8080/ai"}
+network:                                       # default-deny; say who may call the API and where it may go
+  apiIngressFrom:
+    - {namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: host}}}
+  egress:
+    postgres: {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]}
+    gateway:  {port: 8080, to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ai}}}]}
+    hostApi:  {port: 8080, to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: host}}}]}
