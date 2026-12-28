@@ -30,7 +30,8 @@ Extra: one summary call, only when the unsummarised conversation exceeds `recent
   `grounded=False`. Only grounded answers are cached.
   The score threshold lives only in retrieval (`AIPLANE_MIN_RERANK_SCORE`, reranker scores only; a failing reranker is not thresholded).
   When the evidence came from a reranker fallback the answer has `degraded=true` (default false; also in the streamed
-  `chat.message` answer), `aiplane.agents.degraded_answers` is counted, and the answer is not cached.
+  `chat.message` answer), `aiplane.agents.degraded_answers` is counted, and the answer is not cached. Over HTTP the flag rides the `X-Aiplane-Degraded: true` response header of
+  `POST /v1/search` (body unchanged); `HttpRetriever` reads it, so remote retrievers report it too.
 - external: tools from `ToolProvider.tools(identity)`, filtered by persona `allowed_tools` (no persona: all tools the
   provider returns), run in parallel, each under `asyncio.wait_for(tool.timeout_s)`. Failures are listed in
   `tool_errors`; results become evidence with `external_source` set.

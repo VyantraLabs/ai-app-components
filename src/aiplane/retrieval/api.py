@@ -5,7 +5,7 @@ Tenant and user always come from the verified bearer token, never from the reque
 """
 from __future__ import annotations
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
@@ -35,7 +35,9 @@ def create_app(service: RetrievalService, token_verifier: TokenVerifier) -> Fast
         return await verified_identity(token_verifier, creds.credentials)
 
     @app.post("/v1/search", response_model=list[Passage])
-    async def search(body: SearchBody, who: Identity = Depends(identity)) -> list[Passage]:  # noqa: B008
+    async def search(
+        body: SearchBody, response: Response, who: Identity = Depends(identity)  # noqa: B008
+    ) -> list[Passage]:
         request = SearchRequest(
             tenant_id=who.tenant_id, user_id=who.user_id, query=body.query, scope=body.scope, k=body.k
         )
@@ -51,6 +53,8 @@ def create_app(service: RetrievalService, token_verifier: TokenVerifier) -> Fast
             raise
         telemetry.audit("retrieval.search", tenant_id=who.tenant_id, user_id=who.user_id,
                         attributes={"result_count": len(passages), "empty": not passages, "k": body.k})
+        if getattr(passages, "degraded", False):  # additive: the body stays a bare list for old clients
+            response.headers["X-Aiplane-Degraded"] = "true"
         return passages
 
     @app.get("/v1/documents/{doc_id}/outline")

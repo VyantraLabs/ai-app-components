@@ -227,3 +227,47 @@ async def test_an_audience_request_is_refused_before_anything_is_sent(harness):
     with pytest.raises(ValueError, match="audience"):
         await harness.retriever().search(request)
     assert harness.provider_calls == []
+
+
+def _bad_reranker():
+    from aiplane.retrieval.rerank import HttpReranker
+
+    return HttpReranker("http://rerank", transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+
+
+async def _ingested(reranker=None) -> Harness:
+    h = Harness()
+    if reranker:
+        h.service._reranker = reranker
+    await h.service.ingest(blob(PACK, acl_principals=["g:a"]))
+    return h
+
+
+async def _post(h: Harness) -> httpx.Response:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=h.app), base_url="http://r") as c:
+        return await c.post("/v1/search", json={"query": "revenue growth"}, headers={"Authorization": "Bearer tok-ann"})
+
+
+async def test_server_sets_the_degraded_header_only_on_rerank_fallback(harness):
+    ok = await _post(harness)
+    assert isinstance(ok.json(), list) and "x-aiplane-degraded" not in ok.headers  # body stays a bare list
+    bad = await _post(await _ingested(_bad_reranker()))
+    assert bad.headers["x-aiplane-degraded"] == "true" and isinstance(bad.json(), list) and bad.json()
+
+
+async def test_client_round_trips_the_degraded_flag():
+    h = await _ingested(_bad_reranker())
+    got = await h.retriever().search(search_request())
+    assert got and got.degraded is True
+
+
+async def test_normal_search_is_not_degraded_through_the_client(harness):
+    got = await harness.retriever().search(search_request())
+    assert got and got.degraded is False
+
+
+async def test_old_server_without_the_header_reads_as_not_degraded(harness):
+    body = [p.model_dump(mode="json") for p in await harness.service.search(search_request())]
+    old = httpx.MockTransport(lambda r: httpx.Response(200, json=body))
+    got = await harness.retriever(old).search(search_request())
+    assert got and got.degraded is False

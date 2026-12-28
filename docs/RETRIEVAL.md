@@ -16,7 +16,7 @@ store = InMemoryChunkStore()            # or PostgresChunkStore(conninfo); await
 svc = RetrievalService(store, CachedEmbedder(llm, "embed-model"), principal_resolver)
 await svc.ingest(blob)                  # or: tree, outline = await svc.parse_and_outline(blob); await svc.index_tree(tree, ...)
 passages = await svc.search(SearchRequest(tenant_id=..., user_id=..., query=..., k=8))
-app = create_app(svc, token_verifier)   # POST /v1/search, GET /v1/documents/{id}/outline (health routes come from the service layer)
+app = create_app(svc, token_verifier)   # POST /v1/search, GET /v1/documents/{id}/outline (health routes come from the service layer; a reranker fallback adds the response header `X-Aiplane-Degraded: true`)
 ```
 
 Detecting a structure that already exists in a document is application logic: it sits in a domain pack behind genflow's `StructureExtractor` port (the meetings pack's detector is `aiplane_packs/meetings/agenda.py`). `outline(tree)` returns the section outline.

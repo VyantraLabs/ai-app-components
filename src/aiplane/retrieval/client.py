@@ -14,6 +14,8 @@ from pydantic import TypeAdapter, ValidationError
 from aiplane.core.access import AudienceUnsupported
 from aiplane.core.models import Passage, SearchRequest
 
+from .service import Passages
+
 TokenProvider = Callable[[str, str], Awaitable[str]]
 
 _PASSAGES = TypeAdapter(list[Passage])
@@ -42,7 +44,7 @@ class HttpRetriever:
     async def aclose(self) -> None:
         await self._http.aclose()
 
-    async def search(self, request: SearchRequest) -> list[Passage]:
+    async def search(self, request: SearchRequest) -> Passages:
         if request.audience is not None:
             # the API searches as the token's user and takes no audience from a caller
             raise AudienceUnsupported("an audience search cannot go through the retrieval API")
@@ -67,14 +69,15 @@ class HttpRetriever:
         return None if response.status_code == 429 or response.status_code >= 500 else response
 
     @staticmethod
-    def _passages(response: httpx.Response) -> list[Passage]:
+    def _passages(response: httpx.Response) -> Passages:
         status = response.status_code
         if status in (401, 403):
             raise PermissionError(f"retrieval API refused the token (HTTP {status})")
         if not 200 <= status < 300:
             raise ValueError(f"retrieval API rejected the request (HTTP {status})")
         try:
-            return _PASSAGES.validate_json(response.content)
+            items = _PASSAGES.validate_json(response.content)
+            return Passages(items, response.headers.get("X-Aiplane-Degraded", "").lower() == "true")
         except ValidationError:
             # pydantic's message quotes the offending input, which here is tenant document text.
             raise ValueError("retrieval API returned an unexpected body") from None
