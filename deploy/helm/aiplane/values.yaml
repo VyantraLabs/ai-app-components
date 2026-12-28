@@ -4,7 +4,7 @@
 #   --set image.repository=... --set-file files.platformConfig=config/default.yaml
 
 image:
-  repository: ""          # prefix, e.g. registry.example.com/aiplane ; images are <repository>/aiplane-<name>
+  repository: ghcr.io/vyantralabs   # prefix; images are <repository>/aiplane-<name>, published by .github/workflows/release.yml. A mirror: registry.example.com/aiplane
   tag: ""                 # defaults to the chart appVersion; ignored for an image that has a digest
   # Digest per image name, e.g. {aiplane-job-api: "sha256:<64 hex>"}. With a digest the pod runs
   # <repository>/<image>@<digest>. components.<name>.digest and migrate.digest override it.
