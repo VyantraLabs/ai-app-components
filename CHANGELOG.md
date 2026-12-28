@@ -4,15 +4,14 @@ All notable changes are listed here, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
-## [0.5.0] - unreleased
-
-Stub; to be completed at release.
+## [0.5.0] - 2026-12-28
 
 - License (Apache-2.0), `NOTICE`, `SECURITY.md`.
 - Version from the git tag (`aiplane --version`, `version` in `/healthz`).
 - Release workflow.
 - Integration docs.
-- `degraded` flag carried by the HTTP retriever.
+- `degraded` flag carried by the HTTP retriever (`X-Aiplane-Degraded` response header, additive).
+- Release workflow publishes eight images (worker-parse amd64 only), the chart (OCI) and the wheel/sdist; first run is this tag.
 
 ## [0.4.1] - 2026-12-28
 
