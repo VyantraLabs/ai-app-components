@@ -1,6 +1,9 @@
 name: release
 
-# Runs only on a version tag. It publishes: images and chart to ghcr.io, a GitHub Release with the wheel and sdist. No PyPI.
+# Runs only on a version tag. It publishes: images and chart to ghcr.io, a GitHub Release with the wheel, sdist, one SPDX SBOM per image and
+# SHA256SUMS. No PyPI. Images and chart are signed keyless with cosign (Sigstore, the job's OIDC token; the public Rekor log records the
+# repository and workflow identity even for a private repository). Each image carries a cosign SBOM attestation and BuildKit SLSA provenance.
+# GitHub artifact attestations are skipped while the repository is private (not available on the Free plan) and produced once it is public.
 # It re-runs no tests: ci.yml and certify.yml already run on the same tag and are the gate; check them before relying on a release.
 # The package version comes from the tag (hatch-vcs / setuptools-scm), hence fetch-depth: 0.
 on:
@@ -28,6 +31,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write       # keyless cosign signing and the provenance attestation
+      attestations: write   # actions/attest-build-provenance (public repositories only)
     strategy:
       fail-fast: false
       matrix:
@@ -41,19 +46,19 @@ jobs:
           - {name: migrate, extras: "retrieval,genflow,speech,connectors,agents,otel", platforms: "linux/amd64,linux/arm64"}
           - {name: stubhost, extras: "", platforms: "linux/amd64,linux/arm64"}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: docker/setup-qemu-action@v4
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       # Tags: <version>, <major>.<minor> and latest, the last two only for a final release (the action skips them for a prerelease tag).
       - id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ env.OWNER }}/aiplane-${{ matrix.name }}
           tags: |
@@ -61,7 +66,9 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
           labels: |
             org.aiplane.git-sha=${{ github.sha }}
-      - uses: docker/build-push-action@v7
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.name == 'stubhost' && 'deploy/stubhost' || '.' }}
           file: ${{ matrix.name == 'stubhost' && 'deploy/stubhost/Dockerfile' || 'deploy/docker/Dockerfile' }}
@@ -70,11 +77,44 @@ jobs:
             ${{ matrix.extras != '' && format('EXTRAS={0}', matrix.extras) || '' }}
           platforms: ${{ matrix.platforms }}
           push: true
+          provenance: mode=max   # in-toto SLSA provenance as an attestation manifest in the image index
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # GitHub's cache is 10 GB per repository: the 2.4 GB parse image is left out of it.
           cache-from: ${{ matrix.name != 'worker-parse' && format('type=gha,scope={0}', matrix.name) || '' }}
           cache-to: ${{ matrix.name != 'worker-parse' && format('type=gha,mode=min,scope={0}', matrix.name) || '' }}
+      # Sign the manifest-list digest: every pushed tag resolves to it.
+      - name: Sign the image
+        env:
+          REF: ghcr.io/${{ env.OWNER }}/aiplane-${{ matrix.name }}@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$REF"
+      # syft reads the amd64 image of the index; the SBOM does not cover arm64.
+      - name: SBOM (SPDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ghcr.io/${{ env.OWNER }}/aiplane-${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          format: spdx-json
+          output-file: aiplane-${{ matrix.name }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Attach the SBOM to the image as an attestation
+        env:
+          REF: ghcr.io/${{ env.OWNER }}/aiplane-${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          SBOM_FILE: aiplane-${{ matrix.name }}.spdx.json
+        run: cosign attest --yes --type spdxjson --predicate "$SBOM_FILE" "$REF"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ matrix.name }}
+          path: aiplane-${{ matrix.name }}.spdx.json
+          if-no-files-found: error
+      - name: GitHub build provenance attestation
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ env.OWNER }}/aiplane-${{ matrix.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
 
   chart:
     needs: images
@@ -82,9 +122,16 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write   # keyless cosign signing
     steps:
-      - uses: actions/checkout@v7
-      - uses: azure/setup-helm@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}   # cosign reads the docker credentials; helm keeps its own
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: Package and push
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -93,33 +140,63 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           helm package deploy/helm/aiplane --version "$version" --app-version "$version"
           printf '%s' "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
-          helm push "aiplane-${version}.tgz" "oci://ghcr.io/${OWNER}/charts"
+          out=$(helm push "aiplane-${version}.tgz" "oci://ghcr.io/${OWNER}/charts")
+          echo "$out"
+          digest=$(printf '%s\n' "$out" | sed -n 's/^Digest: //p')
+          case "$digest" in sha256:????????????????????????????????????????????????????????????????) ;; *) echo "no chart digest in the helm push output"; exit 1 ;; esac
+          cosign sign --yes "ghcr.io/${OWNER}/charts/aiplane@${digest}"
 
-  release:
-    needs: images
+  # Builds and attests the wheel and sdist; kept apart from `release` so that job holds contents: write and nothing else.
+  dist:
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # creates the release; publishes nothing to a registry
+      contents: read
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
       - name: Build wheel and sdist
         run: |
           python -m pip install build
           python -m build
+      - name: GitHub build provenance attestation
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+          create-storage-record: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: [images, dist]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # creates the release; publishes nothing to a registry
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: assets
+          merge-multiple: true   # dist/* and the eight SBOMs side by side
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           version="${GITHUB_REF_NAME#v}"
+          (cd assets && sha256sum -- * > SHA256SUMS)
           notes="docs/releases/RELEASE-${version}.md"
           if [ -f "$notes" ]; then src=(--notes-file "$notes"); else src=(--generate-notes); fi
           case "$version" in *-*) pre=(--prerelease) ;; *) pre=() ;; esac
-          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --verify-tag "${src[@]}" "${pre[@]}"
+          gh release create "$GITHUB_REF_NAME" assets/* --title "$GITHUB_REF_NAME" --verify-tag "${src[@]}" "${pre[@]}"
 
   verify:
     needs: [images, chart, release]
@@ -128,8 +205,9 @@ jobs:
       contents: read
       packages: read
     steps:
-      - uses: docker/setup-buildx-action@v4
-      - uses: azure/setup-helm@v5
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Log in to ghcr.io
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -157,3 +235,40 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           helm pull "oci://ghcr.io/${OWNER}/charts/aiplane" --version "$version"
+      # Signatures must come from this repository's release workflow at this tag; any failure fails the job.
+      - name: Every image tag is one signed digest with an SBOM attestation
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          tags=("$version")
+          case "$version" in *-*) ;; *) tags+=("${version%.*}" latest) ;; esac
+          identity="^https://github\.com/${GITHUB_REPOSITORY//./\\.}/\.github/workflows/release\.yml@refs/tags/${GITHUB_REF_NAME//./\\.}$"
+          issuer=https://token.actions.githubusercontent.com
+          bad=0
+          for name in retrieval-api job-api chat-api worker worker-parse bridge migrate stubhost; do
+            first=""
+            for tag in "${tags[@]}"; do
+              image="ghcr.io/${OWNER}/aiplane-${name}"
+              digest=$(docker buildx imagetools inspect "${image}:${tag}" --format '{{.Manifest.Digest}}') || digest=""
+              [ -n "$first" ] || first="$digest"
+              if [ -z "$digest" ] || [ "$digest" != "$first" ]; then echo "FAIL ${image}:${tag}: digest '$digest' differs from '$first'"; bad=1; continue; fi
+              if cosign verify --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" "${image}@${digest}" >/dev/null; then
+                echo "ok   signature ${image}:${tag}@${digest}"
+              else echo "FAIL signature ${image}:${tag}@${digest}"; bad=1; fi
+            done
+            if [ -n "$first" ] && cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" "${image}@${first}" >/dev/null; then
+              echo "ok   sbom ${image}@${first}"
+            else echo "FAIL sbom ${image}"; bad=1; fi
+          done
+          exit $bad
+      - name: The chart is signed
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          identity="^https://github\.com/${GITHUB_REPOSITORY//./\\.}/\.github/workflows/release\.yml@refs/tags/${GITHUB_REF_NAME//./\\.}$"
+          cosign verify --certificate-identity-regexp "$identity" --certificate-oidc-issuer https://token.actions.githubusercontent.com "ghcr.io/${OWNER}/charts/aiplane:${version}" >/dev/null
+      - name: The release has its assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          assets=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')
+          echo "$assets"
+          [ "$(grep -c '\.spdx\.json$' <<<"$assets")" -eq 8 ] && grep -qx SHA256SUMS <<<"$assets" && grep -q '\.whl$' <<<"$assets" && grep -q '\.tar\.gz$' <<<"$assets"

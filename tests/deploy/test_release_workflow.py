@@ -1,4 +1,5 @@
 """The release workflow (.github/workflows/release.yml) publishes on a version tag only: shape checks, since Actions cannot run here."""
+import re
 from pathlib import Path
 
 import yaml
@@ -41,3 +42,58 @@ def test_chart_and_verify_steps():
     assert "helm push" in TEXT and "--app-version" in TEXT and "helm pull" in TEXT
     assert "imagetools inspect" in TEXT
     assert set(JOBS["verify"]["needs"]) == {"images", "chart", "release"}
+
+
+def _steps(job):
+    return JOBS[job]["steps"]
+
+
+def test_every_action_is_pinned_by_full_sha_with_version_comment():
+    uses = re.findall(r"^\s*(?:-\s*)?uses:\s*(\S+)(.*)$", TEXT, re.MULTILINE)
+    assert len(uses) >= 20
+    for ref, rest in uses:
+        assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref), ref
+        assert re.search(r"#\s*v\d+\.\d+\.\d+", rest), ref
+    assert sum(1 for j in JOBS.values() for s in j["steps"] if "uses" in s) == len(uses)
+
+
+def test_id_token_only_on_signing_jobs():
+    with_token = {n for n, j in JOBS.items() if j.get("permissions", {}).get("id-token") == "write"}
+    assert with_token == {"images", "chart", "dist"}
+    assert JOBS["release"]["permissions"] == {"contents": "write"}
+
+
+def test_images_and_chart_are_signed_by_digest():
+    sign = [s for s in _steps("images") if "cosign sign --yes" in s.get("run", "")]
+    assert len(sign) == 1 and "steps.build.outputs.digest" in sign[0]["env"]["REF"]
+    assert "aiplane-${{ matrix.name }}" in sign[0]["env"]["REF"]   # the matrix covers all eight images
+    chart = "\n".join(s.get("run", "") for s in _steps("chart"))
+    assert re.search(r"cosign sign --yes .*charts/aiplane@\$\{digest\}", chart)
+    assert "Digest: " in chart
+
+
+def test_sbom_and_provenance_present():
+    build = next(s for s in _steps("images") if s.get("id") == "build")
+    assert build["with"]["provenance"].startswith("mode=max")
+    sbom = next(s for s in _steps("images") if s.get("uses", "").startswith("anchore/sbom-action@"))
+    assert sbom["with"]["format"] == "spdx-json"
+    assert any("cosign attest --yes --type spdxjson --predicate" in s.get("run", "") for s in _steps("images"))
+    assert any(s.get("uses", "").startswith("actions/upload-artifact@") for s in _steps("images"))
+    assert "SHA256SUMS" in "\n".join(s.get("run", "") for s in _steps("release"))
+
+
+def test_github_attestations_skip_in_a_private_repo():
+    attest = [s for j in ("images", "dist") for s in _steps(j) if s.get("uses", "").startswith("actions/attest-build-provenance@")]
+    assert len(attest) == 2
+    for s in attest:
+        assert s["if"] == "${{ !github.event.repository.private }}"
+    assert all(JOBS[j]["permissions"]["attestations"] == "write" for j in ("images", "dist"))
+
+
+def test_verify_checks_signatures_and_sbom_for_every_tag_digest():
+    run = "\n".join(s.get("run", "") for s in _steps("verify"))
+    assert "cosign verify --certificate-identity-regexp" in run
+    assert "cosign verify-attestation --type spdxjson" in run
+    assert run.count("--certificate-oidc-issuer") >= 3 and "token.actions.githubusercontent.com" in run
+    assert "release\\.yml@refs/tags/" in run and "charts/aiplane:" in run
+    assert "id-token" not in JOBS["verify"]["permissions"]
