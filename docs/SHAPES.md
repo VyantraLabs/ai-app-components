@@ -43,7 +43,7 @@ Source routes and sync also need `files.connectorManifests`; no shape sets it. A
 
 ### Database roles that must exist before install
 
-The migrate Job grants to roles that already exist and does not create them. Create them first (`docs/STAGING-RUNBOOK.md` section 5, role SQL; attributes `LOGIN NOSUPERUSER NOBYPASSRLS`), with a Secret `aiplane-<role>-db` (key `url`) for each component you enable:
+The migrate Job grants to roles that already exist and does not create them. Create them first (`docs/dev/STAGING-RUNBOOK.md` section 5, role SQL; attributes `LOGIN NOSUPERUSER NOBYPASSRLS`), with a Secret `aiplane-<role>-db` (key `url`) for each component you enable:
 
 | Role | Secret | Used by |
 | --- | --- | --- |
@@ -162,9 +162,9 @@ kind on Docker Desktop (arm64), Calico, 8 GB node, one shape installed at a time
 | D | 0 s | PASS | the connector harness example ran in the worker image: one call, one audit record |
 | E | 11 to 41 s (41 s with a cold image) | PASS | audience from the stub through the `http` session adapter: answer over HTTP and over a Centrifugo WebSocket; bob's gateway requests never contained the salaries text; carol refused with 403 `not_a_session_member`; an empty-audience session and an unknown session 403, a session lookup answering 500 and the stub scaled to 0 give 503 (status only for the scaled-to-0 case); no gateway chat request for the other refused turns |
 | F | 22 to 30 s | PASS | docx, pptx and markdown parsed in worker-parse and indexed; alice sees 4 documents, bob 3, carol (other tenant) 0. Also a text PDF (page anchors, heading paths), a scanned PDF through Docling OCR in the sandboxed child (pod egress has no internet; the models are in the image), found by alice and not by bob, and the memory kill: limit 1900 MiB, large scan item failed with `ParseLimitExceeded`, pod Ready, 0 restarts, next document parsed |
-| G | 80 s total, staged (migrate and worker-parse, other workers, APIs, bridge; one release; first run 156 s) | PASS | F, E, B and C against the one install, plus the portability checks in `docs/RELEASE-0.1.md`, "Local kind run (v0.2.0)" |
+| G | 80 s total, staged (migrate and worker-parse, other workers, APIs, bridge; one release; first run 156 s) | PASS | F, E, B and C against the one install, plus the portability checks in `docs/releases/RELEASE-0.1.md`, "Local kind run (v0.2.0)" |
 
-Limits: not a cloud; Temporal 1.33 on PostgreSQL, one pod; a fake model gateway; a stub host. E and G take the session audience from the stub through the `http` adapter of the `session_context` port (`StaticSessionContext` remains an option, `deploy/local/smoke/hostports-session.yaml`). Landlock did not run (kernel 6.10.14-linuxkit has none; the parse pod reports `landlock: False` and does not require it with `parseSlots` 1). Details and gaps: `docs/RELEASE-0.1.md`.
+Limits: not a cloud; Temporal 1.33 on PostgreSQL, one pod; a fake model gateway; a stub host. E and G take the session audience from the stub through the `http` adapter of the `session_context` port (`StaticSessionContext` remains an option, `deploy/local/smoke/hostports-session.yaml`). Landlock did not run (kernel 6.10.14-linuxkit has none; the parse pod reports `landlock: False` and does not require it with `parseSlots` 1). Details and gaps: `docs/releases/RELEASE-0.1.md`.
 
 ## Library use
 

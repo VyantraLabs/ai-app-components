@@ -1,6 +1,6 @@
 # Release 0.3.0 (checkpoint)
 
-A checkpoint, not a clean bill of health. Counts come from `docs/certification/*.md` (kind, 2026-12-26, source cf77cea), `bench/REPORT.md` and `docs/BACKLOG.md`. Items marked (run log) come from this release run's cluster and test output, kept outside the repo and not committed.
+A checkpoint, not a clean bill of health. Counts come from `docs/certification/*.md` (kind, 2026-12-26, source cf77cea), `bench/REPORT.md` and `docs/dev/BACKLOG.md`. Items marked (run log) come from this release run's cluster and test output, kept outside the repo and not committed.
 
 ## Scope
 

@@ -391,7 +391,7 @@ The chart installs only the components a "shape" names (`docs/SHAPES.md`). This 
 ### Prerequisites for shape A
 
 - A Kubernetes cluster and `helm` 3.8 or later (OCI charts).
-- PostgreSQL with the pgvector extension (16 is the tested version). Create the database, run `CREATE EXTENSION vector` in it, and create the roles `aiplane_owner` (runs migrations) and `aiplane_retrieval` (the API, `LOGIN NOSUPERUSER NOBYPASSRLS`). Role SQL: `docs/STAGING-RUNBOOK.md` section 5. Do not run the API as a superuser: row-level security would be skipped.
+- PostgreSQL with the pgvector extension (16 is the tested version). Create the database, run `CREATE EXTENSION vector` in it, and create the roles `aiplane_owner` (runs migrations) and `aiplane_retrieval` (the API, `LOGIN NOSUPERUSER NOBYPASSRLS`). Role SQL: `docs/dev/STAGING-RUNBOOK.md` section 5. Do not run the API as a superuser: row-level security would be skipped.
 - Secrets in the release namespace (the chart never takes secrets as values):
 
   | Secret | Key | Content |

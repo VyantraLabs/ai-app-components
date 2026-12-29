@@ -1,12 +1,12 @@
 # Release 0.1
 
-Runbook for a lead. Every statement comes from `README.md` (verification list, numbered "R-n" below), `docs/BACKLOG.md` ("T-n"), `docs/DECISIONS.md`, `deploy/README.md` or the named test. Nothing here was run for this page; each statement says what evidence exists.
+Runbook for a lead. Every statement comes from `README.md` (verification list, numbered "R-n" below), `docs/dev/BACKLOG.md` ("T-n"), `docs/DECISIONS.md`, `deploy/README.md` or the named test. Nothing here was run for this page; each statement says what evidence exists.
 
 ## Before upgrading: DBA steps
 
 Do these before `helm upgrade`. A pod started without them fails.
 
-1. Create role `aiplane_parse` (LOGIN NOSUPERUSER NOBYPASSRLS, password from the secret) and the Secret `aiplane-parse-db` (key `url`, the `aiplane_parse` connection URL) in the namespace. `apply_grants` skips a missing role with a warning, and `worker-parse` then fails on its first query. SQL and checks: `docs/STAGING-RUNBOOK.md` section 5; `deploy/README.md`, "Upgrade order".
+1. Create role `aiplane_parse` (LOGIN NOSUPERUSER NOBYPASSRLS, password from the secret) and the Secret `aiplane-parse-db` (key `url`, the `aiplane_parse` connection URL) in the namespace. `apply_grants` skips a missing role with a warning, and `worker-parse` then fails on its first query. SQL and checks: `docs/dev/STAGING-RUNBOOK.md` section 5; `deploy/README.md`, "Upgrade order".
 2. Run `migrate` first (the chart's pre-upgrade hook does; it adds `ai_document_trees.parse_key` and `parsed_ref` columns, table `ai_source_tenants` and its grants).
 3. If staged bytes go to a bucket: set `AIPLANE_STAGING_S3_BUCKET` (and the endpoint) through `config.stagingS3Bucket` and `config.stagingS3Endpoint`, on every pod in one release, and create a lifecycle rule that expires `staging/` after 8 days. No sweeper does it.
 4. Names changed: every session channel name has a `.session.` segment now (`docs/DECISIONS.md` 2026-12-23). Durable history under the old names is unreachable. Deploy the token issuer, the publisher and the clients together. Ids of 79 or 80 characters are hashed now.
@@ -78,7 +78,7 @@ Skipped tests do not fail; a run is only evidence when the named tests report pa
 | 24 | `ai_source_tenants`: rows are never deleted, so an offboarded tenant stays listed (the backfill of older tenants is done by migrate, T67) | Harmless: the sweep finds nothing to do. |
 | 25 | `hostPorts` mount on `worker-parse`: needed because `fetch_and_parse` runs on the parse queue and uses the host `document_source` port; run on kind against the stub host (F: parse jobs fetched documents through `worker-parse`); never with a real host | Cluster proof item 1 and 3: a parse job through `worker-parse` fetches a document from the host. |
 | 26 | `aiplane_parse` stack test (`worker-parse` as that role against the compose stack) is gated and was not run; on kind `worker-parse` ran as `aiplane_parse` and parsed (checklist item 2) | Cluster proof item 2. |
-| 27 | Chart and `docs/STAGING-RUNBOOK.md` never executed on a cloud cluster; the chart ran on kind (section 5), the runbook's AKS steps did not | Cluster proof, all items. |
+| 27 | Chart and `docs/dev/STAGING-RUNBOOK.md` never executed on a cloud cluster; the chart ran on kind (section 5), the runbook's AKS steps did not | Cluster proof, all items. |
 
 ## 3. Open backlog
 
@@ -163,7 +163,7 @@ Observed:
 - F: alice sees 4 documents, bob 3, carol (other tenant) 0.
 - The 14-point checklist statuses are on each item in section 3.
 
-Open items from the run: T72, T74, T75, T76 and the extended T63 (`docs/BACKLOG.md`).
+Open items from the run: T72, T74, T75, T76 and the extended T63 (`docs/dev/BACKLOG.md`).
 
 ### Second kind run (2026-12-24): T69, T70, T71 and parsing
 

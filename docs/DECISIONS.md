@@ -781,7 +781,7 @@ Consequences:
 Chart and runbook changes needed (owned by the chart agent, not made here):
 - `deploy/helm/aiplane/values.yaml`, `worker-parse`: `AIPLANE_PG_URL: {name: aiplane-parse-db, key: url}`, not optional; remove `rateLimits` from `mounts`.
 - `tests/deploy/test_deploy.py` assertions: only `worker-parse` references `aiplane-parse-db`; `worker-parse` never references `aiplane-worker-db`; `worker-parse` has no `rateLimits` mount.
-- `docs/STAGING-RUNBOOK.md`: the role SQL (`CREATE ROLE aiplane_parse LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD ...`), a row for `aiplane-parse-db` in the Secret table, `mk_secret` for it, privilege checks (the role cannot `SELECT tree FROM ai_document_trees` or read `ai_activity_cache`), and remove the note that `worker-parse` uses `aiplane_worker`. `deploy/README.md` lists the Secrets: add `aiplane-parse-db`.
+- `docs/dev/STAGING-RUNBOOK.md`: the role SQL (`CREATE ROLE aiplane_parse LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD ...`), a row for `aiplane-parse-db` in the Secret table, `mk_secret` for it, privilege checks (the role cannot `SELECT tree FROM ai_document_trees` or read `ai_activity_cache`), and remove the note that `worker-parse` uses `aiplane_worker`. `deploy/README.md` lists the Secrets: add `aiplane-parse-db`.
 
 Rollback: point `worker-parse` back at `aiplane-worker-db`. The new columns are additive and unused by older code.
 
@@ -858,13 +858,13 @@ Consequence: an install where the host consumes job events from NATS itself must
 Decision:
 - Each component is enabled individually in the chart. Shape files under `deploy/helm/aiplane/shapes/` merge as a union (`-f a -f b`); `shapes/local.yaml` turns everything off first.
 - `allowWorkersWithoutParse` (default false) lets a shape without `worker-parse` install workers; `durable-jobs` sets it.
-- `migrate` does not create service roles: the DBA role SQL runs first (`docs/STAGING-RUNBOOK.md`).
+- `migrate` does not create service roles: the DBA role SQL runs first (`docs/dev/STAGING-RUNBOOK.md`).
 
 See `docs/SHAPES.md`.
 
 ## 2026-12-24 aiplane.agents exports load lazily
 
-Decision: the package exports load on first access (PEP 562 module `__getattr__`), so slim images such as the bridge, which has no fastapi, can load `session_context` from the shared host ports without importing the chat service. This addresses the open item "Bridge image cannot load the shipped `session_context` plugin" in `docs/RELEASE-0.1.md` section 3; whether the bridge loads such a plugin in a pod was not separately checked.
+Decision: the package exports load on first access (PEP 562 module `__getattr__`), so slim images such as the bridge, which has no fastapi, can load `session_context` from the shared host ports without importing the chat service. This addresses the open item "Bridge image cannot load the shipped `session_context` plugin" in `docs/releases/RELEASE-0.1.md` section 3; whether the bridge loads such a plugin in a pod was not separately checked.
 
 ## 2026-12-24 job-api image gets the staging extra
 
@@ -967,7 +967,7 @@ Context: the certification check for a NATS restart (T82) saw per-job progress o
 Decision: keep the bridge Deployment with its queue group. Add an additive, OPTIONAL, monotonically increasing per-job sequence field `seq` (int >= 1, assigned per job id by the publisher of the job event) to the job event payload (`core/events.py` / `core/models.py`, both fixed contracts). Old consumers ignore it. Clients apply latest-wins by `seq`: an event with a lower `seq` than one already applied for that job is dropped. `docs/REALTIME.md` will document the field and replace the text 'order across replicas not guaranteed' (lines on queue-group replicas) when the change is built.
 
 Rejected or deferred:
-- Sharded StatefulSet bridge (shard = hash of tenant and job id modulo replicas): at-most-once progress is lost while a replica is down, about N times the bus fan-out, no HPA. Deferred to `docs/BACKLOG.md` T105.
+- Sharded StatefulSet bridge (shard = hash of tenant and job id modulo replicas): at-most-once progress is lost while a replica is down, about N times the bus fan-out, no HPA. Deferred to `docs/dev/BACKLOG.md` T105.
 - Progress through JetStream: rejected (progress stays on core NATS, see 2026-12-26).
 - Best-effort documentation only: rejected.
 

@@ -11,7 +11,7 @@ now() { date +%s; }
 
 psql_su() { kc -n aiplane-deps exec -i postgres-0 -- psql -U aiplane -v ON_ERROR_STOP=1 -q "$@"; }
 
-# Roles are cluster-wide in PostgreSQL: created once, idempotently (docs/STAGING-RUNBOOK.md section 5 SQL).
+# Roles are cluster-wide in PostgreSQL: created once, idempotently (docs/dev/STAGING-RUNBOOK.md section 5 SQL).
 ensure_roles() {
   for r in $ROLES; do
     psql_su -d aiplane -tA -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='$r') THEN CREATE ROLE $r LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '$(pw $r)'; END IF; END \$\$;" -c "ALTER ROLE $r LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '$(pw $r)'"

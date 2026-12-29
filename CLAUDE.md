@@ -20,17 +20,17 @@ Portable AI platform components (Python package `aiplane`): durable generation, 
 
 ## Workflow for every task
 
-1. Take the next unchecked task in `docs/BACKLOG.md` (or the one the user names).
+1. Take the next unchecked task in `docs/dev/BACKLOG.md` (or the one the user names).
 2. `explorer`: gather the exact files, signatures and existing tests the task touches.
 3. Write a brief: goal, directories allowed, public API to keep, tests required, acceptance criteria from the backlog.
 4. `implementer`: do the work test-first.
 5. `verifier`: run the task's tests, then the full suite and lint.
 6. `reviewer`: review the diff against the brief and the hard rules. Fix findings through `implementer`.
-7. Tick the task in `docs/BACKLOG.md`, update the verification list in `README.md` if a status changed.
+7. Tick the task in `docs/dev/BACKLOG.md`, update the verification list in `README.md` if a status changed.
 
 ## Hard rules
 
-`docs/BUILD-RULES.md` applies in full. The points most often broken:
+`docs/dev/BUILD-RULES.md` applies in full. The points most often broken:
 
 - Fixed contracts: `src/aiplane/core/models.py`, `core/ports.py`, `core/events.py`, `connectors/contracts.py`. Changing one needs an `architect` decision recorded in `docs/DECISIONS.md` and the user's approval.
 - Components do not import each other. Composition happens only in `src/aiplane/wiring.py` and in service entrypoints.

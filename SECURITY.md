@@ -29,4 +29,4 @@ Out of scope: issues in third-party dependencies with no aiplane-specific impact
 - Credentials never appear in logs, exceptions, audit records, prompts or workflow payloads.
 - Components do not import each other; composition happens only in `src/aiplane/wiring.py` and service entrypoints.
 
-Details: [docs/BUILD-RULES.md](docs/BUILD-RULES.md), [docs/DECISIONS.md](docs/DECISIONS.md), [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md), [docs/CONNECTORS.md](docs/CONNECTORS.md).
+Details: [docs/dev/BUILD-RULES.md](docs/dev/BUILD-RULES.md), [docs/DECISIONS.md](docs/DECISIONS.md), [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md), [docs/CONNECTORS.md](docs/CONNECTORS.md).

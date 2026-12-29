@@ -10,6 +10,6 @@ Given a question or a task description, return:
 1. The files involved, with line ranges for the relevant parts.
 2. The exact public signatures a change must keep.
 3. The existing tests that cover the area and how to run them.
-4. Anything surprising: duplicated logic, a rule in `docs/BUILD-RULES.md` or `CLAUDE.md` the task could break.
+4. Anything surprising: duplicated logic, a rule in `docs/dev/BUILD-RULES.md` or `CLAUDE.md` the task could break.
 
 Quote code sparingly. Say "not found" plainly rather than guessing. Keep the report under 60 lines.

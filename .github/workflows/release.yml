@@ -116,7 +116,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          notes="docs/RELEASE-${version}.md"
+          notes="docs/releases/RELEASE-${version}.md"
           if [ -f "$notes" ]; then src=(--notes-file "$notes"); else src=(--generate-notes); fi
           case "$version" in *-*) pre=(--prerelease) ;; *) pre=() ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --verify-tag "${src[@]}" "${pre[@]}"

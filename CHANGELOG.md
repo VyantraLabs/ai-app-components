@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). The full runbook of each release, including what was not verified, is in `docs/RELEASE-*.md`.
+All notable changes are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). The full runbook of each release, including what was not verified, is in `docs/releases/RELEASE-*.md`.
 
 ## [Unreleased]
 
@@ -23,13 +23,13 @@ All notable changes are listed here, newest first. The format follows [Keep a Ch
 - Observability bus-outage check targets `statefulset/nats` (T119).
 - 13 stale real-stack tests fixed (T121-T123); the bridge role keeps least privilege.
 - `ChatAnswer.degraded` (additive) and counters `aiplane.retrieval.rerank_fallback`, `aiplane.agents.degraded_answers`; the reranker still fails open (T48). A remote HTTP retriever reports `degraded=false` until the wire format carries it.
-- Not run: certification re-run on kind, parsing (Landlock), benchmarks. See `docs/RELEASE-0.4.1.md`.
+- Not run: certification re-run on kind, parsing (Landlock), benchmarks. See `docs/releases/RELEASE-0.4.1.md`.
 
 ## [0.4.0] - 2026-12-27
 
 - Fixed: a removed member kept a subscription (T60); worker-kill recovery with heartbeats (T55); durable job-watch record, opt-in PostgreSQL; observability fixes (T88-T91); reranker failure fails open (T48); router search runs concurrently (T84).
 - Added: per-job `JobEvent.seq` (additive; clients keep the latest).
-- Certification with chaos on: no failures in retrieval, jobs, agents, connectors, speech, realtime and sources; observability failed on a harness bug (fixed in 0.4.1). See `docs/RELEASE-0.4.md`.
+- Certification with chaos on: no failures in retrieval, jobs, agents, connectors, speech, realtime and sources; observability failed on a harness bug (fixed in 0.4.1). See `docs/releases/RELEASE-0.4.md`.
 
 ## [0.3.0] - 2026-12-27
 
@@ -37,7 +37,7 @@ Checkpoint release, not a clean bill of health.
 
 - Added: certification framework (`python -m aiplane.certify`) and reports; scoped JetStream for final job events; streaming of chat answers; connector audit ledger (T78); audit events, metrics, tracing and JSON logs for every component; laptop-scale benchmarks.
 - Fixed: authentication issues found by the certification runs.
-- Known failures at the time (jobs, connectors, observability, real-time, retrieval latency at scale) are listed in `docs/RELEASE-0.3.md`.
+- Known failures at the time (jobs, connectors, observability, real-time, retrieval latency at scale) are listed in `docs/releases/RELEASE-0.3.md`.
 
 ## [0.2.0] - 2026-12-24
 
@@ -57,7 +57,7 @@ Checkpoint release, not a clean bill of health.
 
 ## [0.1.0] - 2026-12-22
 
-First tagged release: contracts, recipe-driven generation (Temporal), retrieval with row-level security and Docling parsing in a sandboxed child, sources and scheduled sync, connectors (vaults, MCP, A2A), agents, real-time (Centrifugo), speech, service entrypoints, Dockerfile and Helm chart. Scope and unverified items are in `docs/RELEASE-0.1.md`.
+First tagged release: contracts, recipe-driven generation (Temporal), retrieval with row-level security and Docling parsing in a sandboxed child, sources and scheduled sync, connectors (vaults, MCP, A2A), agents, real-time (Centrifugo), speech, service entrypoints, Dockerfile and Helm chart. Scope and unverified items are in `docs/releases/RELEASE-0.1.md`.
 
 [Unreleased]: https://github.com/VyantraLabs/ai-app-components/compare/v0.4.1...HEAD
 [0.5.0]: https://github.com/VyantraLabs/ai-app-components/compare/v0.4.1...HEAD

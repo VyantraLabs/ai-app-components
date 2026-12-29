@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shape G (everything) on one install, staged in the order of docs/STAGING-RUNBOOK.md: migrate (chart hook), worker-parse, the other
+# Shape G (everything) on one install, staged in the order of docs/dev/STAGING-RUNBOOK.md: migrate (chart hook), worker-parse, the other
 # workers, then the job API and the other APIs, then the bridge. The release stays installed until `down`.
 #   shape-g.sh up | smoke | redis | staging | sandbox | netpol | down
 # `up` creates the roles, the database aiplane_shape_g, the secrets and the stub host; `smoke` runs F, E, B and C against the install;

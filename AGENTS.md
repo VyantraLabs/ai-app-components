@@ -9,7 +9,7 @@ For a coding agent that adds the Python package `aiplane` (or its Helm chart) to
 3. `src/aiplane/core/ports.py` and `src/aiplane/core/models.py`: the contracts you implement against.
 4. `docs/HOST-INTEGRATION.md`: the HTTP contract for the host ports, identity strings, session audience.
 5. The one module doc for the component you touch (`docs/RETRIEVAL.md`, `GENFLOW.md`, `docs/AGENTS.md`, `REALTIME.md`, `SPEECH.md`, `CONNECTORS.md`, `SOURCES.md`), then `docs/SHAPES.md` if you deploy.
-6. `docs/BUILD-RULES.md`, `docs/DECISIONS.md` (headers) before you propose any change to aiplane itself.
+6. `docs/dev/BUILD-RULES.md`, `docs/DECISIONS.md` (headers) before you propose any change to aiplane itself.
 
 ## Install
 

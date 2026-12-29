@@ -55,7 +55,7 @@ Anything about capacity or absolute latency of the product: the 8 GB VM, 8 share
 
 ## Not fixed, by rule
 
-Failures above are reported as found and were not tuned. Open lines are in `docs/BACKLOG.md` (T98 to T104).
+Failures above are reported as found and were not tuned. Open lines are in `docs/dev/BACKLOG.md` (T98 to T104).
 
 ## Helm release and versions captured by the harness
 

@@ -950,10 +950,10 @@ def test_each_component_can_be_placed_alone(component):
 
 
 def test_the_docs_show_the_landlock_placement_for_the_parse_worker():
-    for doc in ("deploy/README.md", "docs/STAGING-RUNBOOK.md"):
+    for doc in ("deploy/README.md", "docs/dev/STAGING-RUNBOOK.md"):
         text = (ROOT / doc).read_text()
         assert "aiplane/landlock" in text and "5.13" in text, doc
-    assert 'nodeSelector: {aiplane/landlock: "true"}' in (ROOT / "docs" / "STAGING-RUNBOOK.md").read_text()
+    assert 'nodeSelector: {aiplane/landlock: "true"}' in (ROOT / "docs" / "dev" / "STAGING-RUNBOOK.md").read_text()
 
 
 # ---- upgrade order
