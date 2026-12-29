@@ -1,0 +1,40 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste credentials, tokens, customer data or model responses. For a vulnerability use a private security advisory instead (see SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: aiplane version
+      description: Output of `aiplane --version`, or the image tag and chart version.
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options: [core, ctxbuild, limiter, retrieval, sources, genflow, agents, realtime, speech, connectors, services or chart, docs, other]
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected and what happened
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The smallest set of commands or code that shows it. In-memory adapters and FakeLLM are enough if they reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Python version, OS and architecture, deployment shape (A to G) or library use, versions of PostgreSQL, Temporal, Redis or Valkey, NATS, Centrifugo and Kubernetes if relevant.
