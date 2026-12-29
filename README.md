@@ -8,6 +8,23 @@ Building blocks for AI applications: durable generation, access-aware retrieval,
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![python](https://img.shields.io/badge/python-%3E%3D3.11-blue)](pyproject.toml)
 
+```mermaid
+flowchart TD
+    host["Your application<br/>(ports: token verifier, principal resolver, document source, ...)"]
+    svc["aiplane.services and aiplane.wiring<br/>(the only places that compose components)"]
+    host --> svc
+    svc --> agents & genflow & retrieval & realtime & speech & connectors
+    agents --> ctxbuild
+    agents --> limiter
+    genflow --> ctxbuild
+    genflow --> limiter
+    speech --> ctxbuild
+    speech --> limiter
+    limiter --> ctxbuild
+    retrieval -. contracts only .-> connectors
+    agents & genflow & retrieval & realtime & speech & connectors & ctxbuild & limiter --> core["core: models, ports, events, adapters"]
+```
+
 ## What is aiplane
 
 aiplane is a set of components that an application adds when it needs retrieval, long-running generation, chat, live updates, speech or access to outside systems. Each component installs on its own, holds no application logic, and reaches your application through a few small ports (token verifier, principal resolver, document source and so on). Application-specific parts (artifact types, prompts, personas) live in a pack; `src/aiplane_packs/meetings` is the reference pack.
@@ -31,24 +48,43 @@ aiplane is a set of components that an application adds when it needs retrieval,
 - **Connector harness.** Microsoft 365 and Google Workspace connectors, MCP and A2A bindings, secret stores (tested against fakes; see Project status) ([docs/CONNECTORS.md](docs/CONNECTORS.md)).
 - **Observability.** Audit events, OpenTelemetry metrics and traces, correlation ids and JSON logs ([docs/OBSERVABILITY.md](docs/OBSERVABILITY.md)).
 
+## Extend without code
+
+A new generated output is configuration on one of the four recipes (`extract_or_generate`, `map_reduce`, `per_item`, `translate`). It is declared as an artifact type, a `recipe_config` entry of the same name and a prompt:
+
+```yaml
+artifact_types:
+  case_summary:
+    name: case_summary
+    recipe: map_reduce
+    prompt_ref: case_summary
+    model_tier: small
+    output_schema:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array}
+
+recipe_config:
+  case_summary: {queue: bulk, task: "Summarise: {title}", reduce: concat}
+
+prompts:
+  case_summary: Answer from the evidence only and cite it as [E1].
+```
+
+Keys and checks: [docs/GENFLOW.md](docs/GENFLOW.md) and [docs/PACKS.md](docs/PACKS.md). A domain pack is a Python package that carries such a fragment; plug-ins (`STRUCTURE_EXTRACTORS`, `ITEM_SOURCES`) are optional:
+
+```
+myapp/packs/cases/
+  __init__.py     # CONFIG_PATH = Path(__file__).with_name("config.yaml")
+  config.yaml     # the fragment above
+```
+
+Set `AIPLANE_PACKS=myapp.packs.cases` (comma-separated for several); every service imports the packs at start-up (`load_packs` in `aiplane.services.compose`) and merges the fragments into `config/default.yaml`. `case_summary` then routes to `MapReduceWorkflow` on the bulk queue. The reference pack is `src/aiplane_packs/meetings`; `tests/packs/case_notes` is a complete configuration-only pack.
+
 ## Architecture
 
-```mermaid
-flowchart TD
-    host["Your application<br/>(ports: token verifier, principal resolver, document source, ...)"]
-    svc["aiplane.services and aiplane.wiring<br/>(the only places that compose components)"]
-    host --> svc
-    svc --> agents & genflow & retrieval & realtime & speech & connectors
-    agents --> ctxbuild
-    agents --> limiter
-    genflow --> ctxbuild
-    genflow --> limiter
-    speech --> ctxbuild
-    speech --> limiter
-    limiter --> ctxbuild
-    retrieval -. contracts only .-> connectors
-    agents & genflow & retrieval & realtime & speech & connectors & ctxbuild & limiter --> core["core: models, ports, events, adapters"]
-```
+The diagram is at the top of this page.
 
 - **core**: data models, host ports, events, in-memory, HTTP, SQL-mapping and plugin adapters, the gateway LLM client and config. Contracts here are fixed.
 - **ctxbuild**: builds prompts that fit the model budget, labels evidence and checks citations.
@@ -155,7 +191,7 @@ The item-by-item verification list: [docs/VERIFICATION.md](docs/VERIFICATION.md)
 
 ## Roadmap
 
-What is open, with no dates: [ROADMAP.md](ROADMAP.md).
+What is open, with no dates: [ROADMAP.md](ROADMAP.md). It includes two intentions that do not exist yet: an `aiplane init` wizard that writes the values file for a deployment shape, and an installable agent skill for integrating aiplane into another repository.
 
 ## Contributing
 
