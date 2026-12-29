@@ -4,6 +4,14 @@ All notable changes are listed here, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-29
+
+- Release workflow signs the eight images and the chart with cosign (keyless), attaches SPDX SBOMs and BuildKit provenance, and verifies them in the `verify` job; verify commands in `SECURITY.md`. Release assets include the SBOMs and `SHA256SUMS`.
+- OpenSSF Scorecard and CodeQL workflows and Dependabot (pip, Docker, Actions); they run only once the repository is public. Every GitHub Action is pinned to a commit SHA.
+- CI reports test coverage (job summary, artifact, badge branch); no threshold.
+- `build-images.sh` loads images into kind through an archive, verifies each node, retries once and prints the real error (T128).
+- README: diagram on the first screen, "Extend without code"; roadmap items for `aiplane init` and an integration agent skill.
+
 ## [0.5.2] - 2026-12-29
 
 Docs only, no code change.
