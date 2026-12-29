@@ -30,3 +30,59 @@ Out of scope: issues in third-party dependencies with no aiplane-specific impact
 - Components do not import each other; composition happens only in `src/aiplane/wiring.py` and service entrypoints.
 
 Details: [docs/dev/BUILD-RULES.md](docs/dev/BUILD-RULES.md), [docs/DECISIONS.md](docs/DECISIONS.md), [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md), [docs/CONNECTORS.md](docs/CONNECTORS.md).
+
+## Verify a release
+
+From v0.5.3 on, release images and the Helm chart are signed keyless with cosign (Sigstore) by the release workflow, and each image carries an SPDX SBOM attestation and BuildKit SLSA provenance. Set these once (replace `0.5.3` with the version you pull; the SBOM covers the amd64 image only):
+
+```sh
+VERSION=0.5.3
+IMAGE=ghcr.io/vyantralabs/aiplane-retrieval-api   # also job-api, chat-api, worker, worker-parse, bridge, migrate, stubhost
+IDENTITY='^https://github\.com/VyantraLabs/ai-app-components/\.github/workflows/release\.yml@refs/tags/v.*$'
+ISSUER=https://token.actions.githubusercontent.com
+```
+
+**Image signature** (every tag of an image resolves to the same signed digest):
+
+```sh
+cosign verify --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$IMAGE:$VERSION"
+```
+
+**SBOM** (attestation on the image; the same files are Release assets):
+
+```sh
+cosign verify-attestation --type spdxjson --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$IMAGE:$VERSION" \
+  | jq -r '.payload | @base64d | fromjson | .predicate' > sbom.spdx.json
+# or only download it, without verifying:
+cosign download attestation "$IMAGE:$VERSION" | jq -r '.payload | @base64d | fromjson | .predicate' > sbom.spdx.json
+```
+
+**Provenance** (BuildKit SLSA, stored in the image index; works for every release):
+
+```sh
+docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{ json .Provenance }}'
+```
+
+GitHub artifact attestations (images, wheel, sdist) exist only for releases made while the repository is public; they are skipped while it is private:
+
+```sh
+gh attestation verify "oci://$IMAGE:$VERSION" --repo VyantraLabs/ai-app-components
+gh attestation verify aiplane-0.5.3-py3-none-any.whl --repo VyantraLabs/ai-app-components
+```
+
+**Chart signature:**
+
+```sh
+cosign verify --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "ghcr.io/vyantralabs/charts/aiplane:$VERSION"
+```
+
+**Release assets** (wheel, sdist, one `aiplane-<image>.spdx.json` per image, and `SHA256SUMS`):
+
+```sh
+gh release download "v$VERSION" --repo VyantraLabs/ai-app-components --dir release-assets
+(cd release-assets && sha256sum -c SHA256SUMS)
+```
+
+Signing is keyless: the Sigstore public Rekor log records the repository and workflow identity of each signature, even for a private repository.
+
+**Status: none of these commands has been run.** They can only run after the v0.5.3 tag is pushed and the release workflow has run. The release workflow's `verify` job runs the cosign checks (signature for every image tag, chart signature, SBOM attestation per image) and fails the release if one fails; that job has not run either. `gh attestation verify` will fail for any release made while the repository was private.
