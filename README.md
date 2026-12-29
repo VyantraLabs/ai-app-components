@@ -25,7 +25,7 @@ aiplane is a set of components that an application adds when it needs retrieval,
 - **Tenant isolation.** `tenant_id` is on every row, cache key and event, and PostgreSQL row-level security backs the stores (`SECURITY.md`, `tests/retrieval`).
 - **Access rules inside the query.** An empty access list means tenant-wide; "nobody" is the `__nobody__` sentinel. Covered by the retrieval certification suite ([report](docs/certification/retrieval-2026-12-27.md)).
 - **Prompts that fit the model.** `ContextBuilder` fills a token budget by slot priority and every model call goes through `guarded_chat` and a per-tenant, per-model limiter (`examples/context-and-limiter`).
-- **Durable jobs.** Four configurable recipes (extract-or-generate, map-reduce, per-item, translate); a worker killed mid-call recovered in 18 to 23 s on a local cluster ([jobs report](docs/certification/jobs-2026-12-27.md)).
+- **Durable jobs.** Four configurable recipes (extract-or-generate, map-reduce, per-item, translate); a worker killed mid-call recovered in 16 s on a local cluster (limit 30 s) ([jobs report](docs/certification/jobs-2026-12-27.md)).
 - **Real-time delivery with a durable path.** Final job events use a JetStream stream and a durable consumer; killing every bridge pod lost and duplicated nothing in the certification run ([report](docs/certification/realtime-2026-12-27.md)).
 - **Sandboxed parsing.** Docling parses PDF and Office files in a limited child process; hostile inputs are refused with `parse_limit_exceeded` ([docs/RETRIEVAL.md](docs/RETRIEVAL.md)).
 - **Connector harness.** Microsoft 365 and Google Workspace connectors, MCP and A2A bindings, secret stores (tested against fakes; see Project status) ([docs/CONNECTORS.md](docs/CONNECTORS.md)).

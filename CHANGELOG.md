@@ -4,6 +4,14 @@ All notable changes are listed here, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-29
+
+Docs only, no code change.
+
+- README rewritten; `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), `GOVERNANCE.md`, `MAINTAINERS.md`, `ROADMAP.md`, issue and PR templates, `CODEOWNERS`.
+- Internal docs moved to `docs/dev/` and `docs/releases/`; `docs/README.md` index; `docs/VERIFICATION.md`.
+- The release workflow reads the release notes from `docs/releases/`.
+
 ## [0.5.1] - 2026-12-28
 
 - Fix: the image build copies `README.md`, `LICENSE` and `NOTICE`, which `pyproject.toml` names. The v0.5.0 tag built only the stubhost image; its release workflow failed. v0.5.0 has no images, chart or release: use 0.5.1.

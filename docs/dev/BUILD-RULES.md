@@ -1,6 +1,6 @@
 # Build rules for every contributor (human or agent)
 
-Repository: `aiplane`, portable AI platform components. Design: see `docs/DESIGN.md` if present, otherwise the module briefs.
+Repository: `aiplane`, portable AI platform components. Design decisions: see `docs/DECISIONS.md`.
 
 ## Hard rules
 
