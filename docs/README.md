@@ -48,3 +48,4 @@ Each line names the file and says what it covers. The first heading of each file
 - [dev/BACKLOG.md](dev/BACKLOG.md): the task backlog.
 - [dev/SQUADS.md](dev/SQUADS.md): squads, the lanes the backlog is split into.
 - [dev/BUILD-RULES.md](dev/BUILD-RULES.md): build rules for every contributor, human or agent.
+- [dev/openssf-badge-answers.md](dev/openssf-badge-answers.md): answer sheet for the OpenSSF Best Practices passing-level criteria, with status and evidence per criterion.
