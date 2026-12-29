@@ -55,15 +55,36 @@ if hl and nl and hl == nl:
 print("host image " + host["Id"] + " label " + str(hl) + "; node image " + pick["id"] + " label " + str(nl), file=sys.stderr)
 sys.exit(1)' "$1" "$NODE"
 }
+# load <ref>...: docker save to a temp archive, import it into the node, then prove the node lists it (node_has). Try 1 is `kind load
+# image-archive`; try 2 imports through ctr directly (the same command kind runs) so that its stderr is ours to print. A stale image the node
+# lists under that name is removed by its exact id between the tries (never a prune). On the second miss: the real errors, exit 4.
 load() {
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
   for ref in "$@"; do
     for attempt in 1 2; do
-      kind load docker-image --name "$CLUSTER" --nodes "$NODE" "$ref"
-      if have=$(node_has "$ref"); then continue 2; fi
-      [ "$attempt" = 1 ] || { echo "node $NODE holds $ref as '$have', which is not the image built on this host" >&2; exit 4; }
-      [ -n "$have" ] || { echo "node $NODE does not list $ref after loading it" >&2; exit 4; }
-      echo "node holds a stale $ref ($have): removing that image id, loading again" >&2
-      docker exec "$NODE" crictl rmi "$have"
+      rm -f "$tmp/image.tar"; : > "$tmp/err"
+      docker save "$ref" -o "$tmp/image.tar"
+      if [ "$attempt" = 1 ]; then
+        kind load image-archive --name "$CLUSTER" --nodes "$NODE" "$tmp/image.tar" 2>"$tmp/err" || echo "kind load exited $?" >> "$tmp/err"
+      else
+        docker exec -i "$NODE" ctr --namespace=k8s.io images import --all-platforms --digests --snapshotter=overlayfs - <"$tmp/image.tar" 2>"$tmp/err" || echo "ctr import exited $?" >> "$tmp/err"
+      fi
+      rm -f "$tmp/image.tar"
+      have=$(node_has "$ref" 2>"$tmp/why") && continue 2
+      cat "$tmp/why" >&2
+      if [ "$attempt" = 2 ]; then
+        echo "load error output (try $attempt): $(cat "$tmp/err")" >&2
+        echo "node $NODE crictl images naming $ref:" >&2; docker exec "$NODE" crictl images 2>&1 | grep "${ref%%:*}" >&2 || true
+        echo "node $NODE disk:" >&2; docker exec "$NODE" df -h /var/lib/containerd >&2 || true
+        if [ -n "$have" ]; then echo "node $NODE holds $ref as '$have', which is not the image built on this host" >&2
+        else echo "node $NODE does not list $ref after loading it" >&2; fi
+        exit 4
+      fi
+      echo "load error output (try 1): $(cat "$tmp/err")" >&2
+      if [ -n "$have" ]; then
+        echo "node holds a stale $ref ($have): removing that image id, loading again" >&2
+        docker exec "$NODE" crictl rmi "$have"
+      else echo "node does not list $ref: loading again through ctr" >&2; fi
     done
   done
 }

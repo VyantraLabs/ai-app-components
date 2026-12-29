@@ -132,7 +132,7 @@ def test_other_images_are_ignored_and_escape_hatch_warns(tmp_path):
     assert res.returncode == 0 and "WARNING" in res.stderr
 
 
-def run_load(tmp_path, host, nodes, labels=None):
+def run_load(tmp_path, host, nodes, labels=None, ctr_err="ctr: fake import warning"):
     """Runs build-images.sh's load() with a fake docker/kind/kubectl; `nodes` is the node image list before and after a crictl rmi."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -145,11 +145,14 @@ def run_load(tmp_path, host, nodes, labels=None):
     docker = (
         "#!/bin/sh\n"
         f'case "$1" in image) cat {tmp_path}/host.json;;\n'
+        f'save) shift; while [ "$1" != -o ]; do shift; done; echo "tar" > "$2"; echo "$2" >> {tmp_path}/archives.log;;\n'
         f'exec) case "$*" in *inspecti*) cat {tmp_path}/inspecti$(cat {tmp_path}/state).json;; *rmi*) echo "$*" >> {tmp_path}/rmi.log; echo 1 > {tmp_path}/state;; '
+        f'*ctr*) cat >/dev/null; echo "ctr $*" >> {tmp_path}/ctr.log; echo "{ctr_err}" >&2; echo 1 > {tmp_path}/state;; '
+        f'*df*) echo FAKE-DF-OF-NODE;; '
         f'*) cat {tmp_path}/node$(cat {tmp_path}/state).json;; esac;; esac\n'
     )
     kubectl = '#!/bin/sh\ncase "$*" in *get-contexts*|*current-context*) echo kind-aiplane-local;; esac\n'
-    for name, body in (("docker", docker), ("kubectl", kubectl), ("kind", "#!/bin/sh\nexit 0\n")):
+    for name, body in (("docker", docker), ("kubectl", kubectl), ("kind", f'#!/bin/bash\ncase "$*" in "load image-archive"*) test -s "${{!#}}" || exit 9; echo "kind $*" >> {tmp_path}/kind.log;; *) exit 9;; esac\necho "kind: fake warning" >&2\n')):
         (bin_dir / name).write_text(body)
         (bin_dir / name).chmod(0o755)
     text = (LOCAL / "build-images.sh").read_text()
@@ -202,7 +205,7 @@ def test_load_removes_a_stale_image_whatever_its_name(tmp_path):
 
 def test_load_exits_4_and_shows_the_node_entries_when_the_image_is_not_listed(tmp_path):
     other = {"id": D2, "repoTags": ["docker.io/library/aiplane-workerx:local"], "repoDigests": []}
-    res = run_load(tmp_path, {"Id": D1}, [[other]])
+    res = run_load(tmp_path, {"Id": D1}, [[other], [other]])
     assert res.returncode == 4 and "does not list" in res.stderr
     assert "no entry for aiplane-worker:local" in res.stderr and "aiplane-workerx" in res.stderr
 
@@ -233,3 +236,26 @@ def test_load_exits_4_with_label_diagnostics_when_still_stale(tmp_path):
     assert "label new" in res.stderr and "label old" in res.stderr and stale in res.stderr
     # no label on the node side: only the digest path can accept
     assert run_load(tmp_path, label_host("new"), [[node_image(stale)], [node_image(stale)]], [None, None]).returncode == 4
+
+
+def test_load_goes_through_an_archive_that_is_removed_afterwards(tmp_path):
+    res = run_load(tmp_path, {"Id": D1}, [[node_image(D1)]])
+    assert res.returncode == 0, res.stderr
+    assert "--name aiplane-local --nodes n" in (tmp_path / "kind.log").read_text()
+    assert not Path((tmp_path / "archives.log").read_text().strip()).exists()
+
+
+def test_load_retries_through_ctr_when_the_node_lacks_the_image_after_the_first_try(tmp_path):
+    res = run_load(tmp_path, {"Id": D1}, [[], [node_image(D1)]])
+    assert res.returncode == 0, res.stderr
+    assert "images import --all-platforms" in (tmp_path / "ctr.log").read_text()
+    assert not (tmp_path / "rmi.log").exists()   # nothing listed, so nothing to remove by id
+    assert not Path((tmp_path / "archives.log").read_text().splitlines()[-1]).exists()
+
+
+def test_load_prints_the_real_error_and_exits_4_when_the_node_never_lists_the_image(tmp_path):
+    res = run_load(tmp_path, {"Id": D1}, [[], []], ctr_err="ctr: failed to unpack: no space left on device")
+    assert res.returncode == 4
+    assert "does not list" in res.stderr
+    assert "no space left on device" in res.stderr and "kind: fake warning" in res.stderr and "FAKE-DF-OF-NODE" in res.stderr
+    assert not Path((tmp_path / "archives.log").read_text().splitlines()[-1]).exists()
