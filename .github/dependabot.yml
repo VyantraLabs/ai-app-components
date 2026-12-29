@@ -1,0 +1,35 @@
+# DCO: Dependabot commits carry no Signed-off-by line. If a DCO check is added, it must exempt bots.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /          # pyproject.toml: base dependencies and every optional extra
+    schedule: {interval: weekly}
+    open-pull-requests-limit: 5
+    commit-message: {prefix: deps}
+    groups:
+      python-minor-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: docker
+    directory: /deploy/docker
+    schedule: {interval: weekly}
+    open-pull-requests-limit: 3
+    commit-message: {prefix: deps}
+    groups:
+      docker-minor-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: docker
+    directory: /deploy/stubhost
+    schedule: {interval: weekly}
+    open-pull-requests-limit: 3
+    commit-message: {prefix: deps}
+    groups:
+      docker-minor-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+    open-pull-requests-limit: 3
+    commit-message: {prefix: deps}
+    groups:
+      actions-minor-patch:
+        update-types: [minor, patch]
