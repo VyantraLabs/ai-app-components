@@ -9,8 +9,6 @@ on:
         description: "Also run the shape A, F and C certification suites (about 3 hours max)"
         type: boolean
         default: false
-  push:
-    tags: ["v*"]
 
 permissions:
   contents: read
