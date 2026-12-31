@@ -3,7 +3,7 @@
 #   docker build -f deploy/docker/Dockerfile --build-arg EXTRAS=retrieval \
 #   --label com.docker.compose.project=aiplane -t aiplane-retrieval-api .
 
-FROM python:3.11-slim-bookworm AS build
+FROM python:3.15-slim-bookworm AS build
 ARG EXTRAS
 ARG UV_VERSION=0.11.32
 # The build context has no .git, so the version comes from here (build.sh passes the git tag).
@@ -37,7 +37,7 @@ RUN mkdir /opt/docling-models \
       /opt/venv/bin/docling-tools models download -o /opt/docling-models layout tableformer rapidocr ;; \
     esac
 
-FROM python:3.11-slim-bookworm
+FROM python:3.15-slim-bookworm
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
