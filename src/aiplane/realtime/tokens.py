@@ -58,7 +58,7 @@ class RealtimeTokenIssuer:
         *,
         sessions: SessionAudience | None,
     ):
-        size = len(secret.encode())
+        size = len((secret or "").encode())
         if size < MIN_SECRET_BYTES:  # report the length only, never the secret
             raise ValueError(f"the HS256 token secret must be at least {MIN_SECRET_BYTES} bytes (UTF-8); got {size}")
         self._secret = secret

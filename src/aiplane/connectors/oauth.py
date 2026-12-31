@@ -275,6 +275,8 @@ class TokenBroker:
             if not key:
                 key = secrets.token_urlsafe(32)
                 await self._secrets.put(f"{ref}/state_key", key)
+        if len(key.encode()) < 32:  # never quote the key
+            raise ConnectorError("authorization state key shorter than 32 bytes")
         return key.encode()
 
     async def _sign(self, ref: str, payload: str) -> bytes:

@@ -431,9 +431,20 @@ async def test_a_non_rsa_key_is_not_subject_to_the_rsa_size_check():
     pem = ec.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
     manifest, broker, _ = service_account_setup(pem)
-    with pytest.raises(ConnectorError) as err:  # RS256 cannot sign with EC: refused as unusable, not as too short
+    with pytest.raises(ConnectorError, match="not usable") as err:  # RS256 cannot sign with EC: unusable, not too short
         await broker.access_token(manifest, conn(manifest), IDENT)
-    assert "2048" not in str(err.value)
+    assert err.value.__cause__ is None
+
+
+async def test_a_short_stored_state_key_is_refused_without_quoting_it():
+    m = google_manifest()
+    short = "short-state-key-1234"
+    store = InMemorySecretStore({"s/c1/client_id": CLIENT_ID, "s/c1/client_secret": CLIENT_SECRET,
+                                 "s/c1/state_key": short})
+    broker, _idp, _ = setup(m, secrets=store)
+    with pytest.raises(ConnectorError, match="state key shorter than 32 bytes") as err:
+        await get_authorize(broker, m, conn(m))
+    assert short not in f"{err.value!r}"
 
 
 async def test_a_revoked_grant_is_audited(telem):

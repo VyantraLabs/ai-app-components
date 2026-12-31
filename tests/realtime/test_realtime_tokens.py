@@ -279,3 +279,8 @@ def test_a_short_secret_is_refused_at_construction_without_quoting_it():
     with pytest.raises(ValueError):  # bytes, not characters: 16 two-byte characters are 32 bytes, 15 are 30
         RealtimeTokenIssuer("é" * 15, sessions=None)
     assert RealtimeTokenIssuer("é" * 16, sessions=None)
+
+
+def test_a_none_secret_is_refused_like_an_empty_one():
+    with pytest.raises(ValueError, match="at least 32 bytes"):
+        RealtimeTokenIssuer(None, sessions=None)  # type: ignore[arg-type]
