@@ -1,6 +1,6 @@
 # Build (arm64 and amd64 both work, the base is multi-arch):
 #   docker build --label com.docker.compose.project=aiplane -t aiplane-stubhost -f deploy/stubhost/Dockerfile deploy/stubhost
-FROM python:3.11-slim
+FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
 RUN pip install --no-cache-dir "python-docx>=1.1" "python-pptx>=1.0" && useradd -u 10001 -m stub
 COPY stubhost.py /app/stubhost.py
 USER 10001

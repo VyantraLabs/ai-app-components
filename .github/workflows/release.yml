@@ -184,8 +184,8 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Build wheel and sdist
         run: |
-          python -m pip install build
-          python -m build
+          python -m pip install --no-cache-dir --require-hashes -r .github/requirements/build.txt
+          python -m build --no-isolation
       # <file>.sigstore.json: keyless signature bundle, a Release asset next to the file (OpenSSF Scorecard Signed-Releases).
       - name: Sign the wheel and sdist
         run: |
