@@ -4,6 +4,11 @@ All notable changes are listed here, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-31
+
+- Same content as 0.5.3 (the 0.5.3 tag never ran its workflows: the Actions budget was spent while the repository was private). Automatic CI, certify-on-tag and Dependabot version updates restored now the repository is public.
+- Pre-public cleanup: lock paths default under the system temp dir, backlog evidence paths reworded, bench results untracked.
+
 ## [0.5.3] - 2026-12-29
 
 - Release workflow signs the eight images and the chart with cosign (keyless), attaches SPDX SBOMs and BuildKit provenance, and verifies them in the `verify` job; verify commands in `SECURITY.md`. Release assets include the SBOMs and `SHA256SUMS`.
