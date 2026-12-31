@@ -40,14 +40,17 @@ def test_codeql_guarded_python_no_build():
     assert {"push", "pull_request", "schedule"} <= set(wf[True])
 
 
-def test_dependabot_ecosystems():
+def test_dependabot_one_grouped_pr_per_ecosystem():
     d = load("dependabot.yml")["updates"]
-    assert {u["package-ecosystem"] for u in d} == {"pip", "docker", "github-actions"}
-    assert {u["directory"] for u in d if u["package-ecosystem"] == "docker"} == {"/deploy/docker", "/deploy/stubhost"}
+    assert sorted(u["package-ecosystem"] for u in d) == ["docker", "github-actions", "pip"]
+    [docker] = [u for u in d if u["package-ecosystem"] == "docker"]
+    assert set(docker["directories"]) == {"/deploy/docker", "/deploy/stubhost"}
     for u in d:
         assert u["schedule"]["interval"] == "weekly"
         assert u["commit-message"]["prefix"] == "deps"
-        assert u["groups"]
+        assert u["open-pull-requests-limit"] == 1
+        [group] = u["groups"].values()
+        assert group["patterns"] == ["*"] and "update-types" not in group
 
 
 def test_new_uses_are_sha_pinned():
