@@ -68,6 +68,8 @@ jobs:
             org.aiplane.git-sha=${{ github.sha }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - id: build
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"   # else each build uploads a *.dockerbuild artifact that would end up in the Release
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.name == 'stubhost' && 'deploy/stubhost' || '.' }}
@@ -87,7 +89,12 @@ jobs:
       - name: Sign the image
         env:
           REF: ghcr.io/${{ env.OWNER }}/aiplane-${{ matrix.name }}@${{ steps.build.outputs.digest }}
-        run: cosign sign --yes "$REF"
+        run: |
+          for attempt in 1 2 3; do   # ghcr.io flakes (MANIFEST_BLOB_UNKNOWN): 3 attempts, 10 s apart
+            cosign sign --yes "$REF" && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep 10
+          done
       # syft reads the amd64 image of the index; the SBOM does not cover arm64.
       - name: SBOM (SPDX)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
@@ -108,7 +115,17 @@ jobs:
           path: aiplane-${{ matrix.name }}.spdx.json
           if-no-files-found: error
       - name: GitHub build provenance attestation
+        id: attest
         if: ${{ !github.event.repository.private }}
+        continue-on-error: true   # ghcr.io flakes (OCIError): the identical step below retries once
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ env.OWNER }}/aiplane-${{ matrix.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: GitHub build provenance attestation (retry)
+        if: ${{ steps.attest.outcome == 'failure' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/${{ env.OWNER }}/aiplane-${{ matrix.name }}
@@ -144,7 +161,11 @@ jobs:
           echo "$out"
           digest=$(printf '%s\n' "$out" | sed -n 's/^Digest: //p')
           case "$digest" in sha256:????????????????????????????????????????????????????????????????) ;; *) echo "no chart digest in the helm push output"; exit 1 ;; esac
-          cosign sign --yes "ghcr.io/${OWNER}/charts/aiplane@${digest}"
+          for attempt in 1 2 3; do   # ghcr.io flakes: 3 attempts, 10 s apart
+            cosign sign --yes "ghcr.io/${OWNER}/charts/aiplane@${digest}" && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep 10
+          done
 
   # Builds and attests the wheel and sdist; kept apart from `release` so that job holds contents: write and nothing else.
   dist:
@@ -160,16 +181,35 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Build wheel and sdist
         run: |
           python -m pip install build
           python -m build
+      # <file>.sigstore.json: keyless signature bundle, a Release asset next to the file (OpenSSF Scorecard Signed-Releases).
+      - name: Sign the wheel and sdist
+        run: |
+          for f in dist/*.whl dist/*.tar.gz; do
+            for attempt in 1 2 3; do
+              cosign sign-blob --yes --bundle "$f.sigstore.json" "$f" && break
+              [ "$attempt" = 3 ] && exit 1
+              sleep 10
+            done
+          done
       - name: GitHub build provenance attestation
+        id: attest
         if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/*
+          subject-path: dist/*.whl,dist/*.tar.gz
           create-storage-record: false
+      # One bundle covers both subjects; each file gets a copy named <file>.intoto.jsonl.
+      - name: Name the provenance bundle per file
+        if: ${{ steps.attest.outcome == 'success' }}
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          for f in dist/*.whl dist/*.tar.gz; do cp "$BUNDLE" "$f.intoto.jsonl"; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
@@ -183,16 +223,23 @@ jobs:
       contents: write   # creates the release; publishes nothing to a registry
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Only these two downloads: any other artifact (e.g. a *.dockerbuild build record) must not reach the Release or SHA256SUMS.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: dist
           path: assets
-          merge-multiple: true   # dist/* and the eight SBOMs side by side
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sbom-*
+          path: assets
+          merge-multiple: true   # the eight SBOMs side by side with dist/*
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          (cd assets && sha256sum -- * > SHA256SUMS)
+          if compgen -G 'assets/*dockerbuild*' >/dev/null; then echo "unexpected build-record asset"; exit 1; fi
+          (cd assets && sha256sum -- * > SHA256SUMS)   # the same set `gh release create assets/*` uploads
           notes="docs/releases/RELEASE-${version}.md"
           if [ -f "$notes" ]; then src=(--notes-file "$notes"); else src=(--generate-notes); fi
           case "$version" in *-*) pre=(--prerelease) ;; *) pre=() ;; esac
@@ -265,10 +312,20 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           identity="^https://github\.com/${GITHUB_REPOSITORY//./\\.}/\.github/workflows/release\.yml@refs/tags/${GITHUB_REF_NAME//./\\.}$"
           cosign verify --certificate-identity-regexp "$identity" --certificate-oidc-issuer https://token.actions.githubusercontent.com "ghcr.io/${OWNER}/charts/aiplane:${version}" >/dev/null
+      - name: The wheel and sdist verify against the downloaded Release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          identity="^https://github\.com/${GITHUB_REPOSITORY//./\\.}/\.github/workflows/release\.yml@refs/tags/${GITHUB_REF_NAME//./\\.}$"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir release-assets
+          (cd release-assets && sha256sum -c SHA256SUMS)
+          for f in release-assets/*.whl release-assets/*.tar.gz; do
+            cosign verify-blob --bundle "$f.sigstore.json" --certificate-identity-regexp "$identity" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$f"
+          done
       - name: The release has its assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           assets=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')
           echo "$assets"
-          [ "$(grep -c '\.spdx\.json$' <<<"$assets")" -eq 8 ] && grep -qx SHA256SUMS <<<"$assets" && grep -q '\.whl$' <<<"$assets" && grep -q '\.tar\.gz$' <<<"$assets"
+          [ "$(grep -c '\.spdx\.json$' <<<"$assets")" -eq 8 ] && grep -qx SHA256SUMS <<<"$assets" && grep -q '\.whl$' <<<"$assets" && grep -q '\.tar\.gz$' <<<"$assets" && [ "$(grep -c '\.sigstore\.json$' <<<"$assets")" -eq 2 ]
