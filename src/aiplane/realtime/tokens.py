@@ -45,6 +45,9 @@ class ChannelPolicy(BaseModel):
         return EPHEMERAL_NS if suffix in self.ephemeral_suffixes else DURABLE_NS
 
 
+MIN_SECRET_BYTES = 32
+
+
 class RealtimeTokenIssuer:
     def __init__(
         self,
@@ -55,8 +58,9 @@ class RealtimeTokenIssuer:
         *,
         sessions: SessionAudience | None,
     ):
-        if not secret:
-            raise ValueError("the token secret must not be empty")
+        size = len(secret.encode())
+        if size < MIN_SECRET_BYTES:  # report the length only, never the secret
+            raise ValueError(f"the HS256 token secret must be at least {MIN_SECRET_BYTES} bytes (UTF-8); got {size}")
         self._secret = secret
         self.ttl_s = ttl_s
         self._clock = clock

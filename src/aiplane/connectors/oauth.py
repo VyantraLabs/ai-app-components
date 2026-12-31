@@ -24,6 +24,8 @@ from urllib.parse import urlencode
 
 import httpx
 import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from ..core import telemetry
 from .contracts import (
@@ -203,7 +205,10 @@ class TokenBroker:
         now = int(self._clock())
         claims = {"iss": client_id, "scope": " ".join(scopes), "aud": audience, "iat": now, "exp": now + 3600}
         try:
-            return jwt.encode(claims, private_key, algorithm="RS256")
+            key = serialization.load_pem_private_key(private_key.encode(), password=None)
+            if isinstance(key, rsa.RSAPrivateKey) and key.key_size < 2048:
+                raise ConnectorError(f"connection private key refused: RSA key shorter than 2048 bits ({key.key_size})")
+            return jwt.encode(claims, key, algorithm="RS256")
         except (ValueError, TypeError, jwt.PyJWTError):  # `from None`: the cause may quote the key
             raise ConnectorError("connection private key is not usable") from None
 

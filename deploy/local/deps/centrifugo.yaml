@@ -38,7 +38,7 @@ spec:
           image: centrifugo/centrifugo:v6.10.6
           args: [centrifugo, -c, /centrifugo/config.json]
           env:
-            - {name: CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY, value: dev-token-secret-change-me}
+            - {name: CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY, value: dev-token-secret-change-me-0123456789}
             - {name: CENTRIFUGO_HTTP_API_KEY, value: dev-api-key-change-me}
             # Broker: valkey by default; `CENTRIFUGO_BROKER=redis deploy/local/deps.sh up` switches it.
             - {name: CENTRIFUGO_ENGINE_REDIS_ADDRESS, value: "redis://valkey.aiplane-deps.svc:6379"}

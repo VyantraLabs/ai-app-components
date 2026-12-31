@@ -9,7 +9,7 @@ options:
   pg_url: postgresql://aiplane_job:aiplane_job-dev@127.0.0.1:@PG@/aiplane_shape_c   # the job API's role writes the durable record (components.bridge.database on)
   events_durability: @DURABILITY@   # the chart's config.eventsDurability for this run; the report states it. The resilience suite checks the stream exists in jetstream mode
   bridge_replicas: 2                # components.bridge.replicas: restored after the outage check
-  token_secret: dev-token-secret-change-me   # CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY of deploy/local/deps/centrifugo.yaml (the public dev value)
+  token_secret: dev-token-secret-change-me-0123456789   # CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY of deploy/local/deps/centrifugo.yaml (the public dev value)
 chaos:
   kind: kubectl
   context: kind-aiplane-local    # the only context this file lets the suite touch

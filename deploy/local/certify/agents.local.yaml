@@ -9,7 +9,7 @@ tokens:
   authorised: dev-alice      # acme, group:finance, member of s-acme
   unauthorised: dev-bob      # acme, no group:finance, member of s-acme
   other_tenant: dev-carol    # globex, member of s-globex
-  realtime_secret: dev-token-secret-change-me   # the local Centrifugo's public dev token secret
+  realtime_secret: dev-token-secret-change-me-0123456789   # the local Centrifugo's public dev token secret
 # documents and chat: omitted, so the defaults are the stub host's (docs and sessions of deploy/stubhost)
 chaos:
   kind: kubectl

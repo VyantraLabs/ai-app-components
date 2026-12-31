@@ -15,7 +15,7 @@ import { WebSocket } from 'k6/websockets';
 import { URLS, env, errors, failedRate, headers, latency, num, pad, summaryOf, summaryOptions, token, USERS, words } from './lib.js';
 
 const WS_URL = env('CENTRIFUGO_WS', 'ws://centrifugo.aiplane-deps.svc:8000/connection/websocket');
-const SECRET = env('CENTRIFUGO_TOKEN_SECRET', 'dev-token-secret-change-me'); // the public dev value of deploy/local/deps/centrifugo.yaml
+const SECRET = env('CENTRIFUGO_TOKEN_SECRET', 'dev-token-secret-change-me-0123456789'); // the public dev value of deploy/local/deps/centrifugo.yaml
 // Every virtual user is its own user, so its own partial channel (a channel is tenant + session + user): two VUs on one channel would interleave
 // their partials and fail the reassembly check. Bench users by default: VU n is user u<n> of tenant t<n> (tenants t01.., session s-bench, every bench user
 // a member, corpus seeded by bench/seed_corpus.py), unique up to 20 VUs. A smaller install names its users in E2E_CREDENTIALS, a JSON array of

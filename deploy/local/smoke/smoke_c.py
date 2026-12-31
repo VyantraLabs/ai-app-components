@@ -23,7 +23,7 @@ CACHE = os.environ.get("SMOKE_CACHE", "valkey")   # the cache service the job AP
 ALICE = Identity(tenant_id="acme", user_id="alice", roles=["member"])
 CHANNEL = user_channel("acme", "alice")
 JOB = f"smoke-{int(time.time())}"
-issuer = RealtimeTokenIssuer("dev-token-secret-change-me", sessions=None)
+issuer = RealtimeTokenIssuer("dev-token-secret-change-me-0123456789", sessions=None)
 
 
 class Client:

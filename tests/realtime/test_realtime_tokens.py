@@ -269,3 +269,13 @@ async def test_revoke_member_refuses_an_empty_user_id():
     with pytest.raises(ValueError):
         await issuer().revoke_member(pub, "t1", "s1", "")
     assert pub.unsubscribed == []
+
+
+def test_a_short_secret_is_refused_at_construction_without_quoting_it():
+    with pytest.raises(ValueError, match=r"at least 32 bytes.*31") as err:
+        RealtimeTokenIssuer("k" * 31, sessions=None)
+    assert "kkkk" not in str(err.value)
+    assert RealtimeTokenIssuer("k" * 32, sessions=None)
+    with pytest.raises(ValueError):  # bytes, not characters: 16 two-byte characters are 32 bytes, 15 are 30
+        RealtimeTokenIssuer("é" * 15, sessions=None)
+    assert RealtimeTokenIssuer("é" * 16, sessions=None)
