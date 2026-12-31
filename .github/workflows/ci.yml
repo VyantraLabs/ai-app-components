@@ -1,8 +1,13 @@
 name: ci
 
-# Manual only while the Actions budget is spent; the gates run locally first.
 on:
-  workflow_dispatch:
+  # push only to main and tags, so a PR branch push runs once (pull_request), not twice
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**.md", "docs/**", "bench/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**", "bench/**"]
 
 permissions:
   contents: read

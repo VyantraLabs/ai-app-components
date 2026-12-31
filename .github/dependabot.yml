@@ -1,11 +1,10 @@
-# Version-update PRs are off (limit 0) while the Actions budget is spent; security alerts are unaffected.
 # DCO: Dependabot commits carry no Signed-off-by line. If a DCO check is added, it must exempt bots.
 version: 2
 updates:
   - package-ecosystem: pip
     directory: /          # pyproject.toml: base dependencies and every optional extra
     schedule: {interval: weekly}
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 5
     commit-message: {prefix: deps}
     groups:
       python-minor-patch:
@@ -13,7 +12,7 @@ updates:
   - package-ecosystem: docker
     directory: /deploy/docker
     schedule: {interval: weekly}
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 3
     commit-message: {prefix: deps}
     groups:
       docker-minor-patch:
@@ -21,7 +20,7 @@ updates:
   - package-ecosystem: docker
     directory: /deploy/stubhost
     schedule: {interval: weekly}
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 3
     commit-message: {prefix: deps}
     groups:
       docker-minor-patch:
@@ -29,7 +28,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: {interval: weekly}
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 3
     commit-message: {prefix: deps}
     groups:
       actions-minor-patch:
