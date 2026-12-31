@@ -8,6 +8,7 @@ Building blocks for AI applications: durable generation, access-aware retrieval,
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![python](https://img.shields.io/badge/python-%3E%3D3.11-blue)](pyproject.toml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/VyantraLabs/ai-app-components/badge)](https://scorecard.dev/viewer/?uri=github.com/VyantraLabs/ai-app-components)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/19106/badge)](https://www.bestpractices.dev/projects/19106)
 [![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/VyantraLabs/ai-app-components/badges/coverage.json)](https://github.com/VyantraLabs/ai-app-components/actions/workflows/ci.yml)
 
 ```mermaid
