@@ -45,18 +45,18 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: .github/requirements/*.txt
       # The runner disk is too small for docling's torch with its CUDA wheels.
       - name: Free disk
         run: |
           df -h /
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           df -h /
-      # CPU torch first, so pip sees torch satisfied and pulls no nvidia-* wheels (docling-ibm-models needs torchvision too).
+      # Hash-locked (.github/requirements/ci.txt); torch is pinned to its +cpu wheel, served by the PyTorch CPU index, so no nvidia-* wheels.
       - name: Install
         run: |
-          pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          pip install --no-cache-dir -e ".[ctxbuild,limiter,retrieval,genflow,agents,realtime,speech,connectors,bus,vaults,parsing,dev]"
+          pip install --no-cache-dir --require-hashes --extra-index-url https://download.pytorch.org/whl/cpu -r .github/requirements/ci.txt
+          pip install --no-cache-dir --no-deps -e .
       - run: ruff check src tests examples deploy/stubhost
       # No services: integration tests skip themselves. The runner kernel has Landlock (ABI 8, checked
       # 2026-12-23): with the flag the Landlock tests run, and one test fails if that ever stops being true.
@@ -127,11 +127,12 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: .github/requirements/*.txt
       - name: Install the one extra
         run: |
           python -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --no-cache-dir -e ".[${{ matrix.extra }}]" pytest
+          "$RUNNER_TEMP/venv/bin/pip" install --no-cache-dir --require-hashes -r ".github/requirements/example-${{ matrix.extra }}.txt"
+          "$RUNNER_TEMP/venv/bin/pip" install --no-cache-dir --no-deps -e .
       - name: Run the example and its test
         working-directory: examples/${{ matrix.example }}
         run: |
@@ -166,16 +167,16 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: .github/requirements/*.txt
       # The runner disk is too small for docling's torch with its CUDA wheels.
       - name: Free disk
         run: |
           df -h /
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           df -h /
-      # CPU torch first, so pip sees torch satisfied and pulls no nvidia-* wheels (docling-ibm-models needs torchvision too).
+      # Hash-locked (.github/requirements/ci.txt); torch is pinned to its +cpu wheel, served by the PyTorch CPU index, so no nvidia-* wheels.
       - name: Install
         run: |
-          pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          pip install --no-cache-dir -e ".[ctxbuild,limiter,retrieval,genflow,agents,realtime,speech,connectors,bus,vaults,parsing,dev]"
+          pip install --no-cache-dir --require-hashes --extra-index-url https://download.pytorch.org/whl/cpu -r .github/requirements/ci.txt
+          pip install --no-cache-dir --no-deps -e .
       - run: pytest tests/services/test_svc_integration.py -q -p no:cacheprovider -k "redis or flavour" -o log_cli=true -o log_cli_level=INFO
