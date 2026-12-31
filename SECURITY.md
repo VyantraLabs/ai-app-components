@@ -33,10 +33,10 @@ Details: [docs/dev/BUILD-RULES.md](docs/dev/BUILD-RULES.md), [docs/DECISIONS.md]
 
 ## Verify a release
 
-From v0.5.3 on, release images and the Helm chart are signed keyless with cosign (Sigstore) by the release workflow, and each image carries an SPDX SBOM attestation and BuildKit SLSA provenance. Set these once (replace `0.5.3` with the version you pull; the SBOM covers the amd64 image only):
+From v0.5.4 on, release images and the Helm chart are signed keyless with cosign (Sigstore) by the release workflow, and each image carries an SPDX SBOM attestation and BuildKit SLSA provenance. Set these once (replace `0.5.5` with the version you pull; the SBOM covers the amd64 image only):
 
 ```sh
-VERSION=0.5.3
+VERSION=0.5.5
 IMAGE=ghcr.io/vyantralabs/aiplane-retrieval-api   # also job-api, chat-api, worker, worker-parse, bridge, migrate, stubhost
 IDENTITY='^https://github\.com/VyantraLabs/ai-app-components/\.github/workflows/release\.yml@refs/tags/v.*$'
 ISSUER=https://token.actions.githubusercontent.com
@@ -67,7 +67,7 @@ GitHub artifact attestations (images, wheel, sdist) exist only for releases made
 
 ```sh
 gh attestation verify "oci://$IMAGE:$VERSION" --repo VyantraLabs/ai-app-components
-gh attestation verify aiplane-0.5.3-py3-none-any.whl --repo VyantraLabs/ai-app-components
+gh attestation verify aiplane-0.5.5-py3-none-any.whl --repo VyantraLabs/ai-app-components
 ```
 
 **Chart signature:**
@@ -93,4 +93,4 @@ gh release download "v$VERSION" --repo VyantraLabs/ai-app-components --dir relea
 
 Signing is keyless: the Sigstore public Rekor log records the repository and workflow identity of each signature, even for a private repository.
 
-**Status: none of these commands has been run.** They can only run after the v0.5.3 tag is pushed and the release workflow has run. The release workflow's `verify` job runs the cosign checks (signature for every image tag, chart signature, SBOM attestation per image) and fails the release if one fails; that job has not run either. `gh attestation verify` will fail for any release made while the repository was private.
+**Status:** run on 2026-12-31 against v0.5.5 with cosign v3.1.7: `cosign verify` (signature) and `cosign verify-attestation --type spdxjson` (SBOM) on all eight images, `cosign verify` on the chart, `cosign verify-blob` on the wheel and sdist, `gh attestation verify` on all eight images and the wheel, and `sha256sum -c SHA256SUMS` on the Release assets: all passed. BuildKit provenance was read from the registry for one image (retrieval-api). The release workflow's `verify` job repeats the cosign checks and fails the release if one fails. GHCR packages were private when this was run, so anonymous pulls fail until their visibility is set to public.
