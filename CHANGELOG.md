@@ -4,6 +4,12 @@ All notable changes are listed here, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-31
+
+- **Breaking check:** `RealtimeTokenIssuer` raises `ValueError` at construction for an HS256 secret shorter than 32 bytes (UTF-8), and the connector OAuth JWT-bearer assertion refuses an RSA private key shorter than 2048 bits (`ConnectorError`, key never quoted). The shipped dev token secret is now `dev-token-secret-change-me-0123456789` (Compose, local Centrifugo, smoke and certify configs, bench): a Centrifugo or issuer still on the old 26-byte value must change.
+- OpenSSF: `docs/dev/openssf-badge-answers.md` removed; `docs/dev/openssf-badge-submission.md` is the answer sheet.
+- CodeQL and Dependabot: nothing new.
+
 ## [0.5.5] - 2026-12-31
 
 - Release: `*.dockerbuild` build records no longer reach the Release or `SHA256SUMS` (`sha256sum -c` passes); wheel and sdist ship with cosign `.sigstore.json` bundles and `.intoto.jsonl` provenance; `cosign sign` and the image provenance step retry on GHCR errors; the `verify` job checks the wheel and sdist against the Release assets.

@@ -16,7 +16,7 @@ const MESSAGES = num('MESSAGES', 60), INTERVAL_S = num('INTERVAL_S', 1), RAMP_S 
 const JITTER_MS = num('RECONNECT_JITTER_MS', 3000);
 const WS_URL = env('CENTRIFUGO_WS', 'ws://centrifugo.aiplane-deps.svc:8000/connection/websocket');
 const API_URL = env('CENTRIFUGO_API', 'http://centrifugo.aiplane-deps.svc:8000/api');
-const SECRET = env('CENTRIFUGO_TOKEN_SECRET', 'dev-token-secret-change-me'); // the public dev value of deploy/local/deps/centrifugo.yaml
+const SECRET = env('CENTRIFUGO_TOKEN_SECRET', 'dev-token-secret-change-me-0123456789'); // the public dev value of deploy/local/deps/centrifugo.yaml
 const API_KEY = env('CENTRIFUGO_API_KEY', 'dev-api-key-change-me');
 const PUBLISH_START_S = RAMP_S + 5;
 

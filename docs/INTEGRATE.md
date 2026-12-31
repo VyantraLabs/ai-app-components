@@ -170,7 +170,7 @@ documents True It opens at nine [E1]. ['handbook']
 
 ### Real-time
 
-Token issuing needs no Centrifugo; delivery does. A user outside the session audience gets only their own channel. Ran:
+Token issuing needs no Centrifugo; delivery does. A user outside the session audience gets only their own channel. The HS256 secret must be at least 32 bytes (UTF-8) and any RSA signing key at least 2048 bits: `RealtimeTokenIssuer` raises `ValueError` at construction, and the connector OAuth client assertion refuses to sign, otherwise. Ran:
 
 ```python
 """Issue a Centrifugo connection token and the channels a member may subscribe to. Needs no Centrifugo."""

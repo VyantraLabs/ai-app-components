@@ -129,7 +129,7 @@ refuses to start when one is longer (see Delivery guarantees).
 ## Configuration and secrets
 
 `deploy/compose/centrifugo/config.json` holds no secrets. Set by environment (Centrifugo reads
-`CENTRIFUGO_<OPTION_PATH>`): `CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY` (must equal the issuer's `secret`),
+`CENTRIFUGO_<OPTION_PATH>`): `CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY` (must equal the issuer's `secret`, so also at least 32 bytes: the issuer refuses a shorter one; Centrifugo itself accepts any length),
 `CENTRIFUGO_HTTP_API_KEY` (must equal the publisher's `api_key`), `CENTRIFUGO_ENGINE_REDIS_ADDRESS`.
 History size (2000) and TTL (12h) are starting points: size them from your messages per second and the longest
 outage you want recovery to cover.

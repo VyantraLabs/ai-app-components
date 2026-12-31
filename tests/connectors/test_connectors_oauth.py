@@ -16,6 +16,7 @@ from connectors_helpers import (
     public,
 )
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec as ec_mod
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from aiplane.connectors.contracts import (
@@ -411,6 +412,28 @@ async def test_unusable_private_key_never_appears_in_errors_or_logs(caplog):
         await broker.access_token(manifest, conn(manifest), IDENT)
     assert idp.posts == [] and err.value.__cause__ is None and err.value.__suppress_context__
     assert "TOPSECRET" not in f"{err.value!r}{caplog.text}"
+
+
+async def test_an_rsa_key_shorter_than_2048_bits_is_refused_and_not_quoted(caplog):
+    small = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    pem = small.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+    manifest, broker, idp = service_account_setup(pem)
+    with caplog.at_level(logging.DEBUG), pytest.raises(ConnectorError, match="shorter than 2048 bits") as err:
+        await broker.access_token(manifest, conn(manifest), IDENT)
+    body = pem.splitlines()[1]
+    assert idp.posts == [] and err.value.__cause__ is None
+    assert body not in f"{err.value!r}{caplog.text}"
+
+
+async def test_a_non_rsa_key_is_not_subject_to_the_rsa_size_check():
+    ec = ec_mod.generate_private_key(ec_mod.SECP256R1())
+    pem = ec.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+    manifest, broker, _ = service_account_setup(pem)
+    with pytest.raises(ConnectorError) as err:  # RS256 cannot sign with EC: refused as unusable, not as too short
+        await broker.access_token(manifest, conn(manifest), IDENT)
+    assert "2048" not in str(err.value)
 
 
 async def test_a_revoked_grant_is_audited(telem):

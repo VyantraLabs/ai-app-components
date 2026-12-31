@@ -18,7 +18,7 @@ from _k8s import check, kubectl, port_forward
 NS = sys.argv[1]
 QUESTION = "salary bands confidential team lunch Friday"
 SECRET_TEXT = "salary bands are confidential"   # the body of acme/salaries (group:finance)
-issuer = RealtimeTokenIssuer("dev-token-secret-change-me", sessions=None)
+issuer = RealtimeTokenIssuer("dev-token-secret-change-me-0123456789", sessions=None)
 
 
 def post_turn(port: int, token: str, conv: str, session: str = "s-acme") -> dict:

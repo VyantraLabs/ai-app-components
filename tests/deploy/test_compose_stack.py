@@ -32,7 +32,7 @@ ROLE_SUFFIXES = PACK["realtime"]["role_suffixes"]
 
 URL = os.environ.get("AIPLANE_TEST_CENTRIFUGO_URL", "http://localhost:8000").rstrip("/")
 API_KEY = os.environ.get("AIPLANE_TEST_CENTRIFUGO_API_KEY", "dev-api-key-change-me")
-TOKEN_SECRET = os.environ.get("AIPLANE_TEST_CENTRIFUGO_TOKEN_SECRET", "dev-token-secret-change-me")
+TOKEN_SECRET = os.environ.get("AIPLANE_TEST_CENTRIFUGO_TOKEN_SECRET", "dev-token-secret-change-me-0123456789")
 PERMISSION_DENIED = 103
 UNKNOWN_CHANNEL = 102
 INVALID_TOKEN = 3500

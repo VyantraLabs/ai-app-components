@@ -59,7 +59,7 @@ services:
     command: ["centrifugo", "-c", "/centrifugo/config.json"]
     environment:
       # Secrets and addresses come from env vars (CENTRIFUGO_<OPTION_PATH>).
-      CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY: ${CENTRIFUGO_TOKEN_SECRET:-dev-token-secret-change-me}
+      CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY: ${CENTRIFUGO_TOKEN_SECRET:-dev-token-secret-change-me-0123456789}
       CENTRIFUGO_HTTP_API_KEY: ${CENTRIFUGO_API_KEY:-dev-api-key-change-me}
       CENTRIFUGO_ENGINE_REDIS_ADDRESS: redis://redis:6379
     volumes: ["./centrifugo/config.json:/centrifugo/config.json:ro"]
