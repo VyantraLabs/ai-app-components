@@ -76,7 +76,15 @@ gh attestation verify aiplane-0.5.3-py3-none-any.whl --repo VyantraLabs/ai-app-c
 cosign verify --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "ghcr.io/vyantralabs/charts/aiplane:$VERSION"
 ```
 
-**Release assets** (wheel, sdist, one `aiplane-<image>.spdx.json` per image, and `SHA256SUMS`):
+**Wheel and sdist signature** (keyless; each file has a `<file>.sigstore.json` bundle in the Release; `<file>.intoto.jsonl` is the GitHub provenance bundle, present for releases made while the repository is public):
+
+```sh
+for f in release-assets/*.whl release-assets/*.tar.gz; do
+  cosign verify-blob --bundle "$f.sigstore.json" --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$f"
+done
+```
+
+**Release assets** (wheel, sdist, their `.sigstore.json` bundles, one `aiplane-<image>.spdx.json` per image, and `SHA256SUMS`; run this before the wheel and sdist check above):
 
 ```sh
 gh release download "v$VERSION" --repo VyantraLabs/ai-app-components --dir release-assets

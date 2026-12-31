@@ -84,10 +84,58 @@ def test_sbom_and_provenance_present():
 
 def test_github_attestations_skip_in_a_private_repo():
     attest = [s for j in ("images", "dist") for s in _steps(j) if s.get("uses", "").startswith("actions/attest-build-provenance@")]
-    assert len(attest) == 2
-    for s in attest:
+    assert len(attest) == 3   # image, image retry, dist
+    first = [s for s in attest if s.get("id") == "attest"]
+    assert len(first) == 2
+    for s in first:
         assert s["if"] == "${{ !github.event.repository.private }}"
     assert all(JOBS[j]["permissions"]["attestations"] == "write" for j in ("images", "dist"))
+
+
+def test_no_build_records_in_release_assets_or_sums():
+    build = next(s for s in _steps("images") if s.get("id") == "build")
+    assert build["env"]["DOCKER_BUILD_RECORD_UPLOAD"] == "false"
+    downloads = [s for s in _steps("release") if s.get("uses", "").startswith("actions/download-artifact@")]
+    assert {(d["with"].get("name"), d["with"].get("pattern")) for d in downloads} == {("dist", None), (None, "sbom-*")}
+    for d in downloads:
+        assert d["with"]["path"] == "assets"
+    steps = [s for j in JOBS.values() for s in j["steps"]]
+    uploads = [s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")]
+    assert {u["with"]["name"] for u in uploads} == {"dist", "sbom-${{ matrix.name }}"}
+    run = "\n".join(s.get("run", "") for s in _steps("release"))
+    assert "dockerbuild" in run   # the guard that fails the release if one slips in
+    # SHA256SUMS is hashed from, and the release created from, the same directory and glob
+    assert re.search(r"cd assets && sha256sum -- \* > SHA256SUMS", run)
+    assert re.search(r"gh release create .* assets/\* ", run)
+
+
+def test_wheel_and_sdist_are_signed_and_attested_as_release_assets():
+    dist = "\n".join(s.get("run", "") for s in _steps("dist"))
+    assert 'cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"' in dist
+    assert "dist/*.whl dist/*.tar.gz" in dist
+    assert '"$f.intoto.jsonl"' in dist
+    attest = next(s for s in _steps("dist") if s.get("id") == "attest")
+    assert "steps.attest.outputs.bundle-path" in yaml.dump(_steps("dist"))
+    assert attest["with"]["subject-path"] == "dist/*.whl,dist/*.tar.gz"
+    assert next(s for s in _steps("dist") if s.get("uses", "").startswith("actions/upload-artifact@"))["with"]["path"] == "dist/"
+    run = "\n".join(s.get("run", "") for s in _steps("verify"))
+    assert 'cosign verify-blob --bundle "$f.sigstore.json" --certificate-identity-regexp "$identity"' in run
+    assert "release-assets/*.whl release-assets/*.tar.gz" in run
+    assert "sha256sum -c SHA256SUMS" in run   # the SUMS must be checkable from the downloaded Release
+
+
+def test_signing_and_provenance_steps_retry():
+    for job in ("images", "chart", "dist"):
+        for s in _steps(job):
+            run = s.get("run", "")
+            for sign in ("cosign sign --yes", "cosign sign-blob"):
+                if sign in run:
+                    assert "for attempt in 1 2 3" in run and "sleep 10" in run, (job, sign)
+    retry = [s for s in _steps("images") if s.get("uses", "").startswith("actions/attest-build-provenance@")]
+    first, second = retry
+    assert first["id"] == "attest" and first["continue-on-error"] is True
+    assert second["if"] == "${{ steps.attest.outcome == 'failure' }}"
+    assert first["with"] == second["with"] and first["uses"] == second["uses"]
 
 
 def test_verify_checks_signatures_and_sbom_for_every_tag_digest():
@@ -97,3 +145,12 @@ def test_verify_checks_signatures_and_sbom_for_every_tag_digest():
     assert run.count("--certificate-oidc-issuer") >= 3 and "token.actions.githubusercontent.com" in run
     assert "release\\.yml@refs/tags/" in run and "charts/aiplane:" in run
     assert "id-token" not in JOBS["verify"]["permissions"]
+
+
+def test_verify_loops_over_all_eight_images_and_the_chart():
+    run = "\n".join(s.get("run", "") for s in _steps("verify"))
+    loops = re.findall(r"for name in ([\w -]+); do", run)
+    assert len(loops) >= 2   # tag/platform check and signature/SBOM check
+    for loop in loops:
+        assert set(loop.split()) == IMAGES and len(loop.split()) == 8
+    assert "charts/aiplane:${version}" in run
