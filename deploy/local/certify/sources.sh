@@ -7,7 +7,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../smoke/lib.sh"; guard
 NS=aiplane-shape-f; DB=aiplane_shape_f; JPORT="${JPORT:-18081}"; RPORT="${RPORT:-18082}"; OUT="${OUT:-$REPO/certify-reports}"
-LOCK="${AIPLANE_CLUSTER_LOCK:-/private/tmp/claude-501/s/490894524300/scratchpad/aiplane-cluster.lock}"
+LOCK="${AIPLANE_CLUSTER_LOCK:-${TMPDIR:-/tmp}/aiplane-cluster.lock}"
 PFS=(); TMPS=(); HAVE_LOCK=""
 cleanup() {
   for p in ${PFS[@]+"${PFS[@]}"}; do kill "$p" 2>/dev/null || true; done; rm -f ${TMPS[@]+"${TMPS[@]}"}

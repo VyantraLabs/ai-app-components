@@ -10,7 +10,7 @@ BENCH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$BENCH/../deploy/local/smoke/lib.sh"   # guard, kc, hm, ensure_roles, create_db, secret, db_secret, stub_up, now; sets REPO
 guard
 NS=aiplane; DB=aiplane_bench; RELEASE=aiplane
-LOCK="${AIPLANE_CLUSTER_LOCK:-/private/tmp/claude-501/s/490894524300/scratchpad/aiplane-cluster.lock}"
+LOCK="${AIPLANE_CLUSTER_LOCK:-${TMPDIR:-/tmp}/aiplane-cluster.lock}"
 RESULTS="$BENCH/results"; TS="$(date -u +%Y%m%dT%H%M%SZ)"
 PY="${PY:-$REPO/.venv/bin/python}"; [ -x "$PY" ] || PY=python3
 K6_IMAGE="${K6_IMAGE:-grafana/k6:latest}"

@@ -7,7 +7,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../smoke/lib.sh"; guard
 NS=aiplane-shape-speech; DB=aiplane_shape_speech; PORT="${PORT:-18081}"; PGPORT="${PGPORT:-15433}"; OUT="${OUT:-$REPO/certify-reports}"
-LOCK="${AIPLANE_CLUSTER_LOCK:-/private/tmp/claude-501/s/490894524300/scratchpad/aiplane-cluster.lock}"
+LOCK="${AIPLANE_CLUSTER_LOCK:-${TMPDIR:-/tmp}/aiplane-cluster.lock}"
 CONF="$HERE/certify/speech.local.yaml"; PF=""; PGPF=""; TMPCONF=""; LOCKED=""
 cleanup() { [ -n "$PF" ] && kill "$PF" 2>/dev/null || true; [ -n "$PGPF" ] && kill "$PGPF" 2>/dev/null || true; rm -f "${NOCHAOS:-}" "$TMPCONF"
   if [ -n "$LOCKED" ]; then echo "-- uninstall"; shape_down $NS $DB || true

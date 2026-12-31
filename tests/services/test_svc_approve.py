@@ -22,7 +22,7 @@ pytest_plugins = ["support.pg"]
 
 
 def test_the_command_takes_either_a_manifest_with_an_approver_or_a_revocation():
-    assert approve.parse_args(["m.yaml", "--approved-by", "rishi"]).approved_by == "rishi"
+    assert approve.parse_args(["m.yaml", "--approved-by", "approver"]).approved_by == "approver"
     assert approve.parse_args(["--revoke", "m365", "1.0"]).revoke == ["m365", "1.0"]
     for bad in ([], ["m.yaml"], ["--approved-by", "x"], ["m.yaml", "--approved-by", "x", "--revoke", "a", "1"]):
         with pytest.raises(SystemExit):
@@ -104,17 +104,17 @@ def approvals(settings: Settings, role: str | None = None) -> set[tuple[str, str
 async def test_approve_prints_the_fingerprint_and_writes_the_row_and_revoke_removes_it(owner_settings, m365_manifests):
     path = m365_manifests / "m365.yaml"
     manifest = load_manifest(path)
-    said = await approve.run(owner_settings, approve.parse_args([str(path), "--approved-by", "rishi"]))
+    said = await approve.run(owner_settings, approve.parse_args([str(path), "--approved-by", "approver"]))
     assert manifest_fingerprint(manifest) in said
-    assert (manifest.name, manifest.version, "rishi") in approvals(owner_settings)
-    assert (manifest.name, manifest.version, "rishi") in approvals(owner_settings, SERVICE_ROLE)
+    assert (manifest.name, manifest.version, "approver") in approvals(owner_settings)
+    assert (manifest.name, manifest.version, "approver") in approvals(owner_settings, SERVICE_ROLE)
 
     assert await approve.run(owner_settings, approve.parse_args(["--revoke", manifest.name, manifest.version])) == (
         f"revoked {manifest.name} {manifest.version}"
     )
     assert approvals(owner_settings) == set()
 
-    await approve.run(owner_settings, approve.parse_args([str(path), "--approved-by", "rishi"]))
+    await approve.run(owner_settings, approve.parse_args([str(path), "--approved-by", "approver"]))
     store = PostgresApprovalStore(owner_settings.pg_migrate_url.get_secret_value())
     assert await store.block(manifest.name, manifest.version, manifest_fingerprint(manifest))
     assert await approve.run(owner_settings, approve.parse_args(["--revoke", manifest.name, manifest.version])) == (
@@ -153,7 +153,7 @@ async def test_a_running_service_follows_an_approval_and_its_revocation(owner_se
 
     try:
         assert not approved()  # a fresh install approves nothing
-        await approve.run(owner_settings, approve.parse_args([str(path), "--approved-by", "rishi"]))
+        await approve.run(owner_settings, approve.parse_args([str(path), "--approved-by", "approver"]))
         await wait_until(approved)
         await approve.run(owner_settings, approve.parse_args(["--revoke", manifest.name, manifest.version]))
         await wait_until(lambda: not approved())

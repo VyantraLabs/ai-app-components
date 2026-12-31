@@ -9,7 +9,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../smoke/lib.sh"; guard
 NS=aiplane-shape-c; DB=aiplane_shape_c; OUT="${OUT:-$REPO/certify-reports}"; CONF="$HERE/certify/realtime.local.yaml"
-LOCK="${LOCK:-/private/tmp/claude-501/s/490894524300/scratchpad/aiplane-cluster.lock}"
+LOCK="${LOCK:-${TMPDIR:-/tmp}/aiplane-cluster.lock}"
 PFS=(); HAVE_LOCK=""
 cleanup() { for p in ${PFS[@]+"${PFS[@]}"}; do pkill -P "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true; done; rm -f "${CONFIG:-}" "${NOCHAOS:-}" "${COREONLY:-}"
   if [ -n "$HAVE_LOCK" ]; then

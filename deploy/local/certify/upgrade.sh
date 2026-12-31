@@ -10,7 +10,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../smoke/lib.sh"; guard
 COMP=${1:?usage: upgrade.sh <retrieval|jobs|sources|agents|all> [prepare_old|upgrade]}; PHASE=${2:-}
 OLD_REF="${OLD_REF:-v0.2.0}"; OUT="${OUT:-$REPO/certify-reports}"
-LOCK="${AIPLANE_CLUSTER_LOCK:-/private/tmp/claude-501/s/490894524300/scratchpad/aiplane-cluster.lock}"
+LOCK="${AIPLANE_CLUSTER_LOCK:-${TMPDIR:-/tmp}/aiplane-cluster.lock}"
 WORK="${AIPLANE_UPGRADE_WORK:-$(dirname "$LOCK")/upgrade-$OLD_REF}"; OLD="$WORK/tree"
 export PY; cd "$REPO"
 
