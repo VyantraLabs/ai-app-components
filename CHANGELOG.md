@@ -4,6 +4,12 @@ All notable changes are listed here, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-31
+
+- Release: `*.dockerbuild` build records no longer reach the Release or `SHA256SUMS` (`sha256sum -c` passes); wheel and sdist ship with cosign `.sigstore.json` bundles and `.intoto.jsonl` provenance; `cosign sign` and the image provenance step retry on GHCR errors; the `verify` job checks the wheel and sdist against the Release assets.
+- Dependabot: one grouped weekly PR per ecosystem (pip, Docker, Actions); nothing merges automatically.
+- CodeQL triage: six alerts, all false positives (test doubles and a redacted secret-store repr); dismissed on GitHub with reasons. New test pins the secret-store repr.
+
 ## [0.5.4] - 2026-12-31
 
 - Same content as 0.5.3 (the 0.5.3 tag never ran its workflows: the Actions budget was spent while the repository was private). Automatic CI, certify-on-tag and Dependabot version updates restored now the repository is public.
