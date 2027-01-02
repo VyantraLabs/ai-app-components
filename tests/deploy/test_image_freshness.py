@@ -106,6 +106,32 @@ def test_containerd_store_label_match_passes_and_label_mismatch_is_stale(tmp_pat
     assert run_verify(tmp_path, pods, host, node_label=None).returncode != 0
 
 
+def old_label():
+    return subprocess.run(["git", "-C", str(ROOT), "rev-parse", "v0.2.0^{commit}"], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_old_tag_is_checked_against_the_tag_commit_not_the_tree(tmp_path):
+    pods = {"items": [pod("w-1", "aiplane-worker:v0.2.0", D2)]}   # containerd store: host id differs from the node's
+    host = {"aiplane-worker:v0.2.0": [D1, old_label()]}
+    res = run_verify(tmp_path, pods, host, node_label=old_label())
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert run_verify(tmp_path, pods, host, node_label="0" * 40).returncode != 0      # the pod runs another image
+    assert run_verify(tmp_path, pods, host, node_label=None).returncode != 0          # node image without the label
+    # an old image built without the label, or from another commit, is not the v0.2.0 build
+    assert run_verify(tmp_path, pods, {"aiplane-worker:v0.2.0": [D1, ""]}, node_label=old_label()).returncode != 0
+    other = {"aiplane-worker:v0.2.0": [D1, head_label()]}
+    assert run_verify(tmp_path, pods, other, node_label=head_label()).returncode != 0
+    # same store, ids equal: the label must still be the tag's
+    ok = {"items": [pod("w-1", "aiplane-worker:v0.2.0", D1)]}
+    assert run_verify(tmp_path, ok, host).returncode == 0
+    assert run_verify(tmp_path, ok, {"aiplane-worker:v0.2.0": [D1, ""]}).returncode != 0
+
+
+def test_upgrade_builds_the_old_images_with_the_tag_commit_label():
+    text = (LOCAL / "certify/upgrade.sh").read_text().split("build_old()")[1].split("\n}")[0]
+    assert "org.aiplane.git-sha" in text and "^{commit}" in text
+
+
 def test_digest_mismatch_is_stale(tmp_path):
     pods = {"items": [pod("w-1", "aiplane-worker:local", D2)]}
     res = run_verify(tmp_path, pods, {"aiplane-worker:local": [D1, head_label()]})
