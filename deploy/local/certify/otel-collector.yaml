@@ -53,7 +53,7 @@ spec:
       containers:
         - name: collector
           image: otel/opentelemetry-collector:0.167.0
-          imagePullPolicy: Never
+          imagePullPolicy: IfNotPresent   # a runner's node has nothing preloaded and pulls it; a machine with it loaded does not pull
           args: ["--config=/etc/otel/config.yaml"]
           ports: [{containerPort: 4318}, {containerPort: 8888}]
           volumeMounts: [{name: config, mountPath: /etc/otel}]

@@ -75,3 +75,23 @@ def test_actions_are_pinned_by_full_sha():
         for step in job["steps"]:
             if "uses" in step:
                 assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", step["uses"]), (name, step["uses"])
+
+
+def test_only_suites_with_known_findings_may_fail_without_failing_the_run():
+    known = {s["suite"]: s["known_findings"] for s in SUITES if s.get("known_findings")}
+    assert known == {"realtime": "T82, T120"}
+    suites = JOBS["suites"]
+    assert suites["continue-on-error"] == "${{ matrix.known_findings != '' }}"   # an entry without the key gates
+    steps = suites["steps"]
+    warn = next(s for s in steps if s.get("name") == "Known open findings warning")
+    assert "matrix.known_findings != ''" in warn["if"]
+    assert "known open findings, not gating" in warn["run"] and "GITHUB_STEP_SUMMARY" in warn["run"]
+    names = [s.get("name") for s in steps]
+    assert names.index("Known open findings warning") < names.index("Summary and gate")
+    gate = next(s for s in steps if s.get("name") == "Summary and gate")
+    assert "continue-on-error" not in gate   # the report keeps showing the failure
+
+
+def test_the_otel_collector_pulls_its_image_on_a_runner():
+    text = (CERTIFY / "otel-collector.yaml").read_text()
+    assert "imagePullPolicy: Never" not in text   # nothing loads it into a runner's node

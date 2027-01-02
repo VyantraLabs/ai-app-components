@@ -50,7 +50,7 @@ helm_shape() {   # <install|upgrade> <tree> <tag> <hostports file or ''>
     -f "$root/deploy/helm/aiplane/values-onprem.yaml" -f "$root/deploy/helm/aiplane/shapes/local.yaml" -f "$root/deploy/helm/aiplane/shapes/$SHAPE.yaml" \
     --set image.tag="$3" --set-file files.platformConfig="$root/config/default.yaml" ${args[@]+"${args[@]}"} | grep -E "^(STATUS|REVISION)" | tr '\n' ' '
   echo
-  "$HERE/verify-images.sh" "$NS"   # old tag: digest against the v0.2.0 build; new: digest and git sha against the tree
+  "$HERE/verify-images.sh" "$NS"   # old tag: digest, or the label of the tag's commit, against the v0.2.0 build; new: digest and git sha against the tree
 }
 # the session_context entry of the host ports file changed after v0.2.0 (static audience -> http adapter): each side gets its own tree's file
 hostports() { [ ${#HP[@]} -gt 0 ] && echo "$1/deploy/local/smoke/${HP[0]}" || true; }
@@ -84,7 +84,10 @@ build_old() {   # old images from `git archive`, a distinct tag; the old tree is
   [ -d "$OLD" ] || { mkdir -p "$OLD"; git -C "$REPO" archive "$OLD_REF" | tar -x -C "$OLD"; }
   local names="retrieval-api job-api chat-api worker bridge migrate" missing=""
   [ "$1" = sources ] && names="$names worker-parse"
-  for n in $names; do docker image inspect "aiplane-$n:$OLD_REF" >/dev/null 2>&1 || missing="$missing $n"; done
+  local sha; sha=$(git -C "$REPO" rev-parse "$OLD_REF^{commit}")
+  # the v0.2.0 build.sh predates the label: add it to the extracted copy, so verify-images.sh can check the old images by the tag's commit
+  grep -q org.aiplane.git-sha "$OLD/deploy/docker/build.sh" || sed -i.bak "s|--label com.docker.compose.project=aiplane|& --label org.aiplane.git-sha=$sha|" "$OLD/deploy/docker/build.sh"
+  for n in $names; do [ "$(docker image inspect "aiplane-$n:$OLD_REF" --format '{{index .Config.Labels "org.aiplane.git-sha"}}' 2>/dev/null)" = "$sha" ] || missing="$missing $n"; done
   [ -n "$missing" ] || return 0
   [ "$(free_gb)" -ge 10 ] || { echo "refusing: $(free_gb) GB free, need >= 10 to build the old images" >&2; exit 3; }
   ( cd "$OLD" && ONLY="${missing# }" sh deploy/docker/build.sh "$OLD_REF" )

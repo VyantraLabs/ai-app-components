@@ -6,6 +6,7 @@
 # (crictl) resolves either to the config digest, which is what `docker image inspect` calls .Id.
 # With the containerd image store (CI) the host .Id is an index digest that never equals the node's: then the pod's node image counts as the
 # built one when its org.aiplane.git-sha label (crictl inspecti) equals the host image's label. Digest equality stays an accepting path.
+# An image with another tag than `local` (the old v0.2.0 build of the upgrade suites) must carry the label of that tag's commit.
 # Prints pod | image | built sha | imageID digest | OK/STALE. Escape hatch: AIPLANE_SKIP_IMAGE_CHECK=1 (loud warning).
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -34,7 +35,11 @@ try:
 except Exception:
     pass')" ]; then id=$digest; fi
     if [ "$result" = OK ] && [ "$id" != "$digest" ]; then result=STALE; note=" (pod runs a different image than the host build)"; fi
-    if [ "$result" = OK ] && [ "${name##*:}" = local ]; then   # a pinned old tag (v0.2.0) has no label by design
+    if [ "$result" = OK ] && [ "${name##*:}" != local ]; then   # a pinned old tag (v0.2.0): upgrade.sh labels its build with the tag's commit
+      tagsha=$(git -C "$REPO" rev-parse --verify -q "${name##*:}^{commit}" 2>/dev/null || true)
+      if [ -z "$tagsha" ] || [ "$built" != "$tagsha" ]; then result=STALE; note=" (built from ${built:-no label}, tag ${name##*:} is ${tagsha:-unknown})"; fi
+    fi
+    if [ "$result" = OK ] && [ "${name##*:}" = local ]; then
       base=${built%-dirty}; dirty=""; [ "$base" != "$built" ] && dirty=1
       if [ -z "$base" ] || [ "$dirty" != "$want_dirty" ] \
          || { [ "$base" != "$head" ] && ! git -C "$REPO" diff --quiet "$base" HEAD -- src pyproject.toml deploy/docker deploy/stubhost 2>/dev/null; }; then

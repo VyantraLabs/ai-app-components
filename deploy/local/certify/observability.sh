@@ -2,7 +2,7 @@
 # Certification of telemetry (suite tests/certify/observability): install shape E with audit to NATS and OTLP export to this machine,
 # run the aiplane.certify CLI (component observability) against port-forwards, then once more with the chaos hook off, and uninstall.
 # Usage: observability.sh   Env: OUT (report directory), PY (python with aiplane's dev and bus extras).
-# A real OpenTelemetry collector (otel-collector.yaml, image otel/opentelemetry-collector:0.167.0 loaded into kind beforehand) sits between the
+# A real OpenTelemetry collector (otel-collector.yaml, image otel/opentelemetry-collector:0.167.0, pulled by the node unless already loaded) sits between the
 # pods and the suite's receiver. Holds the cluster lock from install to uninstall.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../smoke/lib.sh"; guard
@@ -31,7 +31,9 @@ HOST_IP=$(docker exec "$CLUSTER-worker" getent ahostsv4 host.docker.internal 2>/
 [ -n "$HOST_IP" ] || HOST_IP=$(docker network inspect kind -f '{{range .IPAM.Config}}{{println .Gateway}}{{end}}' | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -1 || true)
 [ -n "$HOST_IP" ] || { echo "no IPv4 address for the host (host.docker.internal, kind network gateway)" >&2; exit 5; }
 sed "s/host.docker.internal/$HOST_IP/" "$HERE/certify/otel-collector.yaml" | kc apply -f - >/dev/null
-kc -n aiplane-otel rollout status deploy/otel-collector --timeout=120s
+if ! kc -n aiplane-otel rollout status deploy/otel-collector --timeout=180s; then   # the cleanup trap deletes the namespace: show why first
+  kc -n aiplane-otel describe pods 2>&1 | tail -60; kc -n aiplane-otel logs deploy/otel-collector --tail=50 2>&1 || true; exit 6
+fi
 secret $NS aiplane-owner-db "url=$(dsn aiplane_owner $DB)"
 secret $NS aiplane-retrieval-db "url=$(dsn aiplane_retrieval $DB)"
 secret $NS aiplane-chat-db "url=$(dsn aiplane_chat $DB)"
