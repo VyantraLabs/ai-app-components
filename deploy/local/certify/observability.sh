@@ -26,8 +26,10 @@ ensure_roles; create_db $DB
 echo "-- scaling Temporal, MinIO and the second cache (redis) to 0"; deps_scale 0 temporal minio redis
 ns_up $NS
 # host.docker.internal answers an IPv6 address first and the collector's exporter times out on it: give it the IPv4 one
-HOST_IP=$(docker exec "$CLUSTER-worker" getent ahostsv4 host.docker.internal | awk 'NR==1{print $1}')
-[ -n "$HOST_IP" ] || { echo "host.docker.internal has no IPv4 address from the kind node" >&2; exit 5; }
+HOST_IP=$(docker exec "$CLUSTER-worker" getent ahostsv4 host.docker.internal 2>/dev/null | awk 'NR==1{print $1}' || true)
+# Linux Docker (a CI runner) has no host.docker.internal: the host is the kind network's gateway (the suite's receiver listens on 0.0.0.0)
+[ -n "$HOST_IP" ] || HOST_IP=$(docker network inspect kind -f '{{range .IPAM.Config}}{{println .Gateway}}{{end}}' | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -1 || true)
+[ -n "$HOST_IP" ] || { echo "no IPv4 address for the host (host.docker.internal, kind network gateway)" >&2; exit 5; }
 sed "s/host.docker.internal/$HOST_IP/" "$HERE/certify/otel-collector.yaml" | kc apply -f - >/dev/null
 kc -n aiplane-otel rollout status deploy/otel-collector --timeout=120s
 secret $NS aiplane-owner-db "url=$(dsn aiplane_owner $DB)"

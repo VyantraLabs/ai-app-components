@@ -1,14 +1,16 @@
 name: certify
 
 # Not on every push: the parse sandbox inside the chart's worker-parse pod, on a kind cluster on a GitHub runner
-# (amd64, a kernel with Landlock). Run it by hand and for every release tag. The `suites` job runs only by hand, with the `suites` input.
+# (amd64, a kernel with Landlock). Run it by hand and for every release tag. On a `v*` tag the `suites` job also runs every certification suite that
+# fits a hosted runner, one matrix entry (one runner, one kind cluster) per suite. By hand: input `suites` = `all` or names, e.g. `retrieval,realtime`.
+# What cannot run on a runner, and why: docs/dev/CERTIFY-ON-RUNNERS.md.
 on:
   workflow_dispatch:
     inputs:
       suites:
-        description: "Also run the shape A, F and C certification suites (about 3 hours max)"
-        type: boolean
-        default: false
+        description: "Also run certification suites: `all`, or names separated by commas (see docs/dev/CERTIFY-ON-RUNNERS.md). Empty: the fast job only"
+        type: string
+        default: ""
   push:
     tags: ["v*"]
 
@@ -113,21 +115,77 @@ jobs:
         if: always()
         run: kind delete cluster --name aiplane-local || true
 
-  # The certification suite (python -m aiplane.certify, chaos hook = KubectlChaos on this runner's kind cluster) for shapes A (retrieval),
-  # F (sources and parsing) and C (real-time), one shape at a time: each script installs its shape, runs the suite once with chaos on,
-  # and uninstalls before the next. The scripts exit 0 whatever the verdict, so the gate steps read the JSON reports.
-  suites:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.suites }}
+  # Which suites run: all of them on a tag, else the dispatch input. The list is the one place that names the suites.
+  # Fields: suite (matrix name), script (under deploy/local/certify/, with its argument), component (report name, gate), images (slim: slim and
+  # stubhost; parse: also worker-parse; none: the script builds its own, upgrade.sh builds the v0.2.0 and the current images), timeout (minutes).
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+      any: ${{ steps.pick.outputs.any }}
+    env:
+      SELECTED: ${{ github.event_name == 'push' && 'all' || inputs.suites }}
+      ALL_SUITES: >-
+        [
+        {"suite":"retrieval","script":"retrieval.sh","component":"retrieval","images":"slim","timeout":75},
+        {"suite":"sources","script":"sources.sh","component":"sources","images":"parse","timeout":120},
+        {"suite":"realtime","script":"realtime.sh","component":"realtime","images":"slim","timeout":90},
+        {"suite":"jobs","script":"jobs.sh","component":"jobs","images":"slim","timeout":90},
+        {"suite":"agents","script":"agents.sh","component":"agents","images":"slim","timeout":90},
+        {"suite":"connectors","script":"connectors.sh","component":"connectors","images":"slim","timeout":90},
+        {"suite":"speech","script":"speech.sh","component":"speech","images":"slim","timeout":75},
+        {"suite":"observability","script":"observability.sh","component":"observability","images":"slim","timeout":75},
+        {"suite":"upgrade-retrieval","script":"upgrade.sh retrieval","component":"retrieval","images":"none","timeout":75},
+        {"suite":"upgrade-jobs","script":"upgrade.sh jobs","component":"jobs","images":"none","timeout":75},
+        {"suite":"upgrade-agents","script":"upgrade.sh agents","component":"agents","images":"none","timeout":75}
+        ]
+    steps:
+      - id: pick
+        run: |
+          python3 -I - <<'PY'
+          import json, os
+          allsuites = json.loads(os.environ["ALL_SUITES"])
+          want = [w.strip() for w in os.environ["SELECTED"].split(",") if w.strip()]
+          names = {s["suite"] for s in allsuites}
+          unknown = [w for w in want if w != "all" and w not in names]
+          if unknown:
+              raise SystemExit(f"unknown suites: {unknown}; known: {sorted(names)}")
+          chosen = allsuites if "all" in want else [s for s in allsuites if s["suite"] in want]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"matrix={json.dumps({'include': chosen})}\nany={'true' if chosen else 'false'}\n")
+          print("suites:", [s["suite"] for s in chosen])
+          PY
+
+  # The certification suite (python -m aiplane.certify, chaos hook = KubectlChaos on this runner's kind cluster), one suite per runner: the script
+  # installs its shape, runs the suite once with chaos on (CERTIFY_CHAOS_ONLY), and uninstalls. The scripts exit 0 whatever the verdict,
+  # so the gate step reads the JSON report: a `failed` verdict or a missing report turns the job red. Known open findings (docs/dev/BACKLOG.md)
+  # are not excluded: a suite that still shows them is red.
+  suites:
+    needs: plan
+    if: ${{ needs.plan.outputs.any == 'true' }}
+    name: suite ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       CERTIFY_CHAOS_ONLY: "1"
       SKIP_ROUTES: "1"
-      LOCK: /tmp/aiplane-cluster.lock   # the scripts' cluster lock directory (their default is a path of the local machine)
+      # the scripts' cluster lock directory, under three names (their default is a path of the local machine); nobody else holds it on this runner
+      LOCK: /tmp/aiplane-cluster.lock
       AIPLANE_CLUSTER_LOCK: /tmp/aiplane-cluster.lock
+      CLUSTER_LOCK: /tmp/aiplane-cluster.lock
       OUT: ${{ github.workspace }}/certify-reports
+      SUITE_SCRIPT: ${{ matrix.script }}
+      SUITE_COMPONENT: ${{ matrix.component }}
+      SUITE_IMAGES: ${{ matrix.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # the upgrade suites build the v0.2.0 tag with git archive
+          persist-credentials: false
       - name: Free disk
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
@@ -143,44 +201,39 @@ jobs:
           tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" linux-amd64/helm
           mv "$RUNNER_TEMP/linux-amd64/helm" "$RUNNER_TEMP/bin/helm"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: Python with the suite's dependencies
+      - name: Python with the suites' dependencies
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --no-cache-dir -e ".[retrieval,genflow,realtime,bus,limiter,dev]"
+          "$RUNNER_TEMP/venv/bin/pip" install --no-cache-dir -e ".[retrieval,genflow,agents,realtime,speech,connectors,bus,limiter,dev]"
           echo "PY=$RUNNER_TEMP/venv/bin/python" >> "$GITHUB_ENV"
       - name: Cluster, Calico, dependencies
         run: |
           deploy/local/up.sh
           deploy/local/deps.sh up
       - name: Build and load the amd64 images
+        if: ${{ matrix.images != 'none' }}
         run: |
           deploy/local/build-images.sh slim
           deploy/local/build-images.sh stubhost
-          deploy/local/build-images.sh parse
+          if [ "$SUITE_IMAGES" = parse ]; then deploy/local/build-images.sh parse; fi
           df -h /
-      - name: Shape A, retrieval
-        run: deploy/local/certify/retrieval.sh
-      - name: Shape F, sources and parsing
+      - name: Certification suite
+        run: |
+          set -o pipefail
+          # shellcheck disable=SC2086  # the script name and its one argument
+          deploy/local/certify/$SUITE_SCRIPT 2>&1 | tee "suite-$SUITE_COMPONENT.log"
+      - name: Summary and gate
         if: ${{ !cancelled() }}
-        run: deploy/local/certify/sources.sh
-      - name: Shape C, real-time
-        if: ${{ !cancelled() }}
-        run: deploy/local/certify/realtime.sh
-      # KNOWN FINDINGS, fix pending (the JetStream work): events lost during a bridge outage, and the cache restart check. The suite reports them as
-      # failures (nothing is excluded); this step keeps the workflow green until the fix is decided. Drop continue-on-error then.
-      - name: Gate, real-time (known failures, pending decision)
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: python3 -I deploy/local/certify/ci_summary.py certify-reports realtime --gate realtime
-      - name: Summary and gate, retrieval and sources
-        if: ${{ !cancelled() }}
-        run: python3 -I deploy/local/certify/ci_summary.py certify-reports retrieval sources realtime --gate retrieval sources
+        run: python3 -I deploy/local/certify/ci_summary.py certify-reports "$SUITE_COMPONENT" --gate "$SUITE_COMPONENT"
       - name: Upload reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: certify-reports
-          path: certify-reports/*.md certify-reports/*.json
+          name: certify-reports-${{ matrix.suite }}
+          path: |
+            certify-reports/*.md
+            certify-reports/*.json
+            suite-*.log
           if-no-files-found: warn
       - name: Diagnostics
         if: failure()
@@ -189,12 +242,18 @@ jobs:
           kubectl get pods -A -o wide > diag/pods.txt 2>&1 || true
           kubectl get events -A --sort-by=.lastTimestamp > diag/events.txt 2>&1 || true
           kubectl describe pods -A > diag/describe.txt 2>&1 || true
-          df -h / > diag/disk.txt
+          kubectl describe nodes > diag/nodes.txt 2>&1 || true
+          for ns in $(kubectl get ns -o name 2>/dev/null | sed 's|namespace/||' | grep '^aiplane-'); do
+            for p in $(kubectl -n "$ns" get pods -o name 2>/dev/null); do
+              kubectl -n "$ns" logs "$p" --all-containers --tail=300 > "diag/log-$ns-${p#pod/}.txt" 2>&1 || true
+            done
+          done
+          df -h / > diag/disk.txt; docker images > diag/images.txt 2>&1 || true
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: certify-suites-diagnostics
+          name: certify-diagnostics-${{ matrix.suite }}
           path: diag
           if-no-files-found: ignore
       - name: Tear down
