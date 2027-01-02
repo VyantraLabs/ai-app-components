@@ -5,7 +5,6 @@
 
 FROM python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254 AS build
 ARG EXTRAS
-ARG UV_VERSION=0.11.32
 # The build context has no .git, so the version comes from here (build.sh passes the git tag).
 ARG AIPLANE_VERSION=0.0.0+unknown
 ENV SETUPTOOLS_SCM_PRETEND_VERSION=${AIPLANE_VERSION}
@@ -14,13 +13,18 @@ ENV SETUPTOOLS_SCM_PRETEND_VERSION=${AIPLANE_VERSION}
 ARG ENCODINGS=o200k_base
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
 WORKDIR /src
-RUN pip install "uv==${UV_VERSION}" && uv venv /opt/venv
+# uv and the build backend (hatchling, hatch-vcs) come from hash-locked files; the uv version is in requirements-uv.in.
+# Regenerate: uv pip compile deploy/docker/requirements-{uv,build}.in --generate-hashes --universal --python-version 3.11 -o <same name>.txt
+COPY deploy/docker/requirements-uv.txt deploy/docker/requirements-build.txt deploy/docker/
+RUN pip install --no-cache-dir --require-hashes -r deploy/docker/requirements-uv.txt \
+ && uv venv /opt/venv \
+ && uv pip install --require-hashes --python /opt/venv/bin/python -r deploy/docker/requirements-build.txt
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src ./src
 # Non-editable install: the final stage gets site-packages only, not the source tree.
 # CPU torch: docling (parsing) pulls torch, whose PyPI Linux wheel adds gigabytes of CUDA
 # libraries, and the chart schedules no GPU.
-RUN test -n "${EXTRAS}" && uv pip install --torch-backend=cpu --python /opt/venv/bin/python ".[${EXTRAS}]"
+RUN test -n "${EXTRAS}" && uv pip install --torch-backend=cpu --no-build-isolation --python /opt/venv/bin/python ".[${EXTRAS}]"
 # tiktoken names cached files after the sha1 of the download URL, so the cache is filled by
 # tiktoken itself rather than by copying files by name.
 RUN mkdir /opt/tiktoken-cache \

@@ -4,7 +4,7 @@ version: 2
 updates:
   - package-ecosystem: pip
     # pyproject.toml (base dependencies and every extra) and the hash-locked workflow requirements
-    directories: [/, /.github/requirements]
+    directories: [/, /.github/requirements, /deploy/docker, /deploy/stubhost]
     schedule: {interval: weekly}
     open-pull-requests-limit: 1
     commit-message: {prefix: deps}
