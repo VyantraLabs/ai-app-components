@@ -4,6 +4,10 @@ All notable changes are listed here, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.5.8] - 2027-01-02
+
+- Security: the image build lock now installs uv 0.13.12 (was 0.11.32; Dependabot alert #6, critical, fixed in 0.13.4).
+
 ## [0.5.7] - 2027-01-02
 
 - Security: CI lock files now pin soupsieve 4.1.6 (three Dependabot alerts; pulled in by beautifulsoup4 via docling, so the worker-parse image) and pillow 13.1.0 (one alert; pulled in by python-pptx and the docling stack). `ci.txt` is compiled for Python 3.11.5 or newer.
