@@ -92,3 +92,8 @@ def test_locks_pin_patched_soupsieve():
         if found:
             assert int(found.group(1)) >= 4, path
     assert re.search(r"^soupsieve==", (GH / "requirements/ci.txt").read_text(), re.MULTILINE)
+
+
+def test_build_lock_has_editables_for_editable_installs():
+    # `pip install --no-build-isolation -e .` with hatchling needs `editables` (PEP 660); it failed on CI without it.
+    assert re.search(r"^editables==", (GH / "requirements/build.txt").read_text(), re.MULTILINE)
