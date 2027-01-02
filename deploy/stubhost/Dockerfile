@@ -1,6 +1,6 @@
 # Build (arm64 and amd64 both work, the base is multi-arch):
 #   docker build --label com.docker.compose.project=aiplane -t aiplane-stubhost -f deploy/stubhost/Dockerfile deploy/stubhost
-FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 # Hash-locked for all platforms (lxml and pillow ship per-arch wheels). Regenerate:
 #   uv pip compile requirements.in --generate-hashes --universal --python-version 3.11 -o requirements.txt
 COPY requirements.txt /tmp/requirements.txt
