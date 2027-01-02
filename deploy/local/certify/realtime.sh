@@ -34,7 +34,7 @@ secret $NS aiplane-nats url=nats://nats.aiplane-deps.svc:4222
 secret $NS aiplane-centrifugo api-key=dev-api-key-change-me
 secret $NS aiplane-host-api token=stub-token
 stub_up $NS
-shape_install realtime $NS --set migrate.enabled=true --set components.bridge.database=true   # the migrate Job creates ai_job_watch and grants the bridge role
+shape_install realtime $NS --set migrate.enabled=true --set components.bridge.database=true --set config.eventsDurability=jetstream   # JetStream named here, not left to the chart default; the migrate Job creates ai_job_watch and grants the bridge role
 forward() {   # <local port> <namespace> <svc> <remote port>: restarted in a loop, a port-forward dies with the pod the suite kills
   ( while true; do kc -n "$2" port-forward "svc/$3" "$1:$4" >/dev/null 2>&1 || true; sleep 0.3; done ) & PFS+=($!)
 }
