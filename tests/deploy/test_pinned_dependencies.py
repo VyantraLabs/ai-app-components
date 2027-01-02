@@ -70,3 +70,16 @@ def test_dependabot_sees_docker_locks():
     updates = yaml.safe_load((GH / "dependabot.yml").read_text())["updates"]
     [pip] = [u for u in updates if u["package-ecosystem"] == "pip"]
     assert {"/deploy/docker", "/deploy/stubhost"} <= set(pip["directories"])
+
+
+def test_dockerignore_lets_the_dockerfile_copy_its_lock_files():
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    allowed = (root / ".dockerignore").read_text().splitlines()
+    copied = re.findall(r"deploy/docker/requirements-[\w.-]+\.txt", "\n".join(
+        line for line in (root / "deploy/docker/Dockerfile").read_text().splitlines() if line.startswith("COPY ")))
+    assert copied
+    for src in copied:
+        assert f"!{src}" in allowed, src

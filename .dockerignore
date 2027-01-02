@@ -5,5 +5,7 @@
 !LICENSE
 !NOTICE
 !src/
+!deploy/docker/requirements-uv.txt
+!deploy/docker/requirements-build.txt
 **/__pycache__
 **/*.pyc
