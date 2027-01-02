@@ -297,3 +297,7 @@ Tests run under pytest with assert statements active (no -O), and ci.yml runs th
 
 N/A: no dynamic analysis tool is used, so no vulnerabilities have been discovered by one. https://github.com/VyantraLabs/ai-app-components/blob/main/.github/workflows/certify.yml
 
+
+## Scorecard notes
+
+- Branch-Protection reads -1 ("internal error") because the default `GITHUB_TOKEN` of the scorecard workflow cannot read classic branch protection rules; fixing it needs a fine-grained token with read-only Administration on this repository, which we have not created. Scorecard leaves a -1 check out of the total.
