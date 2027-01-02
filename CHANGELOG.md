@@ -10,6 +10,7 @@ All notable changes are listed here, newest first. The format follows [Keep a Ch
 - Certification: on version tags `certify.yml` runs every suite that can run on a GitHub runner (retrieval, sources, real-time in JetStream mode, jobs, agents, connectors, speech, observability, upgrade checks), one matrix entry per runner. `workflow_dispatch` input `suites` is now a list (`all`, or `retrieval,realtime`). What cannot run there: `docs/dev/CERTIFY-ON-RUNNERS.md`.
 - Supply chain: uv, python-docx, python-pptx and the build backend (hatchling, hatch-vcs) install from hash-locked files; the redis and valkey images in the CI matrix are digest-pinned. The Docker build context now includes the lock files.
 - Docs: why Scorecard Branch-Protection reads -1 (`docs/dev/openssf-badge-submission.md`).
+- **Rename:** the meetings pack's two demo roles and the sample titles were renamed; see the pack config. Test groups, users and fixtures follow. Tests assert the same things.
 
 ## [0.5.6] - 2026-12-31
 

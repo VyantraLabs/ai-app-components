@@ -14,7 +14,7 @@ from aiplane.retrieval.parsing import parser_for
 from aiplane.retrieval.pgstore import PostgresChunkStore
 from aiplane.retrieval.service import RetrievalService
 
-DOCS = [("acme", "notes"), ("acme", "salaries"), ("acme", "board"), ("acme", "roadmap"), ("globex", "notes")]
+DOCS = [("acme", "notes"), ("acme", "salaries"), ("acme", "report"), ("acme", "roadmap"), ("globex", "notes")]
 
 
 async def main() -> None:

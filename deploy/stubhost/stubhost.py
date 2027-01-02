@@ -44,7 +44,7 @@ def _docx() -> bytes:
     import docx
 
     d = docx.Document()
-    d.add_heading("Board Pack", level=1)
+    d.add_heading("Quarterly Report", level=1)
     d.add_paragraph("Revenue grew in the third quarter.")
     out = io.BytesIO()
     d.save(out)
@@ -133,7 +133,7 @@ _MD, _DOCX, _PPTX, _PDF = "text/markdown", "application/vnd.openxmlformats-offic
 DOCUMENTS = {
     ("acme", "notes"): ("notes.md", _MD, [], lambda: b"# Notes\n\nThe team lunch is on Friday.\n"),
     ("acme", "salaries"): ("salaries.md", _MD, ["group:finance"], lambda: b"# Salaries\n\nThe salary bands are confidential.\n"),
-    ("acme", "board"): ("board.docx", _DOCX, [], _docx),
+    ("acme", "report"): ("report.docx", _DOCX, [], _docx),
     ("acme", "roadmap"): ("roadmap.pptx", _PPTX, ["group:eng"], _pptx),
     ("acme", "memo"): ("memo.pdf", _PDF, [], _pdf_text),
     ("acme", "scan"): ("scan.pdf", _PDF, ["group:finance"], _pdf_scanned),

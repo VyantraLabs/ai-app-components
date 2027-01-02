@@ -39,7 +39,7 @@ def make_docx() -> bytes:
     import docx
 
     d = docx.Document()
-    d.add_heading("Board Pack", level=1)
+    d.add_heading("Quarterly Report", level=1)
     d.add_paragraph("Intro paragraph.")
     d.add_heading("Finance", level=2)
     d.add_paragraph("Revenue grew.")
@@ -90,7 +90,7 @@ def make_pdf() -> bytes:
         table += [text(78 + j * 150, 535 - i * 22, v, font=2 if i == 0 else 1) for j, v in enumerate(row)]
     pages = [
         running(1) + [
-            text(72, 710, "Quarterly Board Report", 22, 2),
+            text(72, 710, "Quarterly Report", 22, 2),
             text(72, 665, "1. Finance", 15, 2),
             text(72, 640, "Revenue grew strongly during the quarter because new customers signed"),
             text(72, 626, "multi year contracts and churn stayed low across every region we serve."),
@@ -101,7 +101,7 @@ def make_pdf() -> bytes:
         ],
         running(2) + [
             text(72, 710, "2. Risk", 15, 2),
-            text(72, 685, "The main risk is supplier concentration which the board reviews monthly."),
+            text(72, 685, "The main risk is supplier concentration which the team reviews monthly."),
             text(72, 671, "Mitigation plans are in place and are tracked by the operations team."),
         ],
     ]

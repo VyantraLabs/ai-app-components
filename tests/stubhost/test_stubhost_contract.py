@@ -59,7 +59,7 @@ async def test_documents_are_served_with_their_access_lists(base):
     assert notes.data.startswith(b"# Notes") and notes.acl_principals == []
     assert (await source.fetch("acme", "salaries")).acl_principals == ["group:finance"]
     assert (await source.fetch("globex", "notes")).data != notes.data
-    for doc_id, magic in [("board", "word/document.xml"), ("roadmap", "ppt/slides/slide1.xml"), ("hostile", "ppt/slides/slide1.xml")]:
+    for doc_id, magic in [("report", "word/document.xml"), ("roadmap", "ppt/slides/slide1.xml"), ("hostile", "ppt/slides/slide1.xml")]:
         blob = await source.fetch("acme", doc_id)
         assert magic in zipfile.ZipFile(io.BytesIO(blob.data)).namelist()
     hostile = zipfile.ZipFile(io.BytesIO((await source.fetch("acme", "hostile")).data))

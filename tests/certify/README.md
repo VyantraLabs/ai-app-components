@@ -102,7 +102,7 @@ host's token verifier are not exercised on their own.
 
 `--url` is the job API; the retrieval API goes in the config as `urls.retrieval` (parsing results are read through search). The suite
 seeds itself through the job API (`pack_ingest` as the authorised user and the other tenant); your host's `document_source` must serve the
-documents in the table at the top of `tests/certify/sources/sources_kit.py` (notes, salaries, board docx, roadmap pptx, memo text PDF,
+documents in the table at the top of `tests/certify/sources/sources_kit.py` (notes, salaries, report docx, roadmap pptx, memo text PDF,
 scan image-only PDF, hostile pptx, and the other tenant's notes; `deploy/stubhost` serves them). Local recipe: `deploy/local/certify/sources.sh`
 (config `sources.local.yaml`; chaos targets `worker-parse`, `worker-ingest`, `job-api`, `postgres`, `temporal`, `cache`).
 

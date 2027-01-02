@@ -23,7 +23,7 @@ XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 MD = """Preamble line.
 
-# Board Pack
+# Quarterly Report
 
 <!-- page: 1 -->
 Intro paragraph one.
@@ -54,13 +54,13 @@ def test_markdown_sections_blocks_pages_and_ids():
     ids = [s.section_id for s in tree.sections]
     assert ids == ["s0", "s1", "s2", "s3", "s4"]
     assert tree.sections[0].blocks[0].text == "Preamble line."
-    board, finance, details, risk = tree.sections[1], tree.sections[2], tree.sections[3], tree.sections[4]
-    assert board.heading_path == ["Board Pack"]
-    assert finance.heading_path == ["Board Pack", "Finance"] and finance.level == 2
-    assert details.heading_path == ["Board Pack", "Finance", "Details"]
-    assert risk.heading_path == ["Board Pack", "Risk"]
-    assert [b.block_id for b in board.blocks] == ["s1.b0", "s1.b1"]
-    assert board.blocks[0].page == 1
+    report, finance, details, risk = tree.sections[1], tree.sections[2], tree.sections[3], tree.sections[4]
+    assert report.heading_path == ["Quarterly Report"]
+    assert finance.heading_path == ["Quarterly Report", "Finance"] and finance.level == 2
+    assert details.heading_path == ["Quarterly Report", "Finance", "Details"]
+    assert risk.heading_path == ["Quarterly Report", "Risk"]
+    assert [b.block_id for b in report.blocks] == ["s1.b0", "s1.b1"]
+    assert report.blocks[0].page == 1
     assert [b.kind for b in finance.blocks] == ["list", "table", "paragraph"]
     assert finance.blocks[1].page == 2
     assert (finance.page_start, finance.page_end) == (1, 2)  # heading was seen on page 1
@@ -101,9 +101,9 @@ def test_pptx_parser():
 def test_docx_parser():
     tree = DocxParser().parse(blob("").model_copy(update={"data": make_docx(), "filename": "d.docx"}))
     titles = [(s.title, s.level) for s in tree.sections]
-    assert titles == [("Board Pack", 1), ("Finance", 2), ("Risk", 2)]
+    assert titles == [("Quarterly Report", 1), ("Finance", 2), ("Risk", 2)]
     finance = tree.sections[1]
-    assert finance.heading_path == ["Board Pack", "Finance"]
+    assert finance.heading_path == ["Quarterly Report", "Finance"]
     assert [b.kind for b in finance.blocks] == ["paragraph", "list", "table"]
     assert finance.blocks[1].text == "- first point\n- second point"
     assert "| Cash | 10 |" in finance.blocks[2].text
@@ -171,10 +171,10 @@ def test_docling_docx_headings_lists_table_and_furniture():
     tree = docling_parse(out.getvalue(), "d.docx")
 
     assert [(s.title, s.level) for s in tree.sections] == [
-        ("Board Pack", 1), ("Finance", 2), ("Risk", 2), ("Appendix", 3),
+        ("Quarterly Report", 1), ("Finance", 2), ("Risk", 2), ("Appendix", 3),
     ]
     finance, appendix = tree.sections[1], tree.sections[3]
-    assert finance.heading_path == ["Board Pack", "Finance"]
+    assert finance.heading_path == ["Quarterly Report", "Finance"]
     assert blocks_of(finance) == [
         ("paragraph", "Revenue grew."),
         ("list", "- first point\n- second point"),
@@ -650,7 +650,7 @@ def test_docling_pdf_sections_table_and_page_anchors():
 
     # docling's layout model gives every PDF heading level 1
     assert [(s.title, s.level, s.page_start) for s in tree.sections] == [
-        ("Quarterly Board Report", 1, 1), ("1. Finance", 1, 1), ("2. Risk", 1, 2),
+        ("Quarterly Report", 1, 1), ("1. Finance", 1, 1), ("2. Risk", 1, 2),
     ]
     finance, risk = tree.sections[1], tree.sections[2]
     assert [b.kind for b in finance.blocks] == ["paragraph", "list", "table", "paragraph"]

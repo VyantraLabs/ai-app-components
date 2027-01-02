@@ -70,6 +70,6 @@ def test_negatives():
     assert detect_agenda(tree_of("## Agenda\n- only one item\n")) is None  # too few
     mixed = "## Agenda\n- a\n- b\n\n" + "Long prose line. " * 3 + "\n\n" + "more prose here\n" * 4
     assert detect_agenda(tree_of(mixed)) is None  # list is a minority of content
-    long_title = "## Contents of the annual report for the board of directors\n- a\n- b\n"
+    long_title = "## Contents of the annual report for the leadership team\n- a\n- b\n"
     assert detect_agenda(tree_of(long_title)) is None
     assert detect_agenda(tree_of("## Agenda\n\n| a | b |\n| - | - |\n| 1 | 2 |\n")) is None  # one row

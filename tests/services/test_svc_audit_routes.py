@@ -61,7 +61,7 @@ async def test_a_refused_registration_is_denied_with_its_status(http, world, rec
     assert (event.action, event.outcome, event.reason, event.tenant_id, event.correlation_id) == (
         "source.registered", "denied", "http_422", "t2", "req-7")
     assert event.attributes == {"kind": "link", "access_mode": "mirror"} and event.target == {}
-    no_user_text([event], "sharepoint", "Board", "tok-carol")
+    no_user_text([event], "sharepoint", "Report", "tok-carol")
 
 
 @pytest.mark.parametrize("error", [ConnectorDenied("SECRET"), UpstreamError(403, "SECRET"), AuthorizationRequired("https://auth.invalid/x")])

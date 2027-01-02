@@ -143,11 +143,11 @@ async def test_fake_responder_dict_str_and_raise():
 async def test_fake_embed_similarity_and_determinism():
     f = FakeLLM(embed_dim=128)
     a, b, c = await f.embed(
-        ["board approves annual budget", "annual budget approved by board", "weather is sunny"], "e"
+        ["lead approves annual budget", "annual budget approved by lead", "weather is sunny"], "e"
     )
     assert cos(a, a) == pytest.approx(1.0)
     assert cos(a, b) > cos(a, c)
-    assert await f.embed(["board approves annual budget"], "e") == [a]
+    assert await f.embed(["lead approves annual budget"], "e") == [a]
     assert len(a) == 128
     (empty,) = await f.embed([""], "e")
     assert cos(empty, empty) == pytest.approx(1.0)

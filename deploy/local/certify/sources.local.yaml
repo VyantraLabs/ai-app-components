@@ -1,6 +1,6 @@
 # Certification config for the local kind cluster (deploy/local/certify/sources.sh): shape F and the stub host's public dev tokens.
 # Adopters copy this file and replace URLs, tokens and the chaos selectors (tests/certify/README.md). The documents the suite
-# ingests (notes, salaries, board, roadmap, memo, scan, hostile, and globex notes) must be served by your host: see
+# ingests (notes, salaries, report, roadmap, memo, scan, hostile, and globex notes) must be served by your host: see
 # tests/certify/sources/sources_kit.py for the table.
 shape: "F document-pipeline (kind-aiplane-local)"
 urls:

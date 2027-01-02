@@ -30,7 +30,7 @@ ALICE = Identity(tenant_id="t1", user_id="alice")
 BOB = Identity(tenant_id="t1", user_id="bob")
 CAROL = Identity(tenant_id="t2", user_id="carol")  # same group name, other tenant
 
-FOLDER_URL = "https://contoso.sharepoint.com/sites/fin/Shared%20Documents/Board"
+FOLDER_URL = "https://contoso.sharepoint.com/sites/fin/Shared%20Documents/Report"
 FILE_URL = "https://contoso.sharepoint.com/sites/fin/Shared%20Documents/one.md"
 GOOGLE_URL = "https://drive.google.com/drive/folders/abc"
 
@@ -78,11 +78,11 @@ class World:
         return any(needle.lower() in p.text.lower() for p in hits)
 
     def folder(self, perms=None) -> None:
-        """A board folder with two files, readable by grp-fin by default."""
+        """A report folder with two files, readable by grp-fin by default."""
         from aiplane.connectors.contracts import AccessEntry
         perms = perms if perms is not None else [AccessEntry(principal_type="group", principal_id="grp-fin")]
         h = self.harness
-        root = h.add("m365", "root", "Board", folder=True)
+        root = h.add("m365", "root", "Report", folder=True)
         h.link(FOLDER_URL, root)
         h.add("m365", "f1", "a.md", b"# Notes\n\nRevenue grew in cloud.\n", parent="root", perms=perms)
         h.add("m365", "f2", "b.md", b"# Notes\n\nCyber risk is the top risk.\n", parent="root", perms=perms)

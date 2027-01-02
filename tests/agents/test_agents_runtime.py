@@ -128,7 +128,7 @@ async def test_answer_without_valid_citation_is_not_grounded_or_cached(cfg):
 
 
 async def test_cache_hit_has_zero_calls_and_is_not_shared_across_principals(cfg):
-    principals = {("t1", "alice"): {"board"}, ("t1", "bob"): {"staff"}, ("t1", "carol"): {"board"}}
+    principals = {("t1", "alice"): {"lead"}, ("t1", "bob"): {"staff"}, ("t1", "carol"): {"lead"}}
     rt, llm, _ = make(cfg, principals=principals)
     t = turn(persona_id="risk")
     first = await rt.handle_turn(t, ALICE)
@@ -150,7 +150,7 @@ class OwnDocuments(FakeRetriever):
 
 
 @pytest.mark.parametrize("sid", ["s1", None])
-@pytest.mark.parametrize("principals", [{}, {("t1", "alice"): {"board"}, ("t1", "bob"): {"staff"}}])
+@pytest.mark.parametrize("principals", [{}, {("t1", "alice"): {"lead"}, ("t1", "bob"): {"staff"}}])
 async def test_a_cached_answer_never_reaches_another_user_or_a_session_channel(cfg, sid, principals):
     publisher = InMemoryPublisher()
     rt, llm, _ = make(cfg, retriever=OwnDocuments(), principals=principals, publish=realtime_publish(publisher))

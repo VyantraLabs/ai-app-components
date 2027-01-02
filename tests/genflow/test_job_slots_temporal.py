@@ -251,10 +251,10 @@ async def test_a_worker_restart_mid_job_leaks_no_slot(harness):
 
 async def test_map_reduce_with_a_child_translation_completes_under_a_cap_of_one(harness):
     stack = harness.stack
-    stack.documents.add(blob_for(TENANT, "board", "# Budget\nThe budget raises capex.\n"))
+    stack.documents.add(blob_for(TENANT, "report", "# Budget\nThe budget raises capex.\n"))
     inp = MapReduceInput(
         tenant_id=TENANT, session_id=SESSION, user_id="u1", artifact_type="insights",
-        spec=recipes(stack.deps.config)["insights"], doc_ids=["board"], persona_ids=["risk"],
+        spec=recipes(stack.deps.config)["insights"], doc_ids=["report"], persona_ids=["risk"],
         items=[{"id": "1", "title": "Budget"}], languages=["fr"], retry_window_s=0,
     )
     async with harness.workers():

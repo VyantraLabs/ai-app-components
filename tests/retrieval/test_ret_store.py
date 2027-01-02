@@ -61,7 +61,7 @@ async def test_access_rule_users_tenantwide_and_tenant_isolation():
     await add(store, "# L\nboard secret budget legal only\n", "leg", acl=["g:legal", "u:ann"])
     await add(store, "# O\nboard secret budget other tenant\n", "oth", tenant="t2")
 
-    q = "board secret budget"
+    q = "lead secret budget"
     anon = ids(await search(store, q, []))
     assert anon == {"wide:s0:0"}
     fin = ids(await search(store, q, ["g:finance"]))

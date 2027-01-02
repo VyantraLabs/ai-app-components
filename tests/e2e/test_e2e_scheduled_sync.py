@@ -63,7 +63,7 @@ class Cloud:
 
 
 class Graph(Cloud):
-    link = "https://contoso.sharepoint.com/sites/board/Shared%20Documents/Q3"
+    link = "https://contoso.sharepoint.com/sites/lead/Shared%20Documents/Q3"
 
     def __call__(self, request):
         if response := self.token(request):
@@ -92,7 +92,7 @@ class Graph(Cloud):
         if path == "/v1.0/drives/d1/items/P1/content":
             return httpx.Response(302, headers={"location": "https://contoso.sharepoint.com/dl"})
         if path == "/v1.0/drives/d1/items/P1/permissions":
-            grants = [{"id": "1", "roles": ["read"], "grantedToV2": {"group": {"id": "grp-board"}}}]
+            grants = [{"id": "1", "roles": ["read"], "grantedToV2": {"group": {"id": "grp-leads"}}}]
             return httpx.Response(200, json={"value": grants if self.shared else []})
         if path.endswith("/delta"):
             return httpx.Response(200, json={
@@ -121,7 +121,7 @@ class Drive(Cloud):
                 return httpx.Response(200, content=self.body, headers={"content-type": "text/markdown"})
             return httpx.Response(200, json=paper)
         if path == "/files/1PaperIdAbcdef/permissions":
-            grants = [{"id": "1", "type": "group", "emailAddress": "grp-board", "role": "reader"}]
+            grants = [{"id": "1", "type": "group", "emailAddress": "grp-leads", "role": "reader"}]
             return httpx.Response(200, json={"permissions": grants if self.shared else []})
         if path == "/changes/startPageToken":
             return httpx.Response(200, json={"startPageToken": "1"})
@@ -163,7 +163,7 @@ class World:
         )
         self.retrieval = RetrievalService(
             InMemoryChunkStore(), CachedEmbedder(FakeLLM(), "m"),
-            InMemoryPrincipalResolver({("t1", "director"): {"g:board"}}),
+            InMemoryPrincipalResolver({("t1", "manager"): {"g:leads"}}),
         )
         self.store = InMemorySourceStore()
 
@@ -172,12 +172,12 @@ class World:
             self.retrieval,
             {"link": ConnectorLinkAdapter(harness), "connector": ConnectorItemAdapter(harness)},
             self.store,
-            identity_map or StaticIdentityMap(users={}, groups={"grp-board": "g:board"}, domain_principal=None),
+            identity_map or StaticIdentityMap(users={}, groups={"grp-leads": "g:leads"}, domain_principal=None),
             IntakePolicy(),
         )
 
     async def found(self, needle: str) -> bool:
-        hits = await self.retrieval.search(SearchRequest(tenant_id="t1", user_id="director", query=needle))
+        hits = await self.retrieval.search(SearchRequest(tenant_id="t1", user_id="manager", query=needle))
         return any(needle in p.text for p in hits)
 
     def assert_only_the_app_identity_was_used(self):
@@ -207,14 +207,14 @@ async def test_link_registered_by_a_user_is_synced_by_the_app(provider):
     assert (await syncer.sync("t1", source.source_id)).counts == {"ingested": 1}
     assert await world.found("Buffers were rebuilt")
     cloud.changed, cloud.shared = False, False
-    await world.retrieval.invalidate_principals("t1", "director")
+    await world.retrieval.invalidate_principals("t1", "manager")
     assert (await syncer.sync("t1", source.source_id)).counts == {"access_updated": 1}
     assert not await world.found("Buffers were rebuilt")
     world.assert_only_the_app_identity_was_used()
 
 
 @pytest.mark.parametrize("provider,principal", [
-    ("m365", "entra:group:grp-board"), ("google_workspace", "google:group:grp-board"),
+    ("m365", "entra:group:grp-leads"), ("google_workspace", "google:group:grp-leads"),
 ])
 async def test_the_app_identity_maps_grants_to_the_same_provider_principals(provider, principal):
     world = World(provider)
@@ -231,7 +231,7 @@ async def test_an_assigned_source_of_an_administrator_is_synced_and_keeps_its_ac
     world = World("m365")
     uri = world.cloud.link if kind == "link" else "connector://c1/download?drive_id=d1&item_id=P1"
     ref = SourceRef(kind=kind, uri=uri, connection_id="c1" if kind == "link" else None,
-                    access_mode="assigned", assigned_principals=["g:board"])
+                    access_mode="assigned", assigned_principals=["g:leads"])
     source = await world.sources(world.harness).register(
         ref, SECRETARY, user_token="host-jwt", schedule_assigned=True)
     world.cloud.bearers.clear()
@@ -243,7 +243,7 @@ async def test_an_assigned_source_of_an_administrator_is_synced_and_keeps_its_ac
     world.cloud.version, world.cloud.shared = 2, False
     await syncer.sync("t1", source.source_id)
     [item] = await world.store.list_items("t1", source.source_id)
-    assert item.principals == ["g:board"]  # the source's own grants never replace it
+    assert item.principals == ["g:leads"]  # the source's own grants never replace it
     assert not [r for r in world.audit.records if r.operation == "permissions"]
     assert await world.found("deposit outflows")
     world.assert_only_the_app_identity_was_used()
@@ -254,7 +254,7 @@ async def test_assigned_link_is_not_synced_by_the_app():
     world = World("m365")
     world.cloud.hidden = True
     ref = SourceRef(kind="link", uri=world.cloud.link, connection_id="c1",
-                    access_mode="assigned", assigned_principals=["g:board"])
+                    access_mode="assigned", assigned_principals=["g:leads"])
     source = await world.sources(world.harness).register(ref, SECRETARY, user_token="host-jwt")
     world.cloud.bearers.clear()
 
@@ -269,7 +269,7 @@ async def test_assigned_link_is_not_synced_by_the_app():
 async def test_assigned_connector_item_is_not_synced_by_the_app():
     world = World("m365")
     ref = SourceRef(kind="connector", uri="connector://c1/download?drive_id=d1&item_id=P1",
-                    access_mode="assigned", assigned_principals=["g:board"])
+                    access_mode="assigned", assigned_principals=["g:leads"])
     source = await world.sources(world.harness).register(ref, SECRETARY, user_token="host-jwt")
     world.cloud.bearers.clear()
     world.audit.records.clear()

@@ -79,8 +79,8 @@ async def main() -> None:
         check(keys(s3) == [], f"bucket aiplane-staging has no object under {PREFIX} before the run")
 
         if "1" in CASES:
-            print("-- case 1: board.docx, committed (the gateway delay holds the commit step, so the bytes are in flight for ~20 s)")
-            sid = await register(pport, "board")
+            print("-- case 1: report.docx, committed (the gateway delay holds the commit step, so the bytes are in flight for ~20 s)")
+            sid = await register(pport, "report")
             result, samples = await sync(temporal, s3, sid)
             print("  workflow result:", result.state, result.outcome.counts if result.outcome else result.error)
             seen = [k for _, ks in samples for k in ks]

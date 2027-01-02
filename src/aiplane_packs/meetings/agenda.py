@@ -1,6 +1,6 @@
 """Deterministic agenda detection over a `DocumentTree`.
 
-Why: board packs usually already contain the agenda (or a contents page). Extracting it
+Why: quarterly reports usually already contain the agenda (or a contents page). Extracting it
 verbatim, with citations, is cheaper and more faithful than generating one, so the workflow
 tries `detect_agenda` first and only falls back to the model when it returns None.
 

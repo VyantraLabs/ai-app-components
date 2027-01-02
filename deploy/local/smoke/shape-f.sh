@@ -27,7 +27,7 @@ print('check_sandbox (probe child, no document):', asyncio.run(check_sandbox(Par
 "$PY" "$SMOKE/smoke_pdf.py" $NS 2>&1 | grep -v '^$' || { echo "SMOKE PDF FAIL"; exit 1; }
 # Memory kill: peaks measured here (RSS+swap of the parse child's group): docx 50 MiB, pptx 55, text PDF 1204, scanned PDF with OCR 1643,
 # `bigscan` (a 4960x7016 px page) 2121. The limit goes between the scan and bigscan; the pod's own limit (4Gi) is never reached.
-[ -z "${F_MEASURE:-}" ] || "$PY" "$SMOKE/memory_check.py" $NS measure board roadmap memo scan bigscan 2>&1 | grep -v '^$' | grep -v '^  job'
+[ -z "${F_MEASURE:-}" ] || "$PY" "$SMOKE/memory_check.py" $NS measure report roadmap memo scan bigscan 2>&1 | grep -v '^$' | grep -v '^  job'
 LIMIT=${F_MEM_LIMIT_MIB:-1900}
 echo "-- parse memory limit lowered to $LIMIT MiB (config.parseMemoryMib)"
 shape_upgrade document-pipeline $NS ${F_EXTRA_HELM:-} --set config.parseMemoryMib=$LIMIT

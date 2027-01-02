@@ -33,7 +33,7 @@ Build (the Dockerfile is multi-arch; no image is built by the tests):
 | --- | --- | --- | --- | --- |
 | acme | `notes` | text (markdown) | none | everyone in acme |
 | acme | `salaries` | text (markdown) | `group:finance` | alice, not bob |
-| acme | `board` | docx | none | everyone in acme |
+| acme | `report` | docx | none | everyone in acme |
 | acme | `roadmap` | pptx | `group:eng` | alice and bob |
 | acme | `hostile` | pptx, 17000 x 60 empty table cells, over the parsers' 1,000,000-element cap (small zip, huge once parsed) | none | everyone in acme; the parse limits must stop it |
 | globex | `notes` | text (markdown) | none | carol; acme ids are 404 under globex and the reverse |

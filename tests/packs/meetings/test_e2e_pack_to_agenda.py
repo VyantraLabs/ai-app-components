@@ -1,4 +1,4 @@
-"""End to end without external services: a board pack goes through the real retrieval
+"""End to end without external services: a quarterly report goes through the real retrieval
 component and the real genflow activities. Proves the components stitch together."""
 from pathlib import Path
 
@@ -18,7 +18,7 @@ from aiplane.retrieval.store import InMemoryChunkStore
 from aiplane.wiring import RetrievalIngestor
 from aiplane_packs.meetings import CONFIG_PATH, STRUCTURE_EXTRACTORS
 
-PACK = """# Board Pack Q3
+PACK = """# Quarterly Report Q3
 
 ## Agenda
 
@@ -42,7 +42,7 @@ async def test_pack_to_extracted_agenda_and_acl_search():
     llm = FakeLLM()
     stack = make_fake_stack(config, llm)
     resolver = InMemoryPrincipalResolver(
-        {("t1", "director"): {"role:board"}, ("t1", "guest"): {"role:guest"}}
+        {("t1", "manager"): {"role:lead"}, ("t1", "guest"): {"role:guest"}}
     )
     service = RetrievalService(
         InMemoryChunkStore(), CachedEmbedder(llm, config.embed_model), resolver
@@ -55,7 +55,7 @@ async def test_pack_to_extracted_agenda_and_acl_search():
     stack.deps.documents.add(
         DocumentBlob(
             tenant_id="t1", doc_id="pack1", filename="pack1.md", media_type="text/markdown",
-            data=PACK.encode(), acl_principals=["role:board"],
+            data=PACK.encode(), acl_principals=["role:lead"],
         )
     )
     acts, env = GenflowActivities(stack.deps), ActivityEnvironment()
@@ -78,7 +78,7 @@ async def test_pack_to_extracted_agenda_and_acl_search():
 
     scope = SearchScope(doc_ids=["pack1"])
     hits = await service.search(
-        SearchRequest(tenant_id="t1", user_id="director", query="liquidity coverage", scope=scope)
+        SearchRequest(tenant_id="t1", user_id="manager", query="liquidity coverage", scope=scope)
     )
     assert hits and hits[0].citation.page == 4
     # Same question, a user without access: nothing comes back.
@@ -87,5 +87,5 @@ async def test_pack_to_extracted_agenda_and_acl_search():
     )
     # Another tenant never sees it either.
     assert not await service.search(
-        SearchRequest(tenant_id="t2", user_id="director", query="liquidity coverage", scope=scope)
+        SearchRequest(tenant_id="t2", user_id="manager", query="liquidity coverage", scope=scope)
     )

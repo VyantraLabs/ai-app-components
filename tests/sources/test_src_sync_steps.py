@@ -45,7 +45,7 @@ async def make_world(conninfo=False, source_id=None):
 def library(world, n):
     h = world.harness
     perms = [AccessEntry(principal_type="group", principal_id="grp-fin")]
-    h.link(FOLDER_URL, h.add("m365", "root", "Board", folder=True))
+    h.link(FOLDER_URL, h.add("m365", "root", "Report", folder=True))
     for i in range(n):
         h.add("m365", f"f{i:03}", f"n{i:03}.md", f"# Notes\n\nTopic number {i:03} alpha.\n".encode(), parent="root", perms=perms)
 

@@ -26,7 +26,7 @@ from aiplane.retrieval.sources import (
 )
 from aiplane.retrieval.store import InMemoryChunkStore
 
-LINK = "https://contoso.sharepoint.com/sites/board/Shared%20Documents/Q3"
+LINK = "https://contoso.sharepoint.com/sites/lead/Shared%20Documents/Q3"
 FOLDER = {"id": "F1", "name": "Q3", "webUrl": LINK, "folder": {"childCount": 1},
           "parentReference": {"driveId": "d1", "id": "ROOT"}}
 PAPER = {"id": "P1", "name": "liquidity.md", "size": 200, "eTag": "v1",
@@ -37,7 +37,7 @@ BODY = b"# Liquidity paper\n\nThe liquidity coverage ratio fell because of depos
 
 class Graph:
     def __init__(self):
-        self.grants = [{"id": "1", "roles": ["read"], "grantedToV2": {"group": {"id": "grp-board"}}}]
+        self.grants = [{"id": "1", "roles": ["read"], "grantedToV2": {"group": {"id": "grp-leads"}}}]
         self.download_auth: list[str | None] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -85,12 +85,12 @@ async def test_sharepoint_folder_link_is_indexed_with_mirrored_access():
         registry, connections, Broker(), audit, transport=httpx.MockTransport(graph), resolver=_public
     )
     resolver = InMemoryPrincipalResolver(
-        {("t1", "director"): {"g:board"}, ("t1", "guest"): {"g:guests"}}
+        {("t1", "manager"): {"g:leads"}, ("t1", "guest"): {"g:guests"}}
     )
     retrieval = RetrievalService(InMemoryChunkStore(), CachedEmbedder(FakeLLM(), "m"), resolver)
     sources = SourceService(
         retrieval, {"link": ConnectorLinkAdapter(harness)}, InMemorySourceStore(),
-        StaticIdentityMap(users={}, groups={"grp-board": "g:board"}, domain_principal=None),
+        StaticIdentityMap(users={}, groups={"grp-leads": "g:leads"}, domain_principal=None),
         IntakePolicy(),
     )
     secretary = Identity(tenant_id="t1", user_id="sec", roles=["secretary"])
@@ -105,7 +105,7 @@ async def test_sharepoint_folder_link_is_indexed_with_mirrored_access():
         hits = await retrieval.search(SearchRequest(tenant_id="t1", user_id=user, query="liquidity coverage"))
         return bool(hits)
 
-    assert await found("director")
+    assert await found("manager")
     assert not await found("guest")
 
     # The download redirect to another host must not carry the Graph bearer token.
@@ -113,12 +113,12 @@ async def test_sharepoint_folder_link_is_indexed_with_mirrored_access():
     # Every external call was audited, and no audit record contains the token.
     assert audit.records and all("delegated-token" not in r.model_dump_json() for r in audit.records)
 
-    # Access is revoked in SharePoint; content is unchanged. After a sync the director loses it.
+    # Access is revoked in SharePoint; content is unchanged. After a sync the manager loses it.
     graph.grants = []
-    await retrieval.invalidate_principals("t1", "director")
+    await retrieval.invalidate_principals("t1", "manager")
     report = await sources.sync(source.source_id, secretary, user_token="host-jwt", full=True)
     assert "access_updated" in [r.status for r in report.items]
-    assert not await found("director")
+    assert not await found("manager")
 
 
 async def test_synced_folder_is_found_by_principals_that_follow_the_naming_convention():
@@ -135,11 +135,11 @@ async def test_synced_folder_is_found_by_principals_that_follow_the_naming_conve
         resolver=_public,
     )
     resolver = InMemoryPrincipalResolver({
-        ("t1", "member"): {"entra:user:oid-9", "entra:group:grp-board"},
+        ("t1", "member"): {"entra:user:oid-9", "entra:group:grp-leads"},
         ("t1", "named"): {"entra:user:OID-1"},
         ("t1", "colleague"): {"entra:domain:contoso"},
         # the same ids without the prefix, or under the other provider, open nothing
-        ("t1", "outsider"): {"grp-board", "OID-1", "google:group:grp-board", "entra:user:oid-1"},
+        ("t1", "outsider"): {"grp-leads", "OID-1", "google:group:grp-leads", "entra:user:oid-1"},
     })
     retrieval = RetrievalService(InMemoryChunkStore(), CachedEmbedder(FakeLLM(), "m"), resolver)
     sources = SourceService(
@@ -151,7 +151,7 @@ async def test_synced_folder_is_found_by_principals_that_follow_the_naming_conve
         SourceRef(kind="link", uri=LINK, connection_id="c1"), secretary, user_token="host-jwt"
     )
     graph.grants = [
-        {"id": "1", "roles": ["read"], "grantedToV2": {"group": {"id": "grp-board"}}},
+        {"id": "1", "roles": ["read"], "grantedToV2": {"group": {"id": "grp-leads"}}},
         {"id": "2", "roles": ["read"], "grantedToV2": {"user": {"id": "OID-1"}}},
         {"id": "3", "link": {"scope": "anonymous", "type": "view"}},
     ]

@@ -40,7 +40,7 @@ async def summarise_all(acts, refs):
 async def test_fetch_and_parse_stores_tree_and_publishes_outlined(acts, stack):
     ref = await run(acts.fetch_and_parse, TENANT, "docA")
     assert ref.section_ids == ["s1", "s2", "s3", "s4"]
-    assert ref.title == "Board Pack"
+    assert ref.title == "Quarterly Report"
     assert (await stack.trees.get(TENANT, "docA")) is not None
     subject, payload = stack.bus.published[-1]
     assert subject == job_subject(TENANT, event_job_id("test"), "outlined")

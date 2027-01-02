@@ -32,7 +32,7 @@ def tenant() -> str:
     return f"t-{uuid.uuid4().hex[:8]}"
 
 
-def tree(tenant: str, doc_id: str = "d1", title: str = "Board pack") -> DocumentTree:
+def tree(tenant: str, doc_id: str = "d1", title: str = "Quarterly report") -> DocumentTree:
     return DocumentTree(
         tenant_id=tenant, doc_id=doc_id, title=title,
         sections=[Section(section_id="s0", title="Intro مرحبا", level=1, page_start=2,

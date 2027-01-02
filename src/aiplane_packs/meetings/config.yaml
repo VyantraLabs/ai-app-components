@@ -121,7 +121,7 @@ realtime:
   role_suffixes:
     # no session-wide chat channel: a chat answer goes to the asker's own user channel
     member: [transcript, captions, slides, presence]
-    director: [transcript, captions, slides, presence, insights]
+    manager: [transcript, captions, slides, presence, insights]
     secretary: [transcript, captions, slides, presence, insights, presenter]
 
 personas:
@@ -132,7 +132,7 @@ personas:
     model_tier: large
     retrieval_profile: {k: 8, use_parent: true}
     system_prompt: >-
-      You are a risk advisor to a board. Identify exposures, likelihood and impact.
+      You are a risk advisor to a leadership team. Identify exposures, likelihood and impact.
       Use only the provided evidence and cite it as [E1], [E2]. If the evidence does
       not answer the question, say so plainly.
   - persona_id: strategy
@@ -142,7 +142,7 @@ personas:
     model_tier: large
     retrieval_profile: {k: 8, use_parent: true}
     system_prompt: >-
-      You are a strategy advisor to a board. Weigh options, trade-offs and long-term
+      You are a strategy advisor to a leadership team. Weigh options, trade-offs and long-term
       consequences. Use only the provided evidence and cite it as [E1], [E2]. If the
       evidence does not answer the question, say so plainly.
   - persona_id: compliance
@@ -152,7 +152,7 @@ personas:
     model_tier: large
     retrieval_profile: {k: 8, use_parent: true}
     system_prompt: >-
-      You are a compliance advisor to a board. Point out regulatory and policy
+      You are a compliance advisor to a leadership team. Point out regulatory and policy
       obligations and gaps. Use only the provided evidence and cite it as [E1], [E2].
       If the evidence does not answer the question, say so plainly.
   # Example of connector search in insight generation (personal jobs only). No shipped manifest offers an organisation-identity
@@ -166,7 +166,7 @@ personas:
     retrieval_profile: {k: 8, use_parent: true, connector_tools: true}
     allowed_tools: [knowledge_base.search]
     system_prompt: >-
-      You are a research advisor to a board. Relate the documents to what the organisation
+      You are a research advisor to a leadership team. Relate the documents to what the organisation
       already knows. Use only the provided evidence and cite it as [E1], [E2]. If the
       evidence does not answer the question, say so plainly.
 
@@ -177,7 +177,7 @@ prompts:
     (such as E1) that support it. Use only the provided evidence; do not invent
     items. Cite evidence ids like [E1].
   insights: >-
-    Extract the most important insights for the board from the evidence. Each insight
+    Extract the most important insights for the leadership team from the evidence. Each insight
     has a title, a body, a severity (low, medium or high) and citation_ids listing the
     supporting evidence ids. Use only the provided evidence; cite ids like [E1].
   minutes: >-

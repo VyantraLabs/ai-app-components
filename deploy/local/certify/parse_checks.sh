@@ -2,7 +2,7 @@
 # T63 certify: the parse sandbox with Landlock REQUIRED, inside the chart's worker-parse pod.
 # Needs the cluster, the dependencies and the images (slim, parse, stubhost) from deploy/local/. Env:
 #   CERTIFY_MEM_LIMIT_MIB   parse memory limit for the kill step (between the measured scan and bigscan peaks)
-#   CERTIFY_MEASURE=1       print the peaks of board, roadmap, memo, scan and bigscan first
+#   CERTIFY_MEASURE=1       print the peaks of report, roadmap, memo, scan and bigscan first
 # Landlock is required by the repo rule when parse_slots > 1 (the pod has no token env or /var/run/secrets), so this
 # sets config.parseSlots=2. The pod memory limit is 6Gi because the runner has 8 GB: 2 x 2300 (the kill step's limit)
 # + 1024 fits; the first stages keep parseMemoryMib 3072, but their children run one at a time (peak 2.4 GB).

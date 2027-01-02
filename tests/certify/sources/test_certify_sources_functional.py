@@ -142,9 +142,9 @@ def test_a_scanned_pdf_is_read_by_ocr(retr, alice, ingested):
 
 
 def test_docx_and_pptx_text_and_outline(retr, alice, ingested):
-    ensure(any("third quarter" in p["text"] for p in of_doc(search(retr, alice, "Revenue grew third quarter"), "board")), "docx text missing")
+    ensure(any("third quarter" in p["text"] for p in of_doc(search(retr, alice, "Revenue grew third quarter"), "report")), "docx text missing")
     ensure(any("stub host" in p["text"] for p in of_doc(search(retr, alice, "Ship the stub host"), "roadmap")), "pptx text missing")
-    for doc_id in ("board", "roadmap", "memo"):
+    for doc_id in ("report", "roadmap", "memo"):
         r = retr.call("GET", f"/v1/documents/{doc_id}/outline", alice)
         ensure(r.status_code == 200 and r.json(), f"outline of the parsed {doc_id!r} is not served")
 
@@ -167,7 +167,7 @@ def test_a_hostile_document_fails_with_its_error_class_and_the_next_one_still_pa
     ensure(st["state"] == "completed_with_gaps", f"job state {st['state']}, expected completed_with_gaps")
     ensure(not any(w in (got[HOSTILE]["error"] or "").lower() for w in LEAKS), "the item error carries internals")
     ensure(retr.call("GET", f"/v1/documents/{HOSTILE}/outline", alice).status_code == 404, "the rejected document has an outline")
-    after = ingest(jobs, alice, ["board"])
+    after = ingest(jobs, alice, ["report"])
     ensure(after["state"] == "completed", "a document after the hostile one did not parse")
 
 

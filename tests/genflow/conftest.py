@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TENANT = "t1"
 SESSION = "sess1"
 
-DOC_WITH_AGENDA = """# Board Pack
+DOC_WITH_AGENDA = """# Quarterly Report
 [page 1]
 ## Agenda
 - Approve budget | Alice | 3

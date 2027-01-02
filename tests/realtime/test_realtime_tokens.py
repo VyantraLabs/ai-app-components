@@ -48,16 +48,16 @@ async def test_subscription_token_claims():
 
 async def test_cross_tenant_subscription_refused():
     with pytest.raises(PermissionError):
-        await issuer().subscription_token(ident(["director"]), "durable:other.session.s1.transcript")
+        await issuer().subscription_token(ident(["manager"]), "durable:other.session.s1.transcript")
 
 
 async def test_role_policy_gates_insights():
     iss = issuer()
     assert "durable:t1.session.s1.insights" not in await iss.allowed_channels(ident(["member"]), "s1")
-    assert "durable:t1.session.s1.insights" in await iss.allowed_channels(ident(["director"]), "s1")
+    assert "durable:t1.session.s1.insights" in await iss.allowed_channels(ident(["manager"]), "s1")
     with pytest.raises(PermissionError):
         await iss.subscription_token(ident(["member"]), "durable:t1.session.s1.insights")
-    assert await iss.subscription_token(ident(["director"]), "durable:t1.session.s1.insights")
+    assert await iss.subscription_token(ident(["manager"]), "durable:t1.session.s1.insights")
 
 
 CHAT_PARTIALS = channel("ephemeral", "t1", "s1", "chat.u1")  # a member's interim chat text, whatever the role
@@ -66,7 +66,7 @@ CHAT_PARTIALS = channel("ephemeral", "t1", "s1", "chat.u1")  # a member's interi
 async def test_interim_chat_text_channel_is_offered_to_that_member_only():
     iss = issuer()
     assert await iss.subscription_token(ident(["member"]), CHAT_PARTIALS)
-    other = Identity(tenant_id="t1", user_id="u@x.com", roles=["director"], session_id="s1")
+    other = Identity(tenant_id="t1", user_id="u@x.com", roles=["manager"], session_id="s1")
     with pytest.raises(PermissionError):
         await iss.subscription_token(other, CHAT_PARTIALS)
     outsider = Identity(tenant_id="t1", user_id="nobody", roles=["member"], session_id="s1")
@@ -83,9 +83,9 @@ async def test_unknown_role_gets_only_own_user_channel_and_namespaces_are_right(
 
 async def test_without_a_configured_map_no_role_gets_a_session_channel():
     iss = RealtimeTokenIssuer(SECRET, sessions=MEMBERS)
-    assert await iss.allowed_channels(ident(["member", "director"]), "s1") == [CHAT_PARTIALS, "durable:t1.user.u1"]
+    assert await iss.allowed_channels(ident(["member", "manager"]), "s1") == [CHAT_PARTIALS, "durable:t1.user.u1"]
     with pytest.raises(PermissionError):
-        await iss.subscription_token(ident(["director"]), "durable:t1.session.s1.transcript")
+        await iss.subscription_token(ident(["manager"]), "durable:t1.session.s1.transcript")
     assert load_config(ROOT / "config/default.yaml").realtime.role_suffixes == {}
 
 
@@ -148,7 +148,7 @@ async def test_empty_user_id_gets_no_own_channel():
 @pytest.mark.parametrize("sessions", [StaticSessionContext(None, audience=["someone-else"]), None])
 async def test_a_non_member_gets_only_the_own_user_channel(sessions):
     iss = issuer(sessions=sessions)
-    who = ident(["director"])
+    who = ident(["manager"])
     assert await iss.allowed_channels(who, "s1") == ["durable:t1.user.u1"]
     assert await iss.subscription_token(who, "durable:t1.user.u1")
     with pytest.raises(PermissionError):
@@ -162,8 +162,8 @@ async def test_an_audience_port_error_issues_nothing_for_the_session_but_keeps_t
 
     iss = issuer(sessions=Down())
     with pytest.raises(ConnectionError):
-        await iss.subscription_token(ident(["director"]), "durable:t1.session.s1.transcript")
-    assert await iss.subscription_token(ident(["director"]), "durable:t1.user.u1")
+        await iss.subscription_token(ident(["manager"]), "durable:t1.session.s1.transcript")
+    assert await iss.subscription_token(ident(["manager"]), "durable:t1.user.u1")
 
 
 async def test_the_interim_chat_channel_is_refused_to_another_tenant_and_to_a_removed_member():
@@ -177,7 +177,7 @@ async def test_the_interim_chat_channel_is_refused_to_another_tenant_and_to_a_re
 
 
 async def test_a_subscription_token_is_audited_with_the_session_and_no_channel_or_token(telem):
-    i = ident(["director"])
+    i = ident(["manager"])
     tok = await issuer().subscription_token(i, "durable:t1.session.s1.insights")
     (e,) = await telem.events("realtime.token_issued")
     assert (e.tenant_id, e.user_id, e.outcome, e.target) == ("t1", "u1", "success", {"session_id": "s1"})

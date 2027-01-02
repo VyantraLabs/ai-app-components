@@ -61,7 +61,7 @@ async def test_450_items_continue_as_new_keep_the_slot_and_parse_on_the_parse_qu
     world = World()
     h = world.harness
     perms = [AccessEntry(principal_type="group", principal_id="grp-fin")]
-    h.link(FOLDER_URL, h.add("m365", "root", "Board", folder=True))
+    h.link(FOLDER_URL, h.add("m365", "root", "Report", folder=True))
     for i in range(450):
         h.add("m365", f"f{i:04}", f"n{i:04}.md", f"# Notes\n\nTopic number {i:04} alpha.\n".encode(), parent="root", perms=perms)
     src = await world.service.register(

@@ -67,7 +67,7 @@ async def make_rig(monkeypatch, stack, n, source_id=None, conninfo=None):
     world.service._new_id = lambda: sid
     h = world.harness
     perms = [AccessEntry(principal_type="group", principal_id="grp-fin")]
-    h.link(FOLDER_URL, h.add("m365", "root", "Board", folder=True))
+    h.link(FOLDER_URL, h.add("m365", "root", "Report", folder=True))
     for i in range(n):
         h.add("m365", f"f{i:04}", f"n{i:04}.md", f"# Notes\n\nTopic number {i:04} alpha.\n".encode(), parent="root", perms=perms)
     src = await world.service.register(SourceRef(kind="link", uri=FOLDER_URL, connection_id="c-m365", options={"max_items": 5000}), ALICE)

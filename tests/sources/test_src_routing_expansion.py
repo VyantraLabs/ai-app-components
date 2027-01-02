@@ -65,7 +65,7 @@ def _ref(**opts):
 
 def _big_tree(world):
     h = world.harness
-    root = h.add("m365", "root", "Board", folder=True)
+    root = h.add("m365", "root", "Report", folder=True)
     h.link(FOLDER_URL, root)
     for i in range(5):  # forces paging (page size 2)
         h.add("m365", f"f{i}", f"file{i}.md", md(f"n{i}"), parent="root")
@@ -109,7 +109,7 @@ async def test_single_file_link_and_folder_cycle(world):
     items = await a.resolve(SourceRef(kind="link", uri="https://contoso.sharepoint.com/solo", connection_id="c-m365"), ALICE)
     assert [i.name for i in items] == ["solo.md"]
     # a folder that lists itself must not loop forever
-    root = h.add("m365", "root", "Board", folder=True)
+    root = h.add("m365", "root", "Report", folder=True)
     h.link(FOLDER_URL, root)
     h.tree["m365"]["root"] = ["root"]
     assert await a.resolve(_ref(), ALICE) == []

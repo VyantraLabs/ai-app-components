@@ -93,7 +93,7 @@ async def test_postgres_store_end_to_end(pg_app_conninfo):
     await add("# L\nboard secret budget legal only\n", "leg", acl=["g:legal"], collection="c2")
     await add("# O\nboard secret budget other tenant\n", "oth", tenant="t2")
 
-    q = "board secret budget"
+    q = "lead secret budget"
     assert set(await find(q)) == {"wide:s0:0"}
     assert set(await find(q, ["g:finance"])) == {"wide:s0:0", "fin:s0:0"}
     assert set(await find(q, ["g:finance", "g:legal"])) == {"wide:s0:0", "fin:s0:0", "leg:s0:0"}
@@ -102,7 +102,7 @@ async def test_postgres_store_end_to_end(pg_app_conninfo):
     assert set(await find(q, ["g:finance"], scope=SearchScope(doc_ids=["fin"]))) == {"fin:s0:0"}
     assert await find(q, ["g:finance", "g:legal"], limit=1) != []
 
-    assert await store.get_section_text("t1", "fin", "s0") == "board secret budget finance only"
+    assert await store.get_section_text("t1", "fin", "s0") == "lead secret budget finance only"
     assert await store.get_section_text("t1", "fin", "s0", {"g:x"}) is None
     assert [o["title"] for o in await store.get_outline("t1", "fin", {"g:finance"})] == ["F"]
     assert await store.get_outline("t2", "fin") is None

@@ -30,7 +30,7 @@ class Doc:
 DOCS = [
     Doc("notes", "a", "markdown", "The team lunch is on Friday"),
     Doc("salaries", "a", "markdown", "The salary bands are confidential", "finance"),
-    Doc("board", "a", "docx", "Revenue grew in the third quarter"),
+    Doc("report", "a", "docx", "Revenue grew in the third quarter"),
     Doc("roadmap", "a", "pptx", "Ship the stub host", "eng"),
     Doc("memo", "a", "pdf with a text layer", "Quarterly harbour inspection found no cracks in the east pier"),
     Doc("scan", "a", "scanned pdf (OCR)", "Lighthouse lamp replacement approved by the finance committee", "finance"),

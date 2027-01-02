@@ -190,7 +190,7 @@ async def registered_source(world: World) -> str:
 def sync_activity(world: World):
     workflows, activities = worker.source_sync(
         world.harness, world.store, world.retrieval, InMemoryDocumentSource(),
-        StaticIdentityMap(groups={"grp-board": "g:board"}),
+        StaticIdentityMap(groups={"grp-leads": "g:leads"}),
     )
     assert workflows == [SourceSyncWorkflow, SourceSweepWorkflow]
     return next(a for a in activities if a.__name__ == "sync_source")

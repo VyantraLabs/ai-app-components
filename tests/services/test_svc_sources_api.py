@@ -29,7 +29,7 @@ from aiplane.services import job_api
 
 from .conftest import DEV_PORTS, ROOT
 
-URL = "https://contoso.sharepoint.com/sites/fin/Shared%20Documents/Board"
+URL = "https://contoso.sharepoint.com/sites/fin/Shared%20Documents/Report"
 BODY = {"uri": URL, "connection_id": "c-m365"}
 
 
@@ -86,7 +86,7 @@ class Harness(FakeHarness):
 class World:
     def __init__(self) -> None:
         self.harness = Harness()
-        self.harness.link(URL, self.harness.add("m365", "root", "Board", folder=True))
+        self.harness.link(URL, self.harness.add("m365", "root", "Report", folder=True))
         self.store = InMemorySourceStore()
         self.service = SourceService(
             None, {"link": ConnectorLinkAdapter(self.harness), "connector": ConnectorItemAdapter(self.harness)},
