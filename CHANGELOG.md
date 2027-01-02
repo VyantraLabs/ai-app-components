@@ -4,6 +4,13 @@ All notable changes are listed here, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.5.7] - 2027-01-02
+
+- Security: CI lock files now pin soupsieve 4.1.6 (three Dependabot alerts; pulled in by beautifulsoup4 via docling, so the worker-parse image) and pillow 13.1.0 (one alert; pulled in by python-pptx and the docling stack). `ci.txt` is compiled for Python 3.11.5 or newer.
+- Certification: on version tags `certify.yml` runs every suite that can run on a GitHub runner (retrieval, sources, real-time in JetStream mode, jobs, agents, connectors, speech, observability, upgrade checks), one matrix entry per runner. `workflow_dispatch` input `suites` is now a list (`all`, or `retrieval,realtime`). What cannot run there: `docs/dev/CERTIFY-ON-RUNNERS.md`.
+- Supply chain: uv, python-docx, python-pptx and the build backend (hatchling, hatch-vcs) install from hash-locked files; the redis and valkey images in the CI matrix are digest-pinned. The Docker build context now includes the lock files.
+- Docs: why Scorecard Branch-Protection reads -1 (`docs/dev/openssf-badge-submission.md`).
+
 ## [0.5.6] - 2026-12-31
 
 - **Breaking check:** `RealtimeTokenIssuer` raises `ValueError` at construction for an HS256 secret shorter than 32 bytes (UTF-8), and the connector OAuth JWT-bearer assertion refuses an RSA private key shorter than 2048 bits (`ConnectorError`, key never quoted). The shipped dev token secret is now `dev-token-secret-change-me-0123456789` (Compose, local Centrifugo, smoke and certify configs, bench): a Centrifugo or issuer still on the old 26-byte value must change. The OAuth authorization-state key read from the secret store is refused when shorter than 32 bytes (`ConnectorError`); delete or replace a short `{ref}/state_key` (a generated one is 43 characters).

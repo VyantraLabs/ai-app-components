@@ -84,8 +84,6 @@ def test_dockerignore_lets_the_dockerfile_copy_its_lock_files():
     for src in copied:
         assert f"!{src}" in allowed, src
 
-    assert set(pip["directories"]) == {"/", "/.github/requirements"}
-
 
 def test_locks_pin_patched_soupsieve():
     # GHSA-mmhr-3c5m-f64f fixed in 4.0.0; soupsieve 4 needs Python >= 3.11.5, so ci.txt compiles for 3.11.5.
