@@ -37,3 +37,12 @@ def test_lock_files_are_hashed():
 def test_dependabot_covers_requirements():
     [pip] = [u for u in yaml.safe_load((GH / "dependabot.yml").read_text())["updates"] if u["package-ecosystem"] == "pip"]
     assert set(pip["directories"]) == {"/", "/.github/requirements"}
+
+
+def test_locks_pin_patched_soupsieve():
+    # GHSA-mmhr-3c5m-f64f fixed in 4.0.0; soupsieve 4 needs Python >= 3.11.5, so ci.txt compiles for 3.11.5.
+    for path in LOCKS:
+        found = re.search(r"^soupsieve==(\d+)\.", path.read_text(), re.MULTILINE)
+        if found:
+            assert int(found.group(1)) >= 4, path
+    assert re.search(r"^soupsieve==", (GH / "requirements/ci.txt").read_text(), re.MULTILINE)
